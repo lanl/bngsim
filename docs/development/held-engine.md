@@ -581,8 +581,8 @@ contract's terms:
   replan: `x_i(t_start) + r_i·(t − t_start)`) to that value, and reads the
   flows again. This first reading takes every amount as it stands, below 0 too: a
   clock can count up to 0 (`Integrator::flows_as_they_stand`). If they are still not
-  finite, the run is refused with
-  `solver.branch_not_finite`, as before. The integrated clock can stand a
+  finite, they are read a little later along the run's own path (below), and where
+  that does not help either the run is refused with `solver.branch_not_finite`. The integrated clock can stand a
   double short of a crossing, and the side inside a pulse that opens there as
   a power of the clock's distance past it, `((t − t*)/D)^0.2`, is NaN a double
   before t\*: 496.99999999999994 for 497 in SIR_v4's shape, at some tolerances
@@ -762,6 +762,31 @@ to the solver as well. Where an event gives a dose, resets a timer or counts,
 the result depends on when the state crossed, or on whether it did, and the
 column is refused.
 
+**Flows with no value at an instant (D8).** `if(A + B > 0, A/(A + B), 0)` is 0/0
+where two empty pools begin to fill, and `if(time > on, (time - on)^(b - 1), 0)`
+with b < 1 is infinite at `on`. `read_first_flows` (`src/held_first_flows.cpp`)
+reads such flows later on the run's own path: at 2^-12 of what is left of the run
+or less, and then at a sixteenth of that, seven times. Each look is one step of
+the three-stage Radau IIA method from the instant, whose stages it takes again
+from the flows they lead to until they stay the same (`StepAhead`), so that a
+pool that fills through another that is filling has its own amount there. An
+entry whose last limits, each worked out from three looks, agree takes the last
+of them. One that grows by less than 1 over the time past the instant is taken as
+0 there, and its integral is worked out from the looks. Any other refuses the run.
+The columns' right-hand sides are read the same way, and one whose species has
+no value at the instant is read even where it is a number itself: the generated
+derivative of a power is written to give 0 where the power has none.
+
+CVODES cannot step from there either: its first guess leaves an empty pool that
+fills through another where it is, and it would read the rate at the instant
+again. So the restart is given the state at the end of one of those looks
+(`Integrator::set_first_steps`), and goes on from there. The look is the longest
+of at most 2^-24 of what is left of the run, since close by a flow that is the
+difference of two is lost in their rounding. Where an entry grows it is the
+closest of at least 2^-32 of the time. Where the next stop or row comes sooner,
+the closest look is taken, and where that is too far out as well the solver starts
+at the instant.
+
 **D8 for the columns.** Where the integrator can evaluate the columns' right-hand
 side outside a step (a generated sensitivity right-hand side), it is checked on
 the branches the run starts on and on those just set, and a column not finite
@@ -788,7 +813,7 @@ gets none. Where no window's two results agree, the run is refused by name, as o
 the surface; so is one where two powers of different exponents open at one
 crossing. At p of about 0.2 and less the columns can stay 1e-6 to 2e-5 of
 themselves off, however tight `rtol` is. Where the state's own right-hand side is
-infinite at an edge (a < 1), the run is refused (D8). So is a jump of the columns whose
+infinite at an edge the run comes to (a < 1), the run is refused (D8). So is a jump of the columns whose
 flows before the instant are not finite, as where the stop rounds a double past
 the edge of a power's domain and the branch it leaves reads
 `(1 − s)^0.2` at 1 − s = −2.2e-16: the refusal names the switches and the
@@ -1458,6 +1483,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_turn_search.hpp`, `held_turn_search.cpp` | how the time a trigger turns moves, where the trigger's gradient does not show it; the default engine looks here too |
 | `src/held_turns.hpp`, `held_turns.cpp` | the switches that turn at one instant, whose times can be a rounding error apart |
 | `src/held_as_written.hpp`, `held_as_written.cpp` | the switches as a row, or the events of an instant, read them |
+| `src/held_first_flows.hpp`, `held_first_flows.cpp` | the flows a run leaves an instant with, and its first step, where the branches set there have no value at the instant |
 | `src/held_settle.hpp`, `held_settle.cpp` | which side of its surface each state switch is on (G9) |
 | `src/held_column_jump.hpp`, `held_column_jump.cpp` | how fast a crossing moves in each column, and the columns' jump where no event fires |
 | `src/held_followers.hpp`, `held_followers.cpp` | an event, or a switch, that turns because another switch flipped, and how fast the columns move it |

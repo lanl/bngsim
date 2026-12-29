@@ -1,6 +1,7 @@
 // The side a switch on its surface goes to. See held_classify.hpp.
 
 #include "held_classify.hpp"
+#include "held_first_flows.hpp"
 
 #include "crossing_record.hpp"
 
@@ -799,19 +800,26 @@ class Classifier {
             std::all_of(flow.f.begin(), flow.f.end(), [](double v) { return v == 0.0; }))
             return 0;
         const double delta = 1e-7 * std::max(1.0, std::fabs(t_));
-        const std::vector<double> ahead = state_after(delta, flow);
-        Flow then(n_);
-        integ_.flows_with_scale(t_ + delta, ahead.data(), then.f.data(), then.scale.data(),
-                                then.terms.data());
-        if (!all_finite(then.f))
-            return 0;
-        std::vector<int> sp;
-        std::vector<double> gx;
-        double gt = 0.0;
-        host_.eval_root_grad(out.surface, t_ + delta, ahead.data(), sp, gx, gt);
-        if (!sp.empty() || gt != 0.0)
-            then.speed = sparse_dot_plus_scaled(sp, gx, then.f, then.scale, then.terms, gt);
-        return then.finite() ? sign_beyond_rounding(then.speed) : 0;
+        const auto side_at = [&](const std::vector<double> &x) {
+            Flow then(n_);
+            integ_.flows_with_scale(t_ + delta, x.data(), then.f.data(), then.scale.data(),
+                                    then.terms.data());
+            if (!all_finite(then.f))
+                return 0;
+            std::vector<int> sp;
+            std::vector<double> gx;
+            double gt = 0.0;
+            host_.eval_root_grad(out.surface, t_ + delta, x.data(), sp, gx, gt);
+            if (!sp.empty() || gt != 0.0)
+                then.speed = sparse_dot_plus_scaled(sp, gx, then.f, then.scale, then.terms, gt);
+            return then.finite() ? sign_beyond_rounding(then.speed) : 0;
+        };
+        const int side = side_at(state_after(delta, flow));
+        if (side != 0)
+            return side;
+        // It may be further down a row of pools that fill from one another.
+        StepAhead ahead(integ_, t_, x_, nullptr, flow.f, {});
+        return ahead.go(delta) ? side_at(ahead.x()) : 0;
     }
 
     void keep_limit(std::size_t k, const Flow &flow) {

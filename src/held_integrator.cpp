@@ -147,6 +147,15 @@ void CvodeSimulator::Impl::CvodesIntegrator::set_restart_limit(double t, const d
     restart_limit_.f.assign(f_limit, f_limit + n_);
 }
 
+void CvodeSimulator::Impl::CvodesIntegrator::take_first_step(double target) {
+    const std::vector<held::FirstStep> steps = std::exchange(first_steps_, {});
+    const auto step = std::find_if(steps.begin(), steps.end(), [&](const held::FirstStep &one) {
+        return t_now_ + one.h < target;
+    });
+    if (step != steps.end())
+        restart(t_now_ + step->h, step->x.data(), columns_ ? step->s.data() : nullptr);
+}
+
 // ─── Restarts ───────────────────────────────────────────────────────────────
 
 // CVODES restarted at `t` on the state, and the columns, as they stand.
@@ -188,6 +197,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::restart(double t, const double *x, 
         std::copy(x, x + n_, y);
     pending_.reset();
     restart_limit_.active = false;
+    first_steps_.clear();
     solver_.data.nonfinite_witness = {};
     if (columns_) {
         start_.restarted(t, y, s);
@@ -416,6 +426,7 @@ bool CvodeSimulator::Impl::CvodesIntegrator::columns_at_rest(double tol) {
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::advance(double tout, double stop) {
     next_row_ = tout;
     next_instant_ = stop;
+    take_first_step(std::min(tout, stop));
     if (single_steps_)
         return step_toward(tout, std::min(tout, stop));
     return columns_ ? advance_with_columns(tout, stop) : step_toward(tout, stop);

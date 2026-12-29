@@ -192,7 +192,9 @@ smooth function, no error test sees a branch change, and the Jacobian is the
 Jacobian of the branch in force. Which branch a step uses never depends on which
 side of the surface a floating-point state sits. The branch in force is
 evaluated a little past its own surface (G3). Where it is not finite there, it
-is evaluated at the surface while the state is past it (D8).
+is evaluated at the surface while the state is past it (D8). Where it is not
+finite on the surface a run leaves, it is read a little later along the run's
+own path (D8).
 
 What G1 retires (from #1781): the restart placed δt past the surface (#82,
 #187), the kept time and its column terms (#1455, #1776), the stall carries and
@@ -978,7 +980,7 @@ the narrower classes below (D12).
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
 | chattering or Zeno behavior | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface, or at rtol 1e-12 a's and b's columns refused by parameters: #2057) |
 | two switches located together whose joint classification has more than one solution | owed (D16) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (today it chatters to its budget, or returns one answer with no warning: #2055) |
-| a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
+| a branch that is not finite on its own surface, where a run arrives at it (a log, or a division by what vanishes there), or that has no finite integral from it, where a run leaves it (`1/X`) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
 | a column that is not finite, because a crossing sets a branch whose derivative in the parameter is infinite: `if(time() > c, k1·sqrt(p), 0)` at p = 0, whose column of p is infinite from c on | owed | a `SimulationError` with the code `solver.branch_not_finite`, naming the column, the switch and the species | G1 | none yet in the suite; the held engine's tests hold it (#2052). Today's engine fails with `solver.failed` |
 | a column whose crossing time's derivative evaluates to a value that is not finite, though the derivative exists: `t0 + d·x^hh` at x = 0, whose derivative in hh, `x^hh·ln(x)`, evaluates to NaN where the true one is 0 | permitted | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`) | G5 | none; one network in the local corpus (#2052). Today's engine returns the right 0 |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | `diffrax_state` (the JAX path's `UsageError`, `usage.method_unsupported`, which it gives today) |
@@ -1321,6 +1323,17 @@ on the surface itself (a log, or a division by what vanishes there) cannot be
 helped this way, and is refused by name, a `SimulationError` with the code
 `solver.branch_not_finite`. A mark the pass misses fails as a
 non-finite value, which the engine reports by name, never as a silent wrong.
+
+*Added 2026-12-29 (#2060):* where a run leaves such a surface, on the branch it
+takes there, the branch is finite a moment later, and today's engine, which
+starts again a little past the surface, runs. `if(A + B > 0, A/(A + B), 0)` is
+0/0 where two empty pools begin to fill, and `if(time > on, (time - on)^(b-1), 0)`
+with b < 1, the usual law of drug release, is infinite at `on` with a finite
+integral. There the engine reads the branch a little later along the run's own
+path, closer and closer. It takes the number the branch tends to; where the
+branch grows and its integral is finite, the engine makes the first tiny step
+itself and the solver goes on from there. The columns are read so too. A branch
+with no finite integral, and one a run arrives at, is refused by name as above.
 
 Phase 3.4 (#2051) builds this in the held copy, `bngsim._held`
 ([held branches](held-branches.md)). A projection moves each quantity the
