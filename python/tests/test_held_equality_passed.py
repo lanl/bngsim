@@ -103,6 +103,30 @@ def test_a_pool_that_stopped_at_0_stays_there_in_the_next_run() -> None:
     np.testing.assert_allclose(np.asarray(got.species)[-1], [0.0, 2.0], atol=1e-12)
 
 
+@pytest.mark.parametrize("params", [[], ["k"]], ids=["plain", "columns"])
+@pytest.mark.parametrize(
+    "later", ["", "species D = 0; at (time >= 4): D = 1;", "at (time >= 4): Y = 1;"]
+)
+@pytest.mark.parametrize("gone", ["X*Y == 0", "min(X, Y) == 0", "Y/X == 0", "Y == 0 || X == 0"])
+def test_only_the_pool_that_has_emptied_stops(gone: str, later: str, params: list[str]) -> None:
+    """Y empties at t = 2 and stays at 0, and X goes on. Y went on below 0, for X takes `X*Y` off
+    0 where Y is a rounding off it."""
+    text = f"k = 0.1; species X = 5, Y = 2; X -> ; k*X; Y -> ; piecewise(0, {gone}, 1); {later}"
+    model = bngsim.Model.from_antimony_string(text)
+    more = {"sensitivity_params": params} if params else {}
+    sim = bngsim.Simulator(model, switches="held", **more)
+    got = sim.run((0.0, 6.0), 7, rtol=1e-8, atol=1e-11, timeout=20)
+    x, y = np.asarray(got.species["X"]), np.asarray(got.species["Y"])
+    np.testing.assert_allclose(x, 5 * np.exp(-0.1 * np.arange(7)), rtol=1e-6)
+    assert y[1] == pytest.approx(1.0, rel=1e-9)
+    np.testing.assert_allclose(y[[2, 5]], 0.0, atol=1e-13)  # rows at the instant it empties
+    np.testing.assert_array_equal(y[[3, 6]], 0.0)
+    assert y[4] == ("Y = 1" in later)
+    if params:
+        slope = np.asarray(got.sensitivities)[:, 0, 0]
+        np.testing.assert_allclose(slope, -np.arange(7) * x, rtol=1e-6)
+
+
 def test_a_variable_with_a_sign_passes_0() -> None:
     """What a rate rule moves can be below 0, so nothing is written for it to stop there."""
     assert _end("v = 2; v' = piecewise(0, v == 0, -1);", 5.0, "v") == pytest.approx(-3.0, rel=1e-7)

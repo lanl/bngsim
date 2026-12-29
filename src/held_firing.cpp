@@ -87,14 +87,15 @@ bool Firing::fire() {
 // reads. One the schedule places by a clock is one only where that is its threshold again: each
 // other crossing of it is a stop of the run.
 void Firing::note_those_that_turned_off() {
-    m_.at(t_, x_);
-    m_.model.evaluate_deferred_functions();
+    if (!turned_off_.empty())
+        m_.at(t_, x_);
     for (const int ei : at_.fired) {
         std::vector<std::pair<int, double>> set;
         const bool off = std::find(turned_off_.begin(), turned_off_.end(), ei) != turned_off_.end();
-        if (off && !m_.trigger_as_written(ei) &&
+        if (off &&
             (!triggers_.scheduled(ei) || triggers_.put_back_by_itself(ei) ||
-             !triggers_.reads_a_moving_species(ei)))
+             !triggers_.reads_a_moving_species(ei)) &&
+            !m_.trigger_as_written(ei))
             for (const int sp : triggers_.reads_of_its_own(ei))
                 set.emplace_back(sp, x_[static_cast<std::size_t>(sp)]);
         run_.repeats.turned_itself_off(ei, t_, std::move(set));
@@ -222,7 +223,7 @@ Execution Firing::execution(int ei, std::optional<std::size_t> armed_by, bool is
     one.hair_past = (is_cascade && writer_hair_past_) ||
                     (stop != nullptr && (stop->moved_from_crossing || stop->past_timer));
     const Event &ev = m_.event(ei);
-    one.values = as_it_turned(one, [&](const double *x) {
+    one.values = as_it_turned(where_it_turned(one), [&](const double *x) {
         if (at_.records != nullptr) {
             one.x_at_trigger.assign(x, x + m_.ns);
             one.read_after = last_record();
@@ -365,9 +366,8 @@ bool Firing::step() {
 }
 
 std::vector<double>
-Firing::as_it_turned(const Execution &one,
+Firing::as_it_turned(const std::vector<double> &x,
                      const std::function<std::vector<double>(const double *)> &read) {
-    const std::vector<double> x = where_it_turned(one);
     if (x.empty())
         return read(x_);
     const std::mt19937_64 draws = run_.draws;
@@ -383,21 +383,13 @@ Firing::as_it_turned(const Execution &one,
     return here;
 }
 
-bool Firing::turns_itself_off(const Execution &one) {
-    const auto &assigned = m_.event(one.event_idx).assignments;
+bool Firing::turned_itself_off(const Execution &one, std::vector<double> x) {
     if (one.from_delay || triggers_.reads_of_its_own(one.event_idx).empty())
         return false;
-    std::vector<double> x = where_it_turned(one);
     if (x.empty())
-        x.assign(x_, x_ + m_.ns);
-    const std::mt19937_64 draws = run_.draws;
-    m_.at(t_, x.data());
-    std::vector<double> values;
-    for (const auto &a : assigned)
-        values.push_back(m_.eval.evaluate(a.second));
-    run_.draws = draws;
-    for (std::size_t a = 0; a < values.size(); ++a)
-        x[static_cast<std::size_t>(assigned[a].first)] = values[a];
+        return !m_.trigger_as_written(one.event_idx);
+    for (const auto &assigned : m_.event(one.event_idx).assignments)
+        x[static_cast<std::size_t>(assigned.first)] = x_[assigned.first];
     m_.at(t_, x.data());
     const bool off = !m_.trigger_as_written(one.event_idx);
     m_.at(t_, x_);
@@ -442,7 +434,7 @@ std::vector<double> Firing::where_it_turned(const Execution &one) {
 double Firing::priority_of(const Execution &one) {
     const Event &ev = m_.event(one.event_idx);
     const double p = ev.priority_expr_idx >= 0
-                         ? as_it_turned(one,
+                         ? as_it_turned(where_it_turned(one),
                                         [&](const double *) -> std::vector<double> {
                                             return {m_.eval.evaluate(ev.priority_expr_idx)};
                                         })
@@ -559,15 +551,14 @@ void Firing::execute(const Execution &one) {
     writer_hair_past_ = one.hair_past;
     std::vector<double> x_before;
     std::vector<double> b_before;
-    std::vector<double> values = as_it_turned(one, [&](const double *x) {
+    std::vector<double> turned = where_it_turned(one);
+    std::vector<double> values = as_it_turned(turned, [&](const double *x) {
         if (at_.records != nullptr) {
             x_before.assign(x, x + m_.ns);
             b_before = branches_to_differentiate();
         }
         return values_of(one);
     });
-    if (turns_itself_off(one))
-        turned_off_.push_back(ei);
     triggers_.note_those_held(t_);
     triggers_.note_those_off_their_value(ei, t_, holds_);
     note_writes(one, values);
@@ -583,6 +574,8 @@ void Firing::execute(const Execution &one) {
         at_.on_after_fire(ei);
         m_.at(t_, x_);
     }
+    if (turned_itself_off(one, std::move(turned)))
+        turned_off_.push_back(ei);
     read_again_after(one);
 }
 

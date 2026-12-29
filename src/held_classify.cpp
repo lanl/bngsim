@@ -483,7 +483,7 @@ class Classifier {
     // The side the state goes on to from surface `k`, which it has come to, where the flows on both
     // sides of it take it one way; 0 where they do not. `piecewise(0, I == 4, b*I)` is 0 for the
     // one instant at which I is 4, and I passes it. But `piecewise(0, X == 0, -k)` is written for
-    // X to stop there, so a state that would take an empty species below 0 stays.
+    // X to stop there, so a state that would take an empty species below 0 stays, with X at 0.
     int way_through(std::size_t k) {
         const Flow above = flow_on(k, +1);
         const Flow below = flow_on(k, -1);
@@ -491,28 +491,51 @@ class Classifier {
         if (way == 0 || !below.finite() || sign_beyond_rounding(below.speed) != way)
             return 0;
         const Flow &on = way > 0 ? above : below;
-        const SettledSurface &out = out_[k];
-        // The crossing was found to within a little of where it is, so X is off 0 by as much.
-        const double off = 2.0 * std::fabs(host_.eval_root(out.surface, t_, x_) - at_[k].boundary);
+        SettledSurface &out = out_[k];
+        // The crossing was found to within a little of where it is, in time, and X is off 0 by what
+        // it moves in that: in `X*Y == 0` it is the one that empties, and not the other.
+        const double late = 2.0 *
+                            std::fabs(host_.eval_root(out.surface, t_, x_) - at_[k].boundary) /
+                            std::fabs(on.speed.value);
+        std::vector<double> x(x_, x_ + n_);
         bool stays = false;
-        for (std::size_t i = 0; i < out.sp.size(); ++i) {
-            const int j = out.sp[i];
-            if (on.f[static_cast<std::size_t>(j)] < 0.0 && host_.stays_at_0(j) &&
-                std::fabs(x_[j] * out.gx[i]) <= off) {
+        for (const int j : out.sp) {
+            const double f = on.f[static_cast<std::size_t>(j)];
+            if (f < 0.0 && host_.stays_at_0(j) && std::fabs(x_[j]) <= -f * late) {
                 changed_.emptied.push_back(j);
+                x[static_cast<std::size_t>(j)] = 0.0;
                 stays = true;
             }
         }
-        return stays ? 0 : way;
+        if (!stays)
+            return way;
+        x_emptied_ = std::move(x);
+        x_ = x_emptied_.data();
+        host_.eval_root_grad(out.surface, t_, x_, out.sp, out.gx, out.gt);
+        return 0;
+    }
+
+    // Whether a species that surface `k` reads stands still on it, a rounding off 0 or anywhere.
+    bool one_stands_still(std::size_t k, const Flow &on_it) const {
+        const std::vector<int> &sp = out_[k].sp;
+        return std::any_of(sp.begin(), sp.end(), [&](int j) {
+            return on_it.f[static_cast<std::size_t>(j)] == 0.0 && host_.stays_at_0(j);
+        });
     }
 
     // A surface whose slots hold a value of their own on it: `==`, `!=`, `sgn`, or `>` and `>=`
     // of one residual.
     void settle_three_sided(std::size_t k) {
         SettledSurface &out = out_[k];
-        const Flow on_it = flow_on(k, 0);
+        Flow on_it = flow_on(k, 0);
         if (!on_it.finite())
             return; // on side 0, for check_flows to refuse (D8)
+        int way = at_[k].parked_exit_side;
+        if (way == 0 && out.from_hit &&
+            (sign_beyond_rounding(on_it.speed) == 0 || one_stands_still(k, on_it))) {
+            way = way_through(k);
+            on_it = flow_on(k, 0); // with a species that has emptied at 0
+        }
         const int motion = sign_beyond_rounding(on_it.speed);
         if (motion != 0) {
             out.chosen_side = motion;
@@ -534,9 +557,7 @@ class Classifier {
             keep_limit(k, there);
             return;
         }
-        out.chosen_side = at_[k].parked_exit_side;
-        if (out.chosen_side == 0 && out.from_hit)
-            out.chosen_side = way_through(k);
+        out.chosen_side = way;
         if (out.chosen_side == 0) {
             out.chosen_side = side_a_little_later(k, on_it);
             out.from_parked_cascade = out.chosen_side != 0;
@@ -975,6 +996,7 @@ class Classifier {
     const HeldPlan &plan_;
     const double t_;
     const double *x_;
+    std::vector<double> x_emptied_; // what x_ is, once a species has emptied
     const int n_;
     const bool second_order_;
     Slides *const slides_; // null in a run that follows none

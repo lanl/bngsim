@@ -71,7 +71,8 @@ Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vecto
       has_events(host.n_events() > 0), ends(ends), sched(plan, t0),
       as_written(integ, host, plan, sched, t0), guard(integ, host, plan, t_span),
       f(static_cast<std::size_t>(n)),
-      fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), t_prev_row(t0) {}
+      fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), began_at(t0), t_prev_row(t0) {
+}
 
 RunEnd Loop::run() {
     start();
@@ -261,6 +262,8 @@ void Loop::apply(double t, const std::vector<RootHit> &hits, double root_tol) {
 
 void Loop::apply_at(double t, const Stop *stop, const std::vector<RootHit> &hits, double root_tol) {
     guard.stopped_at(t, hits);
+    if (!host.one_instant(began_at, t))
+        began_at = t;
     unless_closing_in(t, [&] {
         if (nc > 0)
             ColumnsBatch(*this, t, stop, hits, root_tol, sched.peek()).apply();

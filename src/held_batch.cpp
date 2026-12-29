@@ -227,19 +227,18 @@ bool Loop::check_flows(double t, const double *s, const std::vector<double> *lim
         return integ.flows(at, x, f.data(), nc > 0 ? s : nullptr, nc > 0 ? fs.data() : nullptr) &&
                nc > 0;
     };
+    bool cols = read_at(t);
     // An event of `time > on` fires a double past the instant a release begins at. The release is
     // finite there, and far too steep to go on from.
-    const double here = t;
-    if (began_at.has_value() && host.one_instant(*began_at, t))
-        t = *began_at;
-    bool cols = read_at(t);
-    if (t != here && all_finite(f)) {
-        t = here;
-        cols = read_at(t);
+    if (t != began_at && all_finite(f)) {
+        cols = read_at(began_at);
+        if (all_finite(f))
+            cols = read_at(t);
+        else
+            t = began_at;
     }
     first_steps.clear();
     if (!all_finite(f)) {
-        began_at = t;
         first_steps =
             take_limits(t, lim, /*to_start=*/true, f, cols ? s : nullptr, cols ? &fs : nullptr);
         host.require_finite(t, x, f.data(), cols ? fs.data() : nullptr);

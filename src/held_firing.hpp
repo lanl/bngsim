@@ -105,19 +105,20 @@ class Firing {
 
     // ── One of them ─────────────────────────────────────────────────────────
     bool step();
-    // The values `read` gives where the trigger of `one`, if it turned at this instant by itself,
-    // reads as it turned. `at (q >= c): S = piecewise(1, q >= c, 0)` sets 1 whichever side of `c`
-    // the rounding of the crossing has left q on. Where the trigger does not read true, the model
-    // is put a little further along the flow, at the first place of those it tries where it does,
-    // and a value that is another there is taken. A species an event has set at this instant stays
-    // there. `read` is given the state, and is called last with the one the values are of.
-    std::vector<double>
-    as_it_turned(const Execution &one,
-                 const std::function<std::vector<double>(const double *)> &read);
-    // That state, or empty for the one the run is in.
+    // Where the trigger of `one`, if it turned at this instant by itself, reads as it turned, or
+    // empty for the state the run is in. `at (q >= c): S = piecewise(1, q >= c, 0)` sets 1
+    // whichever side of `c` the rounding of the crossing has left q on. Where the trigger does not
+    // read true, it is a little further along the flow, at the first place of those tried where it
+    // does. A species an event has set at this instant stays there.
     std::vector<double> where_it_turned(const Execution &one);
-    // Whether `one`, executed as its trigger turned true, turns that false by what it sets.
-    bool turns_itself_off(const Execution &one);
+    // The values `read` gives there, at `x`: one that is another there is taken. `read` is given
+    // the state, and is called last with the one the values are of.
+    std::vector<double>
+    as_it_turned(const std::vector<double> &x,
+                 const std::function<std::vector<double>(const double *)> &read);
+    // Whether `one`, whose trigger turned at `x` and which has been written, has turned that
+    // false by what it set. The model is at the state, before and after.
+    bool turned_itself_off(const Execution &one, std::vector<double> x);
     double priority_of(const Execution &one);
     std::vector<std::size_t> next_in_order(bool a_jump_is_left);
     std::size_t draw(std::vector<std::size_t> equals);
@@ -153,7 +154,7 @@ class Firing {
     StrictTwins twins_;
     std::vector<char> written_;    // by species: a Triggers::Write
     std::vector<double> moved_by_; // by species: how far the largest single write moved it
-    std::vector<int> turned_off_;  // the events that turns_itself_off() was true of
+    std::vector<int> turned_off_;  // the events that turned_itself_off() was true of
     double priority_ = 0.0;        // of the last one taken from the queue
     int taken_ = 0;
     bool wrote_ = false;

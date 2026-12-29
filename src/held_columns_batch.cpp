@@ -131,6 +131,7 @@ void ColumnsBatch::settle() {
                      &settled, u_arrived.empty() ? nullptr : &u_arrived);
     for (const int j : got.emptied)
         integ.state()[j] = 0.0;
+    emptied = std::move(got.emptied);
     root_rhs = got.rhs;
     cells = got.roots;
     has_lim = got.has_limit;
@@ -502,6 +503,11 @@ void ColumnsBatch::jump_over_flips() {
 
 void ColumnsBatch::finish(bool changed) {
     bool given = false; // whether the loop's flows are to be given to the integrator
+    // One that has emptied is 0 whatever the parameters are, and not a rounding off it, which
+    // `X*Y == 0` would take for a move off its surface.
+    for (std::size_t i = 0; !any_fired && i < s_after.size(); ++i)
+        if (std::find(emptied.begin(), emptied.end(), static_cast<int>(i) % n) != emptied.end())
+            s_after[i] = 0.0;
     if (steps_on && changed) {
         given = loop.check_flows(at.t, s_after.data(), has_lim ? &lim : nullptr);
         watch_columns_past_surfaces(integ, host, plan, at.t, integ.state(), s_after.data(),

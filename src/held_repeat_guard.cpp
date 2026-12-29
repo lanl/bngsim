@@ -136,10 +136,8 @@ void RepeatGuard::turned_itself_off(int ei, double t, std::vector<std::pair<int,
 
 void RepeatGuard::refuse_one_left_behind(double t, const double *x, std::mt19937_64 &draws) {
     std::vector<int> left; // species with an event's trigger true and the event not fired for it
-    if (n_off_ != 0) {
+    if (n_off_ != 0)
         m_.at(t, x);
-        m_.model.evaluate_deferred_functions();
-    }
     for (int ei = 0; n_off_ != 0 && ei < m_.n_events; ++ei) {
         const Off &off = off_[static_cast<std::size_t>(ei)];
         if (off.second.empty())

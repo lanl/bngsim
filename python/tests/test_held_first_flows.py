@@ -373,14 +373,16 @@ def test_a_condition_that_holds_early_in_a_long_run_stops_it_there() -> None:
         "at (time > 1): dose = 5;",
         "T = 0; T' = 1; at (T > 1): dose = 5;",
         "at (time >= 1): dose = 2; at (time > 1): dose = 5;",
+        "dose = 5; go = 0; at (time > 1): go = 1;",
     ],
 )
 def test_an_event_at_the_onset_itself(event: str, b: float) -> None:
     """The event of `time > 1` fires a double past the instant the release begins at. The solver
     was started again there, where the rate is finite and as steep as it can be, and stalled."""
     text = (
-        f"a = 2; b = {b}; dose = 0; species C = 0; {event}"
-        "-> C; piecewise(dose*(b/a)*((time-1)/a)^(b-1)*exp(-((time-1)/a)^b), time > 1, 0);"
+        f"a = 2; b = {b}; dose = 0; go = 1; species C = 0; {event}"
+        "-> C; piecewise(dose*(b/a)*((time-1)/a)^(b-1)*exp(-((time-1)/a)^b),"
+        " go > 0 && time > 1, 0);"
     )
     z = 5.5**b
     left = 5 * math.exp(-z)
