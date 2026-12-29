@@ -356,6 +356,8 @@ class HeldEngine:
         #: crossing a row is on (HeldInstant.row_flips).
         self._rows: _Rows | None = None
         self._stops = OF_A_RUN
+        #: Where the run starts that the last plan is of.
+        self._ran_from = 0.0
         #: The crossings the last plan worked out was told no row is on: a
         #: plan kept is given to a run that has no row at any of them
         #: (:meth:`plan`).
@@ -512,6 +514,7 @@ class HeldEngine:
         A plan is worked out once for what it reads (:meth:`_plan_key`) and
         kept: a run that reads the same is given the plan kept."""
         self._refresh_schedule()
+        self._ran_from = float(t_start)
         y = [float(v) for v in state]
         columns = list(columns)
         start = {int(i): tuple(float(v) for v in row) for i, row in (start or {}).items()}
@@ -1257,7 +1260,7 @@ class HeldEngine:
         then the same solve."""
         from bngsim._bngsim_core import find_steady_state
 
-        if not self.slots and not self.schedule.pulses:
+        if not self.slots and not self.schedule.has_pulse_stops:
             return find_steady_state(self.model._core, opts)
         starts: list[float] = []
 

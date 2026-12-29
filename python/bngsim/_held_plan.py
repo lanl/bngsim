@@ -64,6 +64,14 @@ def _refuse_over_budget(ev, t_start: float, t_end: float, stops: Stops) -> None:
     if not ev.over_budget:
         return
     ob = ev.over_budget[0]
+    if ob.switch_id is None:
+        raise _refuse(
+            "held.not_supported",
+            f"switches='held' would stop at about {ob.estimated_count} smooth pulses of "
+            f"{ob.owner!r} over ({t_start!r}, {t_end!r}], past the run's budget of stops. "
+            f"{stops.shorter}, or leave switches out.",
+            owner=ob.owner,
+        )
     raise _refuse(
         "held.not_supported",
         f"switches='held' would stop at about {ob.estimated_count} crossings of switch "
@@ -443,9 +451,11 @@ class Planner:
                 out.start_rows = [v for i in sorted(self.start) for v in self.start[i]]
             eng._tables.fill(out, self.columns)
         turns = eng.has_turns
-        if not turns and not eng.schedule.pulses:
+        if not turns and not eng.schedule.has_pulse_stops:
             return out
-        ev = self._evaluate(self.t_start, self.t_end, focus.switch_ids if focus else None)
+        ev = self._evaluate(
+            self.t_start, self.t_end, focus.switch_ids if focus else None, pulses=True
+        )
         self.check()
         _refuse_over_budget(ev, self.t_start, self.t_end, eng._stops)
         out.stops = [float(t) for t in ev.pulses]
@@ -468,9 +478,11 @@ class Planner:
 
     # ── The schedule ──────────────────────────────────────────────────────────
 
-    def _evaluate(self, t_from, t_to, switch_ids=None, *, columns=None, triggers=True):
+    def _evaluate(
+        self, t_from, t_to, switch_ids=None, *, columns=None, triggers=True, pulses=False
+    ):
         """The crossings on ``(t_from, t_to]``, with their derivatives in ``columns``, by default
-        the run's."""
+        the run's, and with ``pulses`` the stops at its smooth pulses."""
         copies = self.eng.held.copies
         if switch_ids is None and (self.left_out or copies):
             out = copies.keys() | {self.eng.slots[k].switch for k in self.left_out}
@@ -487,6 +499,8 @@ class Planner:
             include_touches=True,
             stop_budget=self.eng._stops.most,
             switch_ids=switch_ids,
+            pulses_since=self.eng._ran_from if self.from_replan else None,
+            include_pulses=pulses,
         )
 
     def _look_ahead(self, t: float, span: float, switch_ids, triggers: bool) -> tuple[Any, float]:

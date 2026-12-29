@@ -29,6 +29,8 @@ from itertools import combinations, islice
 from types import MappingProxyType
 from typing import cast
 
+import numpy as np
+
 from bngsim._expr_tree import (
     CONSTANTS,
     Arith,
@@ -46,9 +48,19 @@ from bngsim._expr_tree import (
     TableFunction,
     Time,
     fold,
+    fold_shared,
     parse,
     to_exprtk,
     walk,
+    walk_shared,
+)
+from bngsim._smooth_terms import (
+    PLANNED_AT,
+    NoBounds,
+    SmoothTerm,
+    operations,
+    shapes_of,
+    terms_in,
 )
 from bngsim._switch_table import (
     Clock,
@@ -347,7 +359,8 @@ class SmoothPulseSchedule:
     """A smooth narrow bump of time or clocks (#1286): ``exp(q)`` with ``q``
     quadratic and negative leading coefficient, or ``cosh(u)``/``tanh(u)`` with
     ``u`` affine. Places a stop at ``centre`` (or ``t_end`` if the bump's rise
-    enters ``t_end``), flipping no branch."""
+    enters ``t_end``), flipping no branch. Every other smooth function of time and
+    clocks is a :class:`~bngsim._smooth_terms.SmoothTerm`."""
 
     owner: str
     kind: str  # "gaussian" or "hyperbolic"
@@ -362,7 +375,8 @@ class SmoothPulseSchedule:
 @dataclass(frozen=True)
 class EventMoves:
     """Which clocks, switch schedules, and smooth-pulse stops an event moves
-    when it fires (for phase 3.9, #2056)."""
+    when it fires (for phase 3.9, #2056). ``pulses`` counts the schedule's
+    ``pulses``, and after them its ``terms``."""
 
     event_index: int
     event_id: str
@@ -404,9 +418,10 @@ class ScheduledCrossing:
 @dataclass(frozen=True)
 class OverBudget:
     """A periodic switch whose crossings in ``(t_start, t_end]`` exceed the
-    per-run stop budget."""
+    per-run stop budget, or, with no ``switch_id``, a smooth function of the
+    time or of clocks whose pulses do."""
 
-    switch_id: int
+    switch_id: int | None
     owner: str
     estimated_count: int
     min_gap: float | None
@@ -431,6 +446,7 @@ class CrossingSchedule:
     switches: tuple[SwitchSchedule, ...]
     by_switch: Mapping[int, SwitchSchedule]
     pulses: tuple[SmoothPulseSchedule, ...]
+    terms: tuple[SmoothTerm, ...]
     event_moves: tuple[EventMoves, ...]
     root_on_t: tuple[int, ...]
     derived_params: Mapping[str, Node]
@@ -440,6 +456,11 @@ class CrossingSchedule:
     _expr_cache: dict[int, tuple[Node, str]] = field(
         default_factory=dict, repr=False, compare=False
     )
+
+    @property
+    def has_pulse_stops(self) -> bool:
+        """Whether a run may stop where a smooth function of time or clocks moves."""
+        return bool(self.pulses or self.terms)
 
     def moved_by(self, event_index: int) -> EventMoves:
         return self.event_moves[event_index]
@@ -483,12 +504,15 @@ class CrossingSchedule:
         include_touches: bool | None = None,
         stop_budget: int = _STOP_BUDGET,
         switch_ids: frozenset[int] | None = None,
+        pulses_since: float | None = None,
+        include_pulses: bool = True,
     ) -> EvaluatedSchedule:
         """Evaluate every scheduled crossing and smooth pulse on ``(t_start, t_end]``
         numerically in C++ ExprTk at ``model``'s live parameter values and state.
         ``switch_ids`` limits the crossings and the budget's overruns to those
         switches: each switch is evaluated on its own, so theirs are as they are
-        without it.
+        without it. ``pulses_since``: the start of the run this is a part of, where
+        that is not ``t_start``, so that each part has the run's own pulse stops.
 
         Performs zero symbolic work and never imports SymPy.
         """
@@ -505,6 +529,8 @@ class CrossingSchedule:
             include_touches=include_touches,
             stop_budget=stop_budget,
             switch_ids=switch_ids,
+            pulses_since=float(t_start if pulses_since is None else pulses_since),
+            include_pulses=include_pulses,
         )
 
     def clock_rates(
@@ -847,37 +873,23 @@ def _not(a: Node) -> Node:
 
 def _contains_sym(node: Node, target: str) -> bool:
     """Whether ``node`` contains ``Sym(target)`` (iterative)."""
-    stack = [node]
-    while stack:
-        n = stack.pop()
-        if isinstance(n, Sym) and n.name == target:
-            return True
-        if isinstance(n, Call) and not n.args and n.name == target:
-            return True
-        stack.extend(n.children)
-    return False
+    return any(
+        (isinstance(n, Sym) or (isinstance(n, Call) and not n.args)) and n.name == target
+        for n in walk_shared(node)
+    )
 
 
 def _contains_time(node: Node) -> bool:
-    stack = [node]
-    while stack:
-        n = stack.pop()
-        if isinstance(n, Time):
-            return True
-        stack.extend(n.children)
-    return False
+    return any(isinstance(n, Time) for n in walk_shared(node))
 
 
 def _sym_names(node: Node) -> set[str]:
     """Every ``Sym`` and 0-arg ``Call`` name read by ``node`` (iterative)."""
-    out: set[str] = set()
-    stack = [node]
-    while stack:
-        n = stack.pop()
-        if isinstance(n, Sym) or isinstance(n, Call) and not n.args:
-            out.add(n.name)
-        stack.extend(n.children)
-    return out
+    return {
+        n.name
+        for n in walk_shared(node)
+        if isinstance(n, Sym) or (isinstance(n, Call) and not n.args)
+    }
 
 
 def _subst(
@@ -901,7 +913,7 @@ def _subst(
             return n
         return _rebuild(n, kids)
 
-    return cast(Node, fold(node, combine))
+    return cast(Node, fold_shared(node, combine))
 
 
 def _rebuild(n: Node, kids: list[Node]) -> Node:
@@ -998,7 +1010,7 @@ def _normalize_node(node: Node) -> Node:
             return n
         return _rebuild(n, kids)
 
-    return cast(Node, fold(node, combine))
+    return cast(Node, fold_shared(node, combine))
 
 
 def _inline_names(
@@ -4763,20 +4775,19 @@ def _schedule_switch(ctx: _BuildCtx, sw: Switch) -> SwitchSchedule:
 # ─── Smooth-pulse detection (#1286) on expression trees ───────────────────────
 
 
-def _rhs_function_names(text: ModelText) -> set[str]:
-    """Functions directly read by reactions (and transitively through functions)."""
-    seen: set[str] = set()
-    todo: list[str] = []
-    for r in text.reactions:
-        if r.rate_law == "functional" and r.rate:
-            todo.append(r.rate[0])
+def _rhs_function_names(ctx: _BuildCtx) -> list[str]:
+    """Every function a reaction's rate reads, itself or through another, each
+    after those it reads."""
+    read: dict[str, Node] = {}
+    todo = [r.rate[0] for r in ctx.text.reactions if r.rate_law == "functional" and r.rate]
     while todo:
         name = todo.pop()
-        if name in seen:
+        body = ctx.func_bodies.get(name)
+        if body is None or name in read:
             continue
-        seen.add(name)
-        # No need to recurse here if we inline each top-level reaction rate function.
-    return seen
+        read[name] = body
+        todo += _sym_names(body) & ctx.func_bodies.keys()
+    return list(_topo_order(read))
 
 
 def _value_bump_calls(tree: Node) -> list[tuple[str, Node]]:
@@ -4784,142 +4795,208 @@ def _value_bump_calls(tree: Node) -> list[tuple[str, Node]]:
     in value positions of ``tree`` (skipping conditions of ``If`` and
     ``Compare``/``Logic``, matching ``_smooth_pulses._value_calls``)."""
     out: list[tuple[str, Node]] = []
-    stack = [tree]
+    stack, seen = [tree], {id(tree)}
     while stack:
         n = stack.pop()
-        if isinstance(n, Func) and n.name in ("exp", "cosh", "tanh") and len(n.args) == 1:
+        kids = n.children
+        if isinstance(n, Func) and n.name in ("exp", "cosh", "tanh"):
             out.append((n.name, n.args[0]))
-            stack.append(n.args[0])
-            continue
-        if (
+        elif (
             isinstance(n, Arith)
             and n.op == "^"
             and isinstance(n.left, Const)
             and n.left.name == "_e"
         ):
             out.append(("exp", n.right))
-            stack.append(n.right)
-            continue
-        if isinstance(n, If):
+        elif isinstance(n, If):
             # Only value branches, never the condition.
-            stack.append(n.otherwise)
-            stack.append(n.then)
+            kids = (n.then, n.otherwise)
+        elif isinstance(n, (Compare, Logic)):
             continue
-        if isinstance(n, (Compare, Logic)):
-            continue
-        stack.extend(n.children)
+        for k in kids:
+            if id(k) not in seen:
+                seen.add(id(k))
+                stack.append(k)
     return out
 
 
-def _detect_smooth_pulses(ctx: _BuildCtx) -> tuple[SmoothPulseSchedule, ...]:
-    """Find every smooth narrow bump of time or clocks in rate-law functions
-    (#1286, plus #2007's clock residuals like ``a*time() - b*Tobs``)."""
-    top_funcs = _rhs_function_names(ctx.text)
-    pulses: list[SmoothPulseSchedule] = []
-    seen_keys: set[tuple[str, Node, Node]] = set()
+#: The most places the parts of an expression have in it, for its bumps to be
+#: solved for by a formula, which writes each of them out.
+_MOST_PLACES = 10_000
 
-    for fname in sorted(top_funcs):
-        raw_body = ctx.func_bodies.get(fname)
-        if raw_body is None:
+
+def _places(node: Node) -> int:
+    """How many places the parts of ``node`` have in it, one it shares counted
+    in each."""
+    return cast(int, fold_shared(node, lambda _, kids: 1 + sum(cast(list[int], kids))))
+
+
+class _ClockReads:
+    """What the names in a rate law read: state that is no clock's, and a clock
+    that goes with the time."""
+
+    def __init__(self, ctx: _BuildCtx) -> None:
+        self.ctx = ctx
+        self.functions: dict[str, tuple[bool, bool]] = {}
+
+    def of_name(self, name: str) -> tuple[bool, bool]:
+        ctx = self.ctx
+        if name in ctx.func_bodies:
+            return self.functions.get(name, (True, True))
+        if name in ctx.dynamic_derived:
+            return self.of(ctx.derived_bodies[name])
+        if name in ctx.param_set:
+            return False, False
+        if name in ctx.obs_clock_entries:
+            entries = ctx.obs_clock_entries[name]
+            return False, any(ctx.clock_trajs[si].made for si, _ in entries)
+        return True, False
+
+    def __call__(self, leaf: Node) -> tuple[bool, bool]:
+        if isinstance(leaf, Time):
+            return False, True
+        if isinstance(leaf, (Sym, Call)):
+            return self.of_name(leaf.name)
+        return isinstance(leaf, TableFunction), False
+
+    def of(self, body: Node) -> tuple[bool, bool]:
+        state = clock = False
+        for n in walk_shared(body):
+            opaque = isinstance(n, (Delay, TableFunction)) or (isinstance(n, Call) and n.args)
+            s, c = (True, False) if opaque else (False, False) if n.children else self(n)
+            state, clock = state or s, clock or c
+        return state, clock
+
+
+def _detect_smooth_pulses(
+    ctx: _BuildCtx,
+) -> tuple[tuple[SmoothPulseSchedule, ...], tuple[SmoothTerm, ...]]:
+    """Find every smooth narrow bump of time or clocks in the functions the rate
+    laws read (#1286, plus #2007's clock residuals like ``a*time() - b*Tobs``):
+    those a formula places, and every other smooth function of them that can
+    stand still and then move (``_smooth_terms``)."""
+    reads = _ClockReads(ctx)
+    order = _rhs_function_names(ctx)
+    for fname in order:
+        reads.functions[fname] = reads.of(ctx.func_bodies[fname])
+    if not any(clock for _, clock in reads.functions.values()):
+        return (), ()
+
+    pulses: dict[tuple[str, Node, Node], SmoothPulseSchedule] = {}
+    shapes: dict[tuple, tuple[str, frozenset[int], set[frozenset[str]]]] = {}
+    of_function: dict[str, list] = {}
+    # From the rate laws down, through the functions that read a clock beside
+    # other state. One that reads clocks alone is written out where it is read.
+    todo = [r.rate[0] for r in ctx.text.reactions if r.rate_law == "functional" and r.rate]
+    met: set[str] = set()
+    while todo:
+        fname = todo.pop()
+        if fname in met or not reads.functions.get(fname, (False, False))[1]:
             continue
-        inlined = _inline_names(raw_body, ctx.func_bodies)
-        inlined = _normalize_node(inlined)
-        calls = _value_bump_calls(inlined)
-        if not calls:
-            continue
-        for kind_fn, arg in calls:
-            # Check what `arg` reads: must read time or at least one made clock,
-            # and NO non-clock state species/observables!
-            names = _sym_names(arg)
-            all_names = _expand_param_names(names, ctx.derived_bodies)
-            # Check for non-clock state
-            bad_state = False
-            clocks_read: set[int] = set()
-            for nm in all_names:
-                if nm in ctx.param_set or nm in CONSTANTS:
-                    continue
-                if nm in ctx.obs_clock_entries:
-                    for si, _ in ctx.obs_clock_entries[nm]:
-                        clocks_read.add(si)
-                    continue
-                if nm in ctx.obs_map or nm in ctx.species_index or nm.startswith("rate_of__"):
-                    bad_state = True
-                    break
-                # Any other unresolved/table name is state.
-                bad_state = True
-                break
-            if bad_state:
-                continue
-            arg_inlined = (
-                _inline_names(arg, {d: ctx.derived_bodies[d] for d in ctx.dynamic_derived})
-                if ctx.dynamic_derived
-                else arg
-            )
-            has_time = _contains_time(arg_inlined)
-            made_clocks = [c for c in clocks_read if ctx.clock_trajs[c].made]
-            if not has_time and not made_clocks:
-                continue
-            use_dt = bool(made_clocks)
-            arg_t, use_dt, _ = ctx.substitute_clocks(arg, use_dt=use_dt)
-            if not _contains_sym(arg_t, _T_VAR):
-                continue
+        met.add(fname)
+        found, followed = terms_in(ctx.func_bodies[fname], reads)
+        todo += followed
+        for node, factors in found:
+            name = node.name if isinstance(node, (Sym, Call)) else None
+            parts = of_function.get(name) if name is not None else None
+            if parts is None:
+                parts = _shapes_of_term(ctx, name or fname, node, pulses)
+                if name is not None:
+                    of_function[name] = parts
+            for uses_dt, ops, owner, clocks, inner in parts:
+                shape = shapes.setdefault((uses_dt, ops), (owner, clocks, set()))
+                shape[2].add(inner | factors)
+    return tuple(pulses.values()), tuple(
+        SmoothTerm(owner, ops, uses_dt, clocks, frozenset(ways))
+        for (uses_dt, ops), (owner, clocks, ways) in shapes.items()
+    )
 
-            if kind_fn == "exp":
-                poly = _as_poly(arg_t, _T_VAR, max_deg=2)
-                if poly is None or len(poly) != 3 or _is_num(poly[2], 0.0):
-                    continue
-                _, b, a = poly
-                # If `a` is a positive numeric literal, never a Gaussian bump.
-                a_val = _const_val(a)
-                if a_val is not None and a_val >= 0.0:
-                    continue
-                centre = _to_t_time(_div(_neg(b), _mul(_TWO, a)), use_dt)
-                width = _div(_ONE, _func("sqrt", _neg(a)))
-                reach = _mul(_num(_REACH_EXP), width)
-                guard = Compare("<", a, _ZERO)
-                key = ("gaussian", centre, width)
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-                pulses.append(
-                    SmoothPulseSchedule(
-                        owner=fname,
-                        kind="gaussian",
-                        centre=centre,
-                        width=width,
-                        reach=reach,
-                        guard=guard,
-                        clocks=frozenset(clocks_read),
-                        names=frozenset(all_names),
-                    )
-                )
-            else:
-                poly = _as_poly(arg_t, _T_VAR, max_deg=1)
-                if poly is None or len(poly) != 2 or _is_num(poly[1], 0.0):
-                    continue
-                b, a = poly
-                centre = _to_t_time(_div(_neg(b), a), use_dt)
-                width = _div(_ONE, _func("abs", a))
-                reach = _mul(_num(_REACH_HYPERBOLIC), width)
-                guard = Compare("!=", a, _ZERO)
-                key = ("hyperbolic", centre, width)
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-                pulses.append(
-                    SmoothPulseSchedule(
-                        owner=fname,
-                        kind="hyperbolic",
-                        centre=centre,
-                        width=width,
-                        reach=reach,
-                        guard=guard,
-                        clocks=frozenset(clocks_read),
-                        names=frozenset(all_names),
-                    )
-                )
 
-    return tuple(pulses)
+def _shapes_of_term(
+    ctx: _BuildCtx,
+    owner: str,
+    node: Node,
+    pulses: dict[tuple[str, Node, Node], SmoothPulseSchedule],
+) -> list[tuple[bool, tuple, str, frozenset[int], frozenset[str]]]:
+    """The parts of one term that no formula places the stops of, as
+    :func:`~bngsim._smooth_terms.shapes_of` has them. Adds to ``pulses`` the
+    bumps in it that one does."""
+    whole = _normalize_node(_inline_names(node, ctx.func_bodies))
+    formulas = _places(whole) <= _MOST_PLACES
+    if formulas:
+        for kind_fn, arg in _value_bump_calls(whole):
+            pulse = _pulse_by_formula(ctx, owner, kind_fn, arg)
+            if pulse is not None:
+                pulses.setdefault((pulse.kind, pulse.centre, pulse.width), pulse)
+    clocks = _made_clocks(ctx, whole)
+    in_t, uses_dt, _ = ctx.substitute_clocks(whole, use_dt=bool(clocks))
+    try:
+        ops = operations(in_t, _T_VAR)
+    except NoBounds:
+        return []
+    return [
+        (uses_dt, part, owner, clocks, factors)
+        for part, factors in shapes_of(ops, formulas=formulas)
+    ]
+
+
+def _made_clocks(ctx: _BuildCtx, node: Node) -> frozenset[int]:
+    """The clocks that count of those ``node`` reads."""
+    names = _expand_param_names(_sym_names(node), ctx.derived_bodies)
+    return frozenset(
+        si
+        for name in names - ctx.param_set
+        for si, _ in ctx.obs_clock_entries.get(name, ())
+        if ctx.clock_trajs[si].made
+    )
+
+
+def _pulse_by_formula(
+    ctx: _BuildCtx, owner: str, kind_fn: str, arg: Node
+) -> SmoothPulseSchedule | None:
+    """The bump of ``exp``, ``cosh`` or ``tanh`` of ``arg``, which reads time,
+    clocks and parameters alone, where a formula places it."""
+    names = _expand_param_names(_sym_names(arg), ctx.derived_bodies)
+    clocks = frozenset(
+        si for name in names - ctx.param_set for si, _ in ctx.obs_clock_entries.get(name, ())
+    )
+    arg_t, use_dt, _ = ctx.substitute_clocks(arg, use_dt=bool(_made_clocks(ctx, arg)))
+    if not _contains_sym(arg_t, _T_VAR):
+        return None
+    if kind_fn == "exp":
+        poly = _as_poly(arg_t, _T_VAR, max_deg=2)
+        if poly is None or len(poly) != 3 or _is_num(poly[2], 0.0):
+            return None
+        _, b, a = poly
+        # If `a` is a positive numeric literal, never a Gaussian bump.
+        a_val = _const_val(a)
+        if a_val is not None and a_val >= 0.0:
+            return None
+        kind = "gaussian"
+        centre = _div(_neg(b), _mul(_TWO, a))
+        width = _div(_ONE, _func("sqrt", _neg(a)))
+        reach = _mul(_num(_REACH_EXP), width)
+        guard = Compare("<", a, _ZERO)
+    else:
+        poly = _as_poly(arg_t, _T_VAR, max_deg=1)
+        if poly is None or len(poly) != 2 or _is_num(poly[1], 0.0):
+            return None
+        b, a = poly
+        kind = "hyperbolic"
+        centre = _div(_neg(b), a)
+        width = _div(_ONE, _func("abs", a))
+        reach = _mul(_num(_REACH_HYPERBOLIC), width)
+        guard = Compare("!=", a, _ZERO)
+    return SmoothPulseSchedule(
+        owner=owner,
+        kind=kind,
+        centre=_to_t_time(centre, use_dt),
+        width=width,
+        reach=reach,
+        guard=guard,
+        clocks=clocks,
+        names=frozenset(names),
+    )
 
 
 # ─── Event-moved schedule mapping (#2056) ─────────────────────────────────────
@@ -4928,7 +5005,7 @@ def _detect_smooth_pulses(ctx: _BuildCtx) -> tuple[SmoothPulseSchedule, ...]:
 def _build_event_moves(
     ctx: _BuildCtx,
     switches: tuple[SwitchSchedule, ...],
-    pulses: tuple[SmoothPulseSchedule, ...],
+    pulses: Sequence[SmoothPulseSchedule | SmoothTerm],
 ) -> tuple[EventMoves, ...]:
     """For each event, list every clock, switch schedule, and smooth pulse it moves."""
     out: list[EventMoves] = []
@@ -4987,8 +5064,8 @@ def build_schedule(
     sched_tuple = tuple(schedules)
     by_sw = MappingProxyType({s.switch_id: s for s in sched_tuple})
     root_on_t = tuple(s.switch_id for s in sched_tuple if s.form == "root_on_t")
-    pulses = _detect_smooth_pulses(ctx)
-    event_moves = _build_event_moves(ctx, sched_tuple, pulses)
+    pulses, terms = _detect_smooth_pulses(ctx)
+    event_moves = _build_event_moves(ctx, sched_tuple, (*pulses, *terms))
     ic_frozen = MappingProxyType({sp: MappingProxyType(d) for sp, d in ctx.ic_derivs.items()})
     return CrossingSchedule(
         table=table,
@@ -4996,6 +5073,7 @@ def build_schedule(
         switches=sched_tuple,
         by_switch=by_sw,
         pulses=pulses,
+        terms=terms,
         event_moves=event_moves,
         root_on_t=root_on_t,
         derived_params=MappingProxyType({d: ctx.derived_bodies[d] for d in ctx.derived_order}),
@@ -5105,6 +5183,8 @@ def _evaluate_schedule(
     include_touches: bool | None,
     stop_budget: int,
     switch_ids: frozenset[int] | None = None,
+    pulses_since: float,
+    include_pulses: bool,
 ) -> EvaluatedSchedule:
     if not (math.isfinite(t_start) and math.isfinite(t_end)) or t_end <= t_start:
         return EvaluatedSchedule(crossings=(), pulses=(), root_on_t=(), over_budget=())
@@ -5125,6 +5205,8 @@ def _evaluate_schedule(
             include_touches=include_touches,
             stop_budget=stop_budget,
             switch_ids=switch_ids,
+            pulses_since=pulses_since,
+            include_pulses=include_pulses,
         )
     finally:
         if before is not None:
@@ -5161,6 +5243,8 @@ def _evaluate_schedule_inner(
     include_touches: bool | None,
     stop_budget: int,
     switch_ids: frozenset[int] | None = None,
+    pulses_since: float,
+    include_pulses: bool,
 ) -> EvaluatedSchedule:
     ev = _ExprTkEval(sched, core, t_ref)
     wanted_params: frozenset[str] | None = (
@@ -5231,7 +5315,7 @@ def _evaluate_schedule_inner(
 
     # Smooth-pulse stops (#1286).
     pulse_times: set[float] = set()
-    for p in sched.pulses:
+    for p in sched.pulses if include_pulses else ():
         if not ev.guard(p.guard):
             continue
         centre = ev.scalar(p.centre)
@@ -5242,6 +5326,14 @@ def _evaluate_schedule_inner(
             pulse_times.add(centre)
         elif t_end < centre < t_end + reach:
             pulse_times.add(t_end)
+    if include_pulses and sched.terms:
+        for term, stops in _stops_of_terms(
+            ev, sched.terms, pulses_since, t_start, t_end, stop_budget
+        ):
+            if isinstance(stops, int):
+                over_budget.append(OverBudget(None, term.owner, stops, None))
+            else:
+                pulse_times.update(stops.tolist())
 
     return EvaluatedSchedule(
         crossings=tuple(crossings),
@@ -5249,6 +5341,27 @@ def _evaluate_schedule_inner(
         root_on_t=tuple(root_on_t),
         over_budget=tuple(over_budget),
     )
+
+
+def _stops_of_terms(
+    ev: _ExprTkEval,
+    terms: Sequence[SmoothTerm],
+    since: float,
+    t_start: float,
+    t_end: float,
+    most: int,
+) -> Iterator[tuple[SmoothTerm, np.ndarray | int]]:
+    """Each term with its stops (:meth:`SmoothTerm.stops`)."""
+    values: dict[str, float] = {PLANNED_AT: ev.t_ref}
+
+    def value(name: str) -> float:
+        v = values.get(name)
+        if v is None:
+            v = values[name] = ev.scalar(Sym(name))
+        return v
+
+    for term in terms:
+        yield term, term.stops(value, ev.t_ref, since, t_start, t_end, most)
 
 
 def _merge_total_derivs(

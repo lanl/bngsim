@@ -422,6 +422,13 @@ def _pieces(model, t_start: float, t_end: float) -> tuple[Any, list[_Piece]]:
             "run_diffrax cannot place the times these conditions switch at: "
             f"{named(found.root_on_t)}; use Simulator(method='ode')."
         )
+    pulses = sorted({o.owner for o in found.over_budget if o.switch_id is None})
+    if pulses:
+        raise _use_ode(
+            "run_diffrax cannot stop at every pulse of this model, which has more of them than a "
+            f"run may stop at: those of {', '.join(map(repr, pulses))}; use "
+            "Simulator(method='ode')."
+        )
     often = {o.switch_id for o in found.over_budget}
     if len(found.crossings) > _RUN_STOP_BUDGET:
         often.update(c.switch_id for c in found.crossings)
