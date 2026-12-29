@@ -27,6 +27,7 @@
 
 #include "bngsim/c_locale_numbers.hpp"
 #include "bngsim/platform_compat.hpp" // POSIX getpid() shim for Windows (GH #150)
+#include "xml_start_tags.hpp"
 
 #include <atomic>
 #include <cctype>
@@ -75,44 +76,6 @@ inline std::string trim(const std::string &s) {
         --e;
     }
     return s.substr(b, e - b);
-}
-
-// Value of attribute `attr` in `line` (text between the quotes), plus the
-// [*vbegin, *vend) span of that text when requested. Matches `attr` as a whole
-// token, not as a suffix of some other attribute. Mirrors `extract_xml_attr` in
-// nfsim_simulator.cpp but kept self-contained here so this header has no
-// translation-unit dependencies.
-inline std::optional<std::string> extract_attr(const std::string &line, const std::string &attr,
-                                               std::size_t *vbegin = nullptr,
-                                               std::size_t *vend = nullptr) {
-    const std::string needle = attr + "=";
-    std::size_t pos = 0;
-    while ((pos = line.find(needle, pos)) != std::string::npos) {
-        if (pos > 0) {
-            char prev = line[pos - 1];
-            if (std::isalnum(static_cast<unsigned char>(prev)) || prev == '_') {
-                pos += needle.size();
-                continue;
-            }
-        }
-        std::size_t q = pos + needle.size();
-        if (q >= line.size() || (line[q] != '"' && line[q] != '\'')) {
-            return std::nullopt;
-        }
-        char quote = line[q];
-        std::size_t end = line.find(quote, q + 1);
-        if (end == std::string::npos) {
-            return std::nullopt;
-        }
-        if (vbegin) {
-            *vbegin = q + 1;
-        }
-        if (vend) {
-            *vend = end;
-        }
-        return line.substr(q + 1, end - q - 1);
-    }
-    return std::nullopt;
 }
 
 // Resolve a concentration token to a finite double: first as a numeric literal
@@ -215,89 +178,74 @@ write_seed_rounded_xml(const std::string &src_xml_path,
                        std::vector<RoundedSeed> *rounded = nullptr) {
     namespace fs = std::filesystem;
     try {
-        std::ifstream in(src_xml_path);
-        if (!in) {
+        const auto text = xmltags::read_file(src_xml_path);
+        if (!text) {
             return std::nullopt;
         }
 
-        // BNG XML lists parameters before species, so a single forward pass can
-        // build the id→value map and then resolve concentrations against it.
+        // The tags are read as the engines' XML readers read them, not by
+        // line: a file with other line breaks than BNG2.pl's had no seed
+        // rounded and no amount of the caller's written.
         std::unordered_map<std::string, double> xml_values;
-        std::vector<std::string> out_lines;
-        std::string line;
-        bool in_param_list = false;
-        bool in_species_list = false;
-        bool changed = false;
+        xmltags::for_each_in_list(*text, "ListOfParameters", "Parameter",
+                                  [&](const xmltags::StartTag &tag) {
+                                      const auto id = tag.value(*text, "id");
+                                      const auto v = tag.value(*text, "value");
+                                      if (!id || !v) {
+                                          return;
+                                      }
+                                      try {
+                                          xml_values[*id] = c_stod(*v);
+                                      } catch (const std::exception &) {
+                                          // Not a number (not from BNG2.pl); skip.
+                                      }
+                                  });
+
+        std::vector<xmltags::Edit> edits;
         // Published to *applied only on a return that loads what was written.
         std::vector<std::string> hit;
         std::vector<RoundedSeed> rounded_here;
-        auto note_rounded = [&](const std::string &species_line, double amount, bool from_caller) {
+        auto note_rounded = [&](const xmltags::StartTag &tag, double amount, bool from_caller) {
             RoundedSeed seed;
             seed.from_caller = from_caller;
-            seed.id = detail::extract_attr(species_line, "id").value_or("");
-            seed.name = detail::extract_attr(species_line, "name").value_or("");
+            seed.id = tag.value(*text, "id").value_or("");
+            seed.name = tag.value(*text, "name").value_or("");
             seed.amount = amount;
             seed.count = round_half_up_count(amount);
             rounded_here.push_back(std::move(seed));
         };
-
-        while (std::getline(in, line)) {
-            const std::string trimmed = detail::trim(line);
-
-            if (!in_param_list && line.find("<ListOfParameters>") != std::string::npos) {
-                in_param_list = true;
-            } else if (in_param_list && line.find("</ListOfParameters>") != std::string::npos) {
-                in_param_list = false;
-            } else if (in_param_list && trimmed.rfind("<Parameter", 0) == 0) {
-                if (auto id = detail::extract_attr(trimmed, "id")) {
-                    if (auto v = detail::extract_attr(trimmed, "value")) {
-                        try {
-                            xml_values[*id] = c_stod(*v);
-                        } catch (const std::exception &) {
-                            // Non-numeric value= (shouldn't occur in BNG XML); skip.
-                        }
-                    }
+        xmltags::for_each_in_list(
+            *text, "ListOfSpecies", "Species", [&](const xmltags::StartTag &tag) {
+                const xmltags::Attribute *conc = tag.find("concentration");
+                if (conc == nullptr) {
+                    return;
                 }
-            }
-
-            if (!in_species_list && line.find("<ListOfSpecies>") != std::string::npos) {
-                in_species_list = true;
-            } else if (in_species_list && line.find("</ListOfSpecies>") != std::string::npos) {
-                in_species_list = false;
-            } else if (in_species_list && trimmed.rfind("<Species", 0) == 0) {
-                std::size_t vb = 0, ve = 0;
+                // Decoded, as a parameter's id is and as the engine reads it.
+                const std::string tok = tag.value(*text, "concentration").value_or("");
                 auto pinned = species_amount_overlay.end();
-                if (auto id = detail::extract_attr(trimmed, "id")) {
+                if (auto id = tag.value(*text, "id")) {
                     pinned = species_amount_overlay.find(*id);
                 }
                 if (pinned != species_amount_overlay.end() && std::isfinite(pinned->second) &&
                     pinned->second >= 0.0) {
-                    if (auto tok = detail::extract_attr(line, "concentration", &vb, &ve)) {
-                        const std::string count =
-                            std::to_string(round_half_up_count(pinned->second));
-                        if (std::floor(pinned->second) != pinned->second) {
-                            note_rounded(trimmed, pinned->second, true);
-                        }
-                        if (*tok != count) {
-                            line = line.substr(0, vb) + count + line.substr(ve);
-                            changed = true;
-                        }
-                        hit.push_back(pinned->first);
+                    const std::string count = std::to_string(round_half_up_count(pinned->second));
+                    if (std::floor(pinned->second) != pinned->second) {
+                        note_rounded(tag, pinned->second, true);
                     }
-                } else if (auto tok = detail::extract_attr(line, "concentration", &vb, &ve)) {
-                    if (auto value = detail::resolve_token(*tok, param_value_overlay, xml_values)) {
-                        if (std::floor(*value) != *value) {
-                            note_rounded(trimmed, *value, false);
-                            const long long count = round_half_up_count(*value);
-                            line = line.substr(0, vb) + std::to_string(count) + line.substr(ve);
-                            changed = true;
-                        }
+                    if (tok != count) {
+                        edits.push_back(xmltags::set_value(*conc, count));
+                    }
+                    hit.push_back(pinned->first);
+                } else if (auto value =
+                               detail::resolve_token(tok, param_value_overlay, xml_values)) {
+                    if (std::floor(*value) != *value) {
+                        note_rounded(tag, *value, false);
+                        edits.push_back(
+                            xmltags::set_value(*conc, std::to_string(round_half_up_count(*value))));
                     }
                 }
-            }
-
-            out_lines.push_back(line);
-        }
+            });
+        const bool changed = !edits.empty();
 
         if (!changed) {
             if (applied) {
@@ -310,13 +258,11 @@ write_seed_rounded_xml(const std::string &src_xml_path,
         }
 
         fs::path tmp = detail::make_temp_xml_path();
-        std::ofstream out(tmp);
+        std::ofstream out(tmp, std::ios::binary);
         if (!out) {
             return std::nullopt;
         }
-        for (const auto &l : out_lines) {
-            out << l << '\n';
-        }
+        out << xmltags::spliced(*text, edits);
         out.close();
         if (!out) {
             std::error_code ec;
