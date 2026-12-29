@@ -188,8 +188,7 @@ class Model:
         "_ssa_reads_clock",
         "_table_breaks",
         "_ssa_clock_functions",
-        "_ssa_trigger_sources",
-        "_ssa_trigger_held",
+        "_ssa_trigger_form",
         "_want_output_sens",
         "_output_sens_analysis",
         "_output_sens_family",
@@ -504,12 +503,11 @@ class Model:
         # held when that was read. See table_function_breaks().
         self._table_breaks: tuple[int, list] | None = None
         self._ssa_clock_functions: list[tuple[str, str]] | None = None
-        # The event triggers' texts as the time conditions are spelled, and the
-        # last answer no value of the model can move with the span it is for,
-        # for the SSA's per-run look at which of them hold between breakpoints.
-        # Neither is changed once made, so a clone may share them.
-        self._ssa_trigger_sources: tuple[str, ...] | None = None
-        self._ssa_trigger_held: tuple[tuple, tuple[int, ...]] | None = None
+        # Which event triggers read the clock only in comparisons with a
+        # threshold, for the SSA (Simulator._ssa_piecewise_constant_triggers):
+        # one entry, (the model's time conditions, the events), replaced whole
+        # and never changed, in a holder the model's clones share.
+        self._ssa_trigger_form: list = [None]
         # Issue #11: named saved concentration states. Maps a user label to a
         # snapshot of the full live species-concentration vector (a copy of
         # get_state(), ordered like species_names). This is the multi-slot
@@ -2058,8 +2056,7 @@ class Model:
         m._ssa_reads_clock = self._ssa_reads_clock
         m._table_breaks = self._table_breaks
         m._ssa_clock_functions = self._ssa_clock_functions
-        m._ssa_trigger_sources = self._ssa_trigger_sources
-        m._ssa_trigger_held = self._ssa_trigger_held
+        m._ssa_trigger_form = self._ssa_trigger_form
         # Keyed on the sizes it was read at, so a clone that writes one reads it
         # again (issue #743).
         m._volume_factors_memo = self._volume_factors_memo

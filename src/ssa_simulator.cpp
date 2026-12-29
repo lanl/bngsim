@@ -1921,10 +1921,15 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     };
     // Far above any legitimate cascade depth (00978 fires ~11; 01533 ~106).
     constexpr int CASCADE_LIMIT = 100000;
+    // Up to when the triggers read ahead of the loop are known to hold their
+    // recorded truth (probe_events_in_window, issue #2369). An event that
+    // executes may move what they read, so it starts the reading again.
+    double held_clear_until = -std::numeric_limits<double>::infinity();
     auto process_firing_batch = [&](double t_now, const std::vector<int> &firing_in,
                                     bool on_crossing = true) -> bool {
         if (firing_in.empty() && !(earliest_pending() <= t_now))
             return false;
+        held_clear_until = -std::numeric_limits<double>::infinity();
 
         auto make_instance = [&](int ei) -> ExecInstance {
             ExecInstance inst;
@@ -2895,18 +2900,16 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         if (model.event_trigger_reads_time(ei))
             time_triggers.push_back(ei);
     // Of those, the ones that move between two breakpoints: every one but a
-    // trigger the caller resolved (set_piecewise_constant_triggers) that reads
-    // no state and the clock nowhere but in its own resolved conditions. Such a
-    // trigger changes only at a breakpoint, so a window that holds none leaves
-    // it at its recorded truth, and it is not read there (issue #2369: three
-    // timed events were a fifth of a firing's cost). The state is left out
-    // because a trigger that reads it is read after the firing with the clock
-    // where the last look left it.
+    // trigger the caller named (set_piecewise_constant_triggers: its text reads
+    // the clock only in comparisons of the clock with a threshold) that reads
+    // no state and the clock nowhere but there. Such a trigger takes a new
+    // value only where the clock passes one of its thresholds, so it is read
+    // ahead, and not before each firing (issue #2369: three timed events were a
+    // fifth of a firing's cost). The state is left out because a trigger that
+    // reads it is read after the firing with the clock where the last look left
+    // it.
     std::vector<int> moving_triggers = time_triggers;
-    // Where a held trigger may change, on the run's clock: the breakpoints and
-    // the run's start (a trigger `time > t_start` rises just after it, and the
-    // breakpoints are those past the start).
-    std::vector<double> held_stops;
+    std::vector<int> held_triggers;
     impl_->held_triggers.clear();
     if (!impl_->pc_triggers.empty() && !time_triggers.empty()) {
         std::vector<char> pc_fn_of(static_cast<std::size_t>(model.n_functions()), 0);
@@ -2917,47 +2920,95 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             for (std::size_t fi = 0; fi < fns.size(); ++fi)
                 pc_fn_of[fi] = names.count(fns[fi].name) ? 1 : 0;
         }
-        const std::unordered_set<int> resolved(impl_->pc_triggers.begin(),
-                                               impl_->pc_triggers.end());
+        const std::unordered_set<int> named(impl_->pc_triggers.begin(), impl_->pc_triggers.end());
         moving_triggers.clear();
         for (int ei : time_triggers) {
             bool held =
-                resolved.count(ei) != 0 && !model.event_trigger_reads_time(ei, &pc_fn_of, true);
+                named.count(ei) != 0 && !model.event_trigger_reads_time(ei, &pc_fn_of, true);
             if (held) {
                 const NetworkModel::ReadPlan &reads =
                     model.kept_read_plan({events[ei].trigger_expr_idx});
                 held = !reads.full && reads.observables.empty() && reads.species.empty();
             }
-            if (held)
-                impl_->held_triggers.push_back(ei);
-            else
-                moving_triggers.push_back(ei);
-        }
-        if (moving_triggers.size() != time_triggers.size()) {
-            held_stops = bps;
-            held_stops.push_back(times.t_start);
-            std::sort(held_stops.begin(), held_stops.end());
+            (held ? held_triggers : moving_triggers).push_back(ei);
         }
     }
-    const bool some_held = moving_triggers.size() != time_triggers.size();
-    // The stretch between two held stops the last window lay in, so that a
-    // window inside it is passed with two comparisons. A stop is taken to
-    // reach held_margin to each side: the caller placed it by its own
-    // arithmetic, and a trigger read at origin + t may change an ulp from it.
-    double held_after = std::numeric_limits<double>::infinity();
-    double held_before = -std::numeric_limits<double>::infinity();
-    const auto no_held_stop_in = [&](double t_lo, double t_hi) -> bool {
-        const double m = 1e-9 * std::max({1.0, std::fabs(t_hi), std::fabs(origin + t_hi)});
-        const double lo = t_lo - m, hi = t_hi + m;
-        if (lo > held_after && hi < held_before)
+    // Whether no held trigger changes in (t_lo, t_hi], from the engine's own
+    // reading of them and not from where the caller placed the breakpoints (its
+    // arithmetic and the evaluator's round a threshold differently, and a stop
+    // an ulp of 1e9 from the change is not at it). The triggers are read ahead
+    // of the loop: at the next breakpoint, or ev_dt on if that is nearer, and
+    // half way there, as the window's own looks are placed. Where both hold
+    // their recorded truth, nothing changes up to there (held_clear_until) and
+    // the windows that end before it are passed with one comparison. Where one
+    // differs, the change is bisected and the windows before it are passed; the
+    // window that reaches it is looked at as every window was.
+    // held_clear_until is set back whenever an event executes or a recorded
+    // truth changes: an event may move a threshold.
+    const auto held_differs_at = [&](double ts) -> bool {
+        clock_to(ts);
+        for (int ei : held_triggers)
+            if ((eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5) != trigger_was_true[ei])
+                return true;
+        return false;
+    };
+    // A reading ahead costs about three looks, so it is made once the loop has
+    // looked at kHeldAfter windows in the old way since the last one: where
+    // firings are few between two changes it then adds a bounded part to what
+    // the looks cost, and where they are many it is paid back at once.
+    constexpr int kHeldAfter = 8;
+    int held_looks = 0;
+    const auto no_held_change_in = [&](double t_lo, double t_hi) -> bool {
+        if (t_hi <= held_clear_until)
             return true;
-        const auto it = std::lower_bound(held_stops.begin(), held_stops.end(), lo);
-        if (it != held_stops.end() && *it <= hi)
+        const auto nb = std::upper_bound(bps.begin(), bps.end(), t_lo);
+        // A window that holds a breakpoint is looked at as every window was.
+        if (nb != bps.end() && *nb <= t_hi)
             return false;
-        held_before = it == held_stops.end() ? std::numeric_limits<double>::infinity() : *it;
-        held_after =
-            it == held_stops.begin() ? -std::numeric_limits<double>::infinity() : *(it - 1);
-        return true;
+        if (++held_looks < kHeldAfter)
+            return false;
+        held_looks = 0;
+        double ahead = std::min(t_lo + ev_dt, times.t_end);
+        const bool to_bp = nb != bps.end() && *nb <= ahead;
+        if (to_bp)
+            ahead = *nb;
+        if (!(ahead > t_lo))
+            return false;
+        const double mid = t_lo + 0.5 * (ahead - t_lo);
+        const bool has_mid = mid > t_lo && mid < ahead;
+        double lo = t_lo, hi = ahead;
+        bool differs = true;
+        if (has_mid && held_differs_at(mid)) {
+            hi = mid;
+        } else if (!held_differs_at(ahead)) {
+            differs = false;
+        } else {
+            if (has_mid)
+                lo = mid;
+            // At a breakpoint the change is expected on it: one look just
+            // before it, in place of a bisection down to it.
+            const double pre = ahead - 2.0 * bisect_tol(ahead);
+            if (to_bp && pre > lo) {
+                if (held_differs_at(pre))
+                    hi = pre;
+                else
+                    lo = hi; // nothing before the breakpoint
+            }
+        }
+        if (differs && lo < hi) {
+            for (int iter = 0; iter < BISECT_MAX_ITERS && hi - lo > bisect_tol(hi); ++iter) {
+                const double m = 0.5 * (lo + hi);
+                if (m <= lo || m >= hi)
+                    break;
+                (held_differs_at(m) ? hi : lo) = m;
+            }
+        } else if (differs) {
+            lo = ahead - 2.0 * bisect_tol(ahead);
+        }
+        held_clear_until = differs ? lo : ahead;
+        // Left where the loop's time is, as a look that found nothing leaves it.
+        clock_to(t_lo);
+        return t_hi <= held_clear_until;
     };
     std::vector<char> probe_prev, probe_cur; // the continuous loop's scan
     auto probe_events_in_window = [&](double t_lo, double t_hi) -> double {
@@ -2978,8 +3029,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             return t_event;
         // The triggers that may change in this window: the held ones only where
         // one of their stops lies in it.
-        const std::vector<int> &watched =
-            some_held && no_held_stop_in(t_lo, t_hi) ? moving_triggers : time_triggers;
+        const bool skip_held = !held_triggers.empty() && no_held_change_in(t_lo, t_hi);
+        const std::vector<int> &watched = skip_held ? moving_triggers : time_triggers;
+        if (skip_held && impl_->held_triggers.empty())
+            impl_->held_triggers = held_triggers;
         if (watched.empty())
             return t_event;
         // Until a trigger changes, its recorded truth is what each look compares
@@ -3083,10 +3136,13 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         firing_scratch.clear();
         for (int ei = 0; ei < n_events; ++ei) {
             const bool now_true = eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5;
-            if (now_true && !trigger_was_true[ei])
+            if (now_true && !trigger_was_true[ei]) {
                 firing_scratch.push_back(ei); // the drain marks it true
-            else
+            } else {
+                if (trigger_was_true[ei] != now_true)
+                    held_clear_until = -std::numeric_limits<double>::infinity();
                 trigger_was_true[ei] = now_true;
+            }
             if (!now_true && !events[ei].persistent && !pending.empty())
                 drop_pending_of(ei);
         }
@@ -3113,10 +3169,13 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 !dep_graph.trigger_reads_state[static_cast<std::size_t>(ei)])
                 continue;
             const bool now_true = eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5;
-            if (now_true && !trigger_was_true[ei])
+            if (now_true && !trigger_was_true[ei]) {
                 firing_scratch.push_back(ei); // the drain marks it true
-            else
+            } else {
+                if (trigger_was_true[ei] != now_true)
+                    held_clear_until = -std::numeric_limits<double>::infinity();
                 trigger_was_true[ei] = now_true;
+            }
             if (!now_true && !events[ei].persistent && !pending.empty())
                 drop_pending_of(ei);
         }

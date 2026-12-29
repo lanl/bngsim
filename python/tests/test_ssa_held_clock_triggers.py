@@ -1,16 +1,20 @@
-"""SSA/PSA look at a trigger that reads only the clock, through conditions whose
-crossings are the run's breakpoints, only in a window that holds one.
+"""SSA/PSA read a trigger that reads only the clock, through comparisons of
+the clock with a threshold, ahead of the loop and not before every firing.
 
-Before each firing the loop looks at every trigger that reads the clock across
-the window up to the firing's time. ``time >= 172800`` can change only at its
-own crossing, which is one of the run's breakpoints, so in a window that holds
-no breakpoint it is left at its recorded truth and not read. The engine decides
-this per trigger: its own text must read the clock only inside resolved
-conditions, what it reads through the model's definitions must hold between
-breakpoints too, and it must read no state.
+Before each firing the loop looked at every trigger that reads the clock across
+the window up to the firing's time. ``time >= 172800`` changes only where the
+clock passes its threshold, so the engine reads it ahead (at the next
+breakpoint, or a thousandth of the run on) and passes the windows before that
+without reading it. The engine decides this per trigger: its own text must read
+the clock only inside such comparisons, what it reads through the model's
+definitions must hold between breakpoints too, and it must read no state. It
+finds each change with its own evaluator, and does not take the time from where
+the breakpoint was placed.
 
 The oracle is the same run with nothing held: with one seed the two draw the
-same numbers, so the trajectories are identical, not merely close.
+same numbers, so the trajectories are identical, not merely close. The models
+fire some 4,000 times a unit of time, so that most windows are shorter than the
+reading ahead and are passed on it.
 """
 
 from __future__ import annotations
@@ -24,9 +28,9 @@ from bngsim._simulator import Simulator
 
 pytest.importorskip("antimony")
 
-BASE = "species S = 50, N = 0; k = 3; J1: => S; k; J2: S => ; 0.05*S; "
+BASE = "species S = 1000, N = 0; k = 2000; J1: => S; k; J2: S => ; 0.5*S; "
 
-# name: (model, the events the engine holds over t = 0 to 10)
+# name: (model, the events whose trigger the engine reads ahead over t = 0 to 10)
 HELD = {
     "at or after": (BASE + "E: at (time >= 5): N = N + 100;", [0]),
     "after": (BASE + "E: at (time > 5): N = N + 100;", [0]),
@@ -54,7 +58,7 @@ HELD = {
         BASE + "E1: at (time >= 5): N = N + 1; E2: at (time > 5): N = N * 3;",
         [0, 1],
     ),
-    "changes a rate": (BASE + "E: at (time >= 5): k = 30;", [0]),
+    "changes a rate": (BASE + "E: at (time >= 5): k = 3000;", [0]),
     "assigns the state": (BASE + "E: at (time >= 5): S = 0;", [0]),
     "through a step function": (
         BASE + "f := piecewise(1, time > 5, 0); E: at (f > 0.5): N = N + 100;",
@@ -65,25 +69,40 @@ HELD = {
         [0],
     ),
     "beside a rate that is a step": (
-        "species S = 50, N = 0; J1: => S; piecewise(10, time > 5, 1); J2: S => ; 0.05*S; "
+        "species S = 1000, N = 0; J1: => S; piecewise(3000, time > 5, 2000); J2: S => ; 0.5*S; "
         "E: at (time >= 7): N = N + 100;",
         [0],
     ),
     "beside a rate that is a curve": (
-        "species S = 50, N = 0; J1: => S; 3 + sin(time); J2: S => ; 0.05*S; "
+        "species S = 1000, N = 0; J1: => S; 2000 + 500*sin(time); J2: S => ; 0.5*S; "
+        "E: at (time >= 7): N = N + 100;",
+        [],  # a rate that reads the clock takes the loop that integrates it
+    ),
+    "beside a rate that steps on its breakpoint": (
+        "species S = 1000, N = 0; J1: => S; piecewise(3000, time >= 5, 2000); J2: S => ; 0.5*S; "
         "E: at (time >= 7): N = N + 100;",
         [0],
     ),
+    "a window narrower than a reading ahead": (
+        BASE + "E: at (time > 3 && time < 3.002): N = N + 100;",
+        [0],
+    ),
+    # Only the trigger the caller named: the engine does not take the form
+    # from its own walk, which passes a sawtooth's text as it would a step's.
+    "beside a sawtooth trigger": (
+        BASE + "E1: at (time >= 5): N = N + 100; E2: at (time % 2 > 1): S = S + 1;",
+        [0],
+    ),
     "beside a state trigger": (
-        BASE + "E1: at (time >= 5): N = N + 100; E2: at (S > 60): N = N + 1;",
+        BASE + "E1: at (time >= 5): N = N + 100; E2: at (S > 4100): N = N + 1;",
         [0],
     ),
 }
 
 # Triggers that move between breakpoints, or read the state: none is held.
 NOT_HELD = {
-    "the state and the time": BASE + "E: at (time > 5 && S > 40): N = N + 100;",
-    "the state alone": BASE + "E: at (S > 70): N = N + 100;",
+    "the state and the time": BASE + "E: at (time > 5 && S > 3900): N = N + 100;",
+    "the state alone": BASE + "E: at (S > 4150): N = N + 100;",
     "a curve": BASE + "f := sin(time); E: at (f > 0.5): N = N + 1;",
     "a resolved condition and a curve": (
         BASE + "g := sin(time); E: at ((time > 5) && (g > 0.2)): N = N + 1;"
@@ -163,6 +182,7 @@ def test_the_events_fire():
         ("at or after", 100.0),
         ("just after the start", 100.0),
         ("a window between two rows", 100.0),
+        ("a window narrower than a reading ahead", 100.0),
         ("two windows", 200.0),
         ("three events", 111.0),
         ("one time, both senses", 3.0),
@@ -170,7 +190,7 @@ def test_the_events_fire():
         ("through a step function", 100.0),
     ):
         species, _, held = _run(HELD[name][0], (0.0, 10.0), 11)
-        assert held
+        assert held == HELD[name][1]
         assert species[-1, 1] == want, name
 
 
@@ -224,64 +244,162 @@ def test_replicates_and_a_batch(nothing_held):
             batch = sim.run_batch(
                 t_span=(0, 10), n_points=5, seed=5, params=[{"k": 2.0}, {"k": 3.0}, {"k": 4.0}]
             )
+            held.append(list(sim._sim.held_triggers()))
         return np.asarray(reps.species), np.stack([np.asarray(r.species) for r in batch])
 
+    held: list = []
     a = both()
     nothing_held()
     b = both()
+    assert held == [[0, 1, 2], []]
     assert np.array_equal(a[0], b[0])
     assert np.array_equal(a[1], b[1])
     assert set(a[0][:, -1, 1]) == {111.0}
 
 
-def test_the_answer_is_kept_only_where_numbers_alone_place_it():
-    """``time >= 5`` is placed once for a span; ``time >= T`` on every run,
-    because a value of the model moves it."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        literal = bngsim.Model.from_antimony_string(HELD["at or after"][0])
-        by_value = bngsim.Model.from_antimony_string(HELD["a threshold in a parameter"][0])
-    for m, kept in ((literal, True), (by_value, False)):
-        conditions = m.time_discontinuity_conditions()
-        assert Simulator._ssa_piecewise_constant_triggers(m, 0.0, 10.0, conditions) == [0]
-        assert (m._ssa_trigger_held is not None) is kept
-        # Another span is another answer: the one kept is the last.
-        assert Simulator._ssa_piecewise_constant_triggers(m, 0.0, 20.0, conditions) == [0]
-        if kept:
-            assert m._ssa_trigger_held[0][:2] == (0.0, 20.0)
-            assert m._ssa_trigger_held[1] == (0,)
-    # A clone starts from the answer its parent holds, and neither changes it.
-    assert literal.clone()._ssa_trigger_held is literal._ssa_trigger_held
-
-
-def test_a_kept_answer_is_the_one_found(monkeypatch):
-    """The second run of a span reads the kept answer and does not place the
-    conditions again; the run is the same."""
+def test_the_form_is_found_once_for_a_model_and_its_clones(monkeypatch):
+    """Which triggers are of the form is the model's, not the run's: later
+    runs, legs and a clone read the answer the first run made, whatever their
+    span and whatever a parameter was set to."""
     import bngsim._switch_sensitivity as sw
 
+    calls = []
+    real = sw.piecewise_constant_time_functions
+
+    def counted(*args, **kwargs):
+        calls.append(args[1:3])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sw, "piecewise_constant_time_functions", counted)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        m = bngsim.Model.from_antimony_string(HELD["three events"][0])
+        m = bngsim.Model.from_antimony_string(HELD["a threshold in a parameter"][0])
         sim = bngsim.Simulator(m, method="ssa")
-        first = np.asarray(sim.run(t_span=(0, 10), n_points=11, seed=3).species)
-        assert sim._sim.held_triggers() == [0, 1, 2]
+        sim.run(t_span=(0, 2), n_points=3, seed=3)
+        assert len(calls) == 1
+        for leg in range(2, 8):
+            sim.run_until(float(leg + 1), n_points=2, seed=leg)
+        assert sim._sim.held_triggers() == [0]
+        m.set_param("T", 9.0)
+        sim.run_until(12.0, n_points=2, seed=1)
+        clone = m.clone()
+        bngsim.Simulator(clone, method="ssa").run(t_span=(0, 4), n_points=3, seed=3)
+        sim.run_batch(t_span=(0, 3), n_points=3, seed=5, params=[{"k": 1000.0}, {"k": 1500.0}])
+    assert len(calls) == 1
+    assert clone._ssa_trigger_form is m._ssa_trigger_form
 
-        def placed_again(*args, **kwargs):
-            raise AssertionError("the conditions were placed a second time")
 
-        monkeypatch.setattr(sw, "piecewise_constant_time_functions", placed_again)
-        m.reset()
-        second = np.asarray(sim.run(t_span=(0, 10), n_points=11, seed=3).species)
-    assert sim._sim.held_triggers() == [0, 1, 2]
-    assert np.array_equal(first, second)
+def test_the_clock_against_a_number_is_taken_as_it_stands(monkeypatch):
+    """``time >= 5`` needs no placing at all: a schedule of many such events
+    costs the model's first run nothing to speak of."""
+    import bngsim._switch_sensitivity as sw
+
+    def placed(*args, **kwargs):
+        raise AssertionError("a condition was placed")
+
+    monkeypatch.setattr(sw, "piecewise_constant_time_functions", placed)
+    doses = " ".join(f"E{i}: at (time >= {0.5 + i}): N = N + 1;" for i in range(10))
+    species, _, held = _run(BASE + doses, (0.0, 10.0), 11)
+    assert held == list(range(10))
+    assert list(species[:, 1]) == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+
+# A threshold the classifier's arithmetic and the engine's round differently:
+# the breakpoint is placed away from where the trigger changes.
+MISPLACED = {
+    "(a - b) + 5 at 1e16": (
+        BASE + "a = 1e16; b = 1e16; E: at (time >= (a - b) + 5): N = N + 100;",
+        {},
+        (0.0, 10.0),
+        11,
+    ),
+    "(a - b) + 5 at 1e17": (
+        BASE + "a = 1e17; b = 1e17; E: at (time >= (a - b) + 5): N = N + 100;",
+        {},
+        (0.0, 10.0),
+        11,
+    ),
+    "a + c - b near 1.4e9": (
+        "species S = 1000, N = 0; k = 1e6; J1: => S; k; J2: S => ; 1000*S; "
+        "a = 1; b = 1; c = 1; E: at (time >= a + c - b): N = N + 100;",
+        {"a": 1401088086.1324146, "b": 1401088078.3625216, "c": 0.21220847702102985},
+        (7.9, 8.05),
+        4,
+    ),
+    # The breakpoint 1.2e-7 after the change, where the others have it before.
+    "a + c - b near 1.7e9, placed late": (
+        "species S = 1000, N = 0; k = 1e6; J1: => S; k; J2: S => ; 1000*S; "
+        "a = 1; b = 1; c = 1; E: at (time >= a + c - b): N = N + 100;",
+        {"a": 1693761922.5087898, "b": 1693761914.9878483, "c": 0.678965210202586},
+        (8.1, 8.3),
+        4,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(MISPLACED))
+def test_a_breakpoint_placed_away_from_the_change(name, nothing_held):
+    """The event fires where the engine's own trigger changes, on every seed:
+    read from the breakpoint alone it was lost in some."""
+    text, params, span, n = MISPLACED[name]
+
+    def runs():
+        out = []
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for seed in range(30):
+                m = bngsim.Model.from_antimony_string(text)
+                for key, value in params.items():
+                    m.set_param(key, value)
+                sim = bngsim.Simulator(m, method="ssa")
+                out.append(np.asarray(sim.run(t_span=span, n_points=n, seed=seed).species))
+                held = list(sim._sim.held_triggers())
+        return out, held
+
+    a, held = runs()
+    assert held == [0]
+    assert all(species[-1, 1] == 100.0 for species in a)
+    nothing_held()
+    b, _ = runs()
+    assert all(np.array_equal(x, y) for x, y in zip(a, b, strict=True))
+
+
+@pytest.mark.parametrize("name", ["three events", "a window between two rows", "delayed"])
+def test_where_every_firing_refreshes_everything(name, nothing_held, monkeypatch):
+    """BNGSIM_SSA_FULL_REFRESH takes the loop's older path, on which a look
+    syncs the whole state and the sweep after a firing reads every trigger."""
+    monkeypatch.setenv("BNGSIM_SSA_FULL_REFRESH", "1")
+    text, want = HELD[name]
+    a, a2, held = _run(text, (0.0, 10.0), 11)
+    assert held == want
+    nothing_held()
+    b, b2, _ = _run(text, (0.0, 10.0), 11)
+    assert np.array_equal(a, b)
+    assert np.array_equal(a2, b2)
+
+
+def test_few_firings_between_changes_are_looked_at_as_before():
+    """Where the windows are longer than the reading ahead, nothing is passed
+    on it, and the list says so."""
+    sparse = "species S = 50, N = 0; J1: => S; 3; J2: S => ; 0.05*S; "
+    species, _, held = _run(sparse + "E: at (time >= 5): N = N + 100;", (0.0, 10.0), 11)
+    assert held == []
+    assert list(species[:, 1]) == [0] * 5 + [100] * 6
 
 
 def test_the_core_alone_holds_nothing_it_was_not_told_of():
-    """The engine never decides from the text that a condition's crossings are
-    breakpoints: with no list handed to it, every trigger is looked at."""
+    """The engine never decides from the text that a trigger is of the form:
+    with no list handed to it every trigger is looked at, and with one it
+    holds the trigger."""
     m = bngsim.Model.from_antimony_string(HELD["at or after"][0])
     core = bngsim._bngsim_core.SsaSimulator(m._core)
+    spec = bngsim._bngsim_core.TimeSpec()
+    spec.t_start, spec.t_end, spec.n_points = 0.0, 10.0, 11
     core.set_breakpoints([5.0])
+    untold = np.asarray(core.run(spec, 3).species_data)
     assert core.held_triggers() == []
+    m.reset()
     core.set_piecewise_constant_triggers([0])
-    assert core.held_triggers() == []  # the last run's, and none has run
+    told = np.asarray(core.run(spec, 3).species_data)
+    assert core.held_triggers() == [0]
+    assert np.array_equal(untold, told)

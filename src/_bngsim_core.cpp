@@ -4910,12 +4910,12 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def("set_piecewise_constant_triggers",
              &bngsim::SsaSimulator::set_piecewise_constant_triggers, py::arg("events"),
              "Events, by index, whose trigger's own text reads the clock only inside "
-             "conditions whose crossings are breakpoints. One that also reads no state "
-             "is not looked at in a window that holds no breakpoint. Applies to every "
-             "later run; [] clears it.")
+             "comparisons of the clock with a threshold that reads none. One that also "
+             "reads no state is read ahead of the loop and not before every firing. "
+             "Applies to every later run; [] clears it.")
         .def("held_triggers", &bngsim::SsaSimulator::held_triggers,
-             "The events the last run looked at only where a breakpoint lay in the "
-             "window before a firing.");
+             "The events whose trigger the last run read ahead of the loop, if it passed "
+             "any window on that reading; none otherwise.");
 
     // ─── NfsimSimulator (conditional on BNGSIM_HAS_NFSIM) ────────────────────
     //

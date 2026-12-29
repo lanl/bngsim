@@ -1020,6 +1020,14 @@ def _holds_loaded_libraries() -> bool:
     return os.name != "nt"
 
 
+# A whole condition that compares the clock with a number: `(time()>=172800.0)`.
+_NUMBER = r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
+_CLOCK_AGAINST_NUMBER = re.compile(
+    rf"\(?\s*(?:time\s*\(\s*\)\s*(?:>=|<=|>|<)\s*{_NUMBER}"
+    rf"|{_NUMBER}\s*(?:>=|<=|>|<)\s*time\s*\(\s*\))\s*\)?"
+)
+
+
 class Simulator:
     """Unified simulation interface for ODE, SSA, PSA, and network-free methods.
 
@@ -3842,58 +3850,73 @@ class Simulator:
 
     @staticmethod
     def _ssa_piecewise_constant_triggers(model, t_start, t_end, conditions) -> list[int]:
-        """The events whose trigger text reads the clock only inside conditions
-        resolved exactly over the run, as :meth:`_ssa_piecewise_constant` finds
-        the functions that do, or not at all. The engine, which also follows
-        what the trigger reads through the model's definitions, looks at such a
-        trigger only in a window that holds a breakpoint. Best-effort: on any
-        failure none is, which keeps every trigger looked at before every
-        firing.
+        """The events whose trigger text reads the clock only inside comparisons
+        of the clock with a threshold that reads none (the conditions
+        :func:`bngsim._switch_sensitivity.piecewise_constant_time_functions`
+        takes as resolved), or not at all. The engine, which also follows what
+        the trigger reads through the model's definitions, reads such a trigger
+        ahead of its loop and not before every firing. Best-effort: on any
+        failure none is, which keeps every trigger read before every firing.
 
-        Placing a condition costs a parse and the model's scope, on every run.
-        Where every condition the triggers are written with compares the clock
-        with numbers alone (``time() >= 172800``), no value of the model moves
-        the answer, and it is kept for the span it was found for."""
+        This is the triggers' form, and the engine does not take the crossing
+        times from it: it finds each change with its own evaluator. So the
+        answer is made once for the model's conditions and kept, clones
+        included; a run in many legs, or a batch's rows, does not make it
+        again."""
         from bngsim._switch_sensitivity import (
             _ANY_CLOCK,
-            _IDENTIFIER,
+            _remove_whole_atoms,
             _spell_mod,
             piecewise_constant_time_functions,
         )
 
         try:
-            sources = getattr(model, "_ssa_trigger_sources", None)
-            if sources is None:
-                sources = tuple(_spell_mod(src) for src in model._core.event_trigger_sources())
-                with contextlib.suppress(AttributeError):
-                    model._ssa_trigger_sources = sources
+            kept = getattr(model, "_ssa_trigger_form", None)
+            key = tuple(conditions)
+            # Read once: another thread's clone may replace the entry, never
+            # change it.
+            last = kept[0] if kept is not None else None
+            if last is not None and last[0] == key:
+                return list(last[1])
+            sources = [_spell_mod(src) for src in model._core.event_trigger_sources()]
             clock_triggers = [
                 (str(i), src) for i, src in enumerate(sources) if _ANY_CLOCK.search(src)
             ]
             held = set(range(len(sources))) - {int(name) for name, _ in clock_triggers}
+            # The clock against a number (`time() >= 172800`) is of that form
+            # as it stands: a dosing schedule of a hundred of them is not
+            # placed one by one, nor each looked for in every other.
+            rest = [
+                (n, src) for n, src in clock_triggers if not _CLOCK_AGAINST_NUMBER.fullmatch(src)
+            ]
+            held.update(int(n) for n, _ in clock_triggers)
+            held.difference_update(int(n) for n, _ in rest)
             # Only the conditions a trigger is written with: a model's rate laws
             # may carry many more.
-            mine = tuple(c for c in conditions if any(c in src for _, src in clock_triggers))
-            if not mine:
-                return sorted(held)
-            key = None
-            if all(m.group(0) == "time" for c in mine for m in _IDENTIFIER.finditer(c)):
-                key = (float(t_start), float(t_end), mine)
-                # Read once: a clone on another thread replaces its own, never
-                # this one's parts.
-                last = getattr(model, "_ssa_trigger_held", None)
-                if last is not None and last[0] == key:
-                    return list(last[1])
-            held.update(
-                int(name)
-                for name in piecewise_constant_time_functions(
-                    model._core, float(t_start), float(t_end), mine, clock_triggers
+            mine = [c for c in key if any(c in src for _, src in rest)]
+            plain = sorted((c for c in mine if _CLOCK_AGAINST_NUMBER.fullmatch(c)), key=len)[::-1]
+            if plain:
+                still = []
+                for name, src in rest:
+                    left = src
+                    for c in plain:
+                        left = _remove_whole_atoms(left, c)
+                    if _ANY_CLOCK.search(left):
+                        still.append((name, src))
+                    else:
+                        held.add(int(name))
+                rest = still
+                mine = [c for c in mine if any(c in src for _, src in rest)]
+            if mine:
+                held.update(
+                    int(name)
+                    for name in piecewise_constant_time_functions(
+                        model._core, float(t_start), float(t_end), mine, rest
+                    )
                 )
-            )
             out = sorted(held)
-            if key is not None:
-                with contextlib.suppress(AttributeError):
-                    model._ssa_trigger_held = (key, tuple(out))
+            if kept is not None:
+                kept[0] = (key, tuple(out))
             return out
         except Exception as e:  # pragma: no cover - defensive
             logger.debug("Piecewise-constant trigger classification unavailable (%s)", e)
