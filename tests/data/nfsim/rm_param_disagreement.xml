@@ -4,13 +4,27 @@
   <model id="rm_param_disagreement">
     <ListOfParameters>
       <Parameter id="x" type="Constant" value="0" expr="0.0"/>
+      <Parameter id="z" type="Constant" value="0" expr="0"/>
+      <Parameter id="a" type="Constant" value="2" expr="2"/>
+      <Parameter id="one" type="Constant" value="1" expr="1"/>
       <Parameter id="c" type="Constant" value="5" expr="5"/>
       <Parameter id="e" type="Constant" value="5" expr="5"/>
       <Parameter id="u" type="Constant" value="3" expr="3"/>
       <Parameter id="p" type="Constant" value="5" expr="if(x,c,7)"/>
       <Parameter id="chain" type="Constant" value="10" expr="2*p"/>
+      <Parameter id="y" type="Constant" value="0" expr="x"/>
+      <Parameter id="via" type="Constant" value="5" expr="if(y,c,7)"/>
+      <Parameter id="both" type="Constant" value="7" expr="if(((x!=0) and (z!=0)),c,7)"/>
+      <Parameter id="not_x" type="Constant" value="10" expr="10+(!x)"/>
+      <Parameter id="off" type="Constant" value="7" expr="if((!x),c,7)"/>
+      <Parameter id="and_c" type="Constant" value="1" expr="((a&gt;1)!=0) and (c!=0)"/>
+      <Parameter id="and_one" type="Constant" value="1" expr="((a&gt;1)!=0) and (one!=0)"/>
       <Parameter id="third" type="Constant" value="0.33333333" expr="1/3"/>
+      <Parameter id="sixth" type="Constant" value="0.16666667" expr="1/6"/>
+      <Parameter id="big" type="Constant" value="1" expr="1"/>
       <Parameter id="edge" type="Constant" value="5" expr="if(((third*3)==1),e,7)"/>
+      <Parameter id="rest" type="Constant" value="0" expr="1-(3*third)"/>
+      <Parameter id="mag" type="Constant" value="1" expr="1+((third-(2*sixth))*big)"/>
       <Parameter id="w" type="Constant" value="6" expr="2*u"/>
       <Parameter id="_InitialConc1" type="Constant" value="30" expr="5*w"/>
       <Parameter id="_rateLaw1" type="Constant" value="0.6" expr="0.1*w"/>
@@ -99,6 +113,32 @@
       </Observable>
     </ListOfObservables>
     <ListOfFunctions>
+      <Function id="f_p">
+        <ListOfReferences>
+          <Reference name="p" type="ConstantExpression"/>
+        </ListOfReferences>
+        <Expression> p </Expression>
+      </Function>
+      <Function id="f_x">
+        <ListOfReferences>
+          <Reference name="x" type="Constant"/>
+        </ListOfReferences>
+        <Expression> if(x,100,10) </Expression>
+      </Function>
+      <Function id="f_edge">
+        <ListOfReferences>
+          <Reference name="third" type="Constant"/>
+        </ListOfReferences>
+        <Expression> if(((third*3)==1),100,10) </Expression>
+      </Function>
+      <Function id="f_mag">
+        <ListOfReferences>
+          <Reference name="big" type="Constant"/>
+          <Reference name="sixth" type="Constant"/>
+          <Reference name="third" type="Constant"/>
+        </ListOfReferences>
+        <Expression> 100+((third-(2*sixth))*big) </Expression>
+      </Function>
     </ListOfFunctions>
   </model>
 </sbml>

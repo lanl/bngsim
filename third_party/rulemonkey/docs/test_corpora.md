@@ -174,7 +174,7 @@ The per-model table, with what each column pins, is in the suite's
 ```bash
 ctest --preset release -R bng_oracle                        # as CI runs it
 python3 tests/bng_oracle/check.py --driver build/release/rm_driver
-BNG2=~/Simulations/BioNetGen-2.9.6/BNG2.pl \
+BNG2=~/Simulations/BioNetGen-2.9.7/BNG2.pl \
 BNG2_SSA=~/Simulations/BioNetGen-2.9.3/BNG2.pl \
     python3 tests/bng_oracle/generate_references.py          # regenerate
 ```
@@ -198,13 +198,16 @@ model-configuration surface:
 | `sampler_growth_test` | The tree a rule draws its molecules from keeps every count when it grows in an event that also deletes a molecule (issue #244), for rules of one and of three reactants; checked by the recount audit, so in debug and ASan builds only |
 | `param_expr_gate_test` | Corpus-wide: a no-op `set_param` switches the cascade onto `<Parameter expr=>`, and no model's parameters may drift off their loaded `<Parameter value=>` when it does (issue #23); then each parameter in turn is overridden by a tenth, and no override may be refused (issue #258) |
 | `param_operators_test` | A derived parameter written with an operator only BNG2 has (`**`, `!`, `~`, `~=`) follows `set_param`, `set_params` and `parameter_scan` to BNG2.pl 2.9.6's values, and so do the rates and seed amounts behind it; `clear_param_overrides` restores the loaded ones; an override that reaches an expression with no value is refused, naming the parameter and its text, and sets nothing |
-| `param_disagreement_test` | An override that reaches a parameter whose `expr=` did not give its own `value=` at load is refused by `set_param`, `set_params`, `parameter_scan` and `bifurcate`, naming the parameter and both numbers, and leaves the overrides as they were (issue #258): a condition on `0.0` as BNG2 2.9.6 writes it, directly and through another derived parameter; `(a>1)&&d` as 2.9.5 writes it; and two expressions that the rounding of `value=` changes. Overrides that reach none of them give BNG2 2.9.6's values, and so does one that sets the parameter too |
+| `param_disagreement_test` | An override that reaches a parameter whose `expr=` did not give its own `value=` at load is refused by `set_param`, `set_params`, `parameter_scan` and `bifurcate`, naming the parameter and both numbers, and leaves the overrides as they were (issue #258): texts the test edits by hand. Any other override gives BNG2 2.9.7's values, also in a condition on a zero written `0.0`, which BNG2 counts as true, there or passed on by another parameter, and for `(a>1)&&d` as 2.9.5 writes it (issue #270), and where the eight digits of `value=` would give others: a condition on `third*3==1`, remaining fractions, a difference that the override magnifies, and what derives from a parameter that is refused, once that one is set |
+| `function_parameters_test` | Functions, energy patterns and Arrhenius rates read the full values of the parameters, not the eight digits in the XML (issue #269). A function of parameters only, one that reads an observable, one that reads another function, a condition on `third*3==1` and a table read at 1/3 give what BNG2.pl 2.9.7 prints; a run is the same, digit for digit, as one with the energies' values written out, for a rule expanded at load and for one on the exact path; and both hold after `set_param` and after the overrides are cleared |
+| `bng2_number_test` | A number whose exponent only BNG2 reads (`1D3`, `2F-1`) is refused by name in a function, an energy pattern, a parameter's `value=` and `evaluate_expression`, in a model that has parameters `D3` and `F` for it to be mistaken for; written with an E it is that number |
 | `negative_base_test` | A negative number raised to a power is read as BNG2.pl means it in XML from 2.9.3, which writes `(-2)^k` as `-2^k` (issue #261): two functions give BNG2 2.9.6's values at the loaded `k` and after `set_param`, and a run with such a text in a global function, a local one and an energy pattern is the run of the same model with the brackets put back, which it would not be with any one of the three misread |
 | `nan_refusal_test` | A table function at a NaN index reads NaN for both step and linear methods, and the run is refused on it as a NaN rate (issue #146); a NaN parameter is refused at load and from `set_param`, which leaves the overrides as they were; `set_params` takes overrides that feed one derived parameter as one change, and a refusal from it sets nothing (issue #159); BNG2's `value="NaN"` is refused and `"Inf"` loads as infinity; a NaN, negative or past-INT_MAX seed amount is refused |
 | `tfun_expression_test` | A table function's expression is computed whole or refused (issue #263): two `tfun()` calls in one expression, as BNG2 2.9.7 and 2.9.3 spell them, are refused at load by the function's name, and one that does not compile (`**`, `!`, `~=`, an unknown name) stops the run; up to 3.15.0 each ran as the bare table value. A table inside an expression, and two tables in functions of their own, give BNG2 2.9.7's values |
 | `param_resolution_test` | A `<Parameter value=>` that cannot be resolved is refused at load, naming the parameter, its value and the reason: a `distrib_*` draw, an undefined symbol, a syntax error, and dependency cycles (one that settles, one that does not, a self-reference, and one reached from outside it); a chain declared in reverse dependency order and BNG2's `Inf` literal still load. `rm_driver` exits non-zero with the message |
 | `negative_rate_test` | A negative, NaN or infinite rate is refused, naming the rule (issue #147): a function rate law that goes negative mid-run, in `run()`, `run_ensemble()` and a session, which it ends; a rate constant; a local rate law; a FunctionProduct rule's second factor; and a local rate's running sum that rounds just below zero is not |
 | `refused_edit_test` | `add_molecules`, `add_species`, `remove_species` and `set_species_count` end the session when the change makes a rate negative (issue #256), and a new session given the same changes in an order no rate refuses decays as its closed form says; a call refused for its arguments changes nothing, and the run goes on as if it had not been made |
+| `fixed_species_cost_test` | A Fixed species costs an event nothing for its count (issue #217): the same run takes as long with `$L(r)` at 100,000 as at 1,000, where the clamp used to scan all of them after each event (59x). `L(r)` is back at its count after every change a session can make to the pool. Skips the timing in Debug, ASan and TSan builds |
 | `initial_amount_test` | Seed-species introspection and pin/release; pins outrank parameter derivations, reach the engine, cover literal `concentration=` and `Fixed="1"` clamp targets, and un-bake on clear |
 | `save_load_test` | A save/load continuation matches the same session continued in process, sample for sample; XML mismatch is refused via the schema fingerprint; pre-V2 state files are refused |
 
@@ -233,7 +236,7 @@ Both presets are wired into CI (`.github/workflows/ci.yml`).
 
 ## Which BioNetGen
 
-CI and the scripts run BioNetGen 2.9.6, the current release. The BNG2
+CI and the scripts run BioNetGen 2.9.7, the current release. The BNG2
 references, and the XML BNG2 writes for `feature_coverage` and `bng_oracle`,
 come from 2.9.5, except `local_two_tags`, which is 2.9.6's (issue #186: 2.9.6
 binds a called local function's arguments by position, where 2.9.5 kept a
@@ -247,8 +250,16 @@ are byte-identical on the two releases' XML for all of them. The rest differ
 only in the version line and in the order of a Function's Arguments, which
 BNG2 writes in Perl's hash order and which changes from one run to the next.
 On `local_two_tags`, 2.9.6's ODE output for the columns the binding does not
-change differs from 2.9.5's by less than 3 parts in a billion. There are three
-further exceptions, two of them for defects in 2.9.5:
+change differs from 2.9.5's by less than 3 parts in a billion.
+
+2.9.7 writes the XML of all 90 `feature_coverage` models and all 31
+`bng_oracle` models as 2.9.6 does, but for that order and for `ft_tfun`, whose
+table function gains a `<Reference>` to the observable that indexes the table.
+RuleMonkey's trajectories are byte-identical on the two releases' XML for all
+121. 2.9.7 also gives the 25 committed `ode` references of `bng_oracle` byte
+for byte.
+
+There are three further exceptions to 2.9.5, two of them for defects in it:
 
 - **No SSA reference comes from 2.9.5.** `bng_oracle`'s `ssa` references, and
   those under `feature_coverage/reference/ssa/`, are BioNetGen 2.9.3's. In
@@ -270,8 +281,10 @@ further exceptions, two of them for defects in 2.9.5:
   separately, as `BNG2_SSA`, and refuse 2.9.4 and 2.9.5 for it. 2.9.6 draws
   from a portable generator (RuleWorld/bionetgen#371): at rate 0.5, seeds
   1-100 give 25 zeros at t = 2.5 and a mean of 1.23, against an exact 28.7%
-  and 1.25, where 2.9.5 gives 100 zeros. The scripts accept it, and the
-  existing SSA references stay 2.9.3's.
+  and 1.25, where 2.9.5 gives 100 zeros. The scripts accept it and 2.9.7,
+  and the existing SSA references stay 2.9.3's. 2.9.7's ensembles for the six
+  `ssa` models of `bng_oracle` agree with them (largest z 2.54 over 106
+  values).
 - **`ft_mm_ratelaw_sym`'s ODE reference is 2.9.3's.** 2.9.5's `run_network`
   refuses a Michaelis-Menten reaction with other than two products ("Incorrect
   number of reactants or products for reaction type"), and this model's has

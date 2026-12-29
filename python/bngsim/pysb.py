@@ -51,7 +51,7 @@ from bngsim._atol import AtolLike
 from bngsim._error_codes import install, use_method
 from bngsim._exceptions import DependencyError, InvalidModelError, ParameterError, UsageError
 from bngsim._model import Model
-from bngsim._network_free_params import xml_seed_species
+from bngsim._network_free_params import past_the_xmls_digits, xml_seed_species
 from bngsim._nfsim_session import NfsimSession
 from bngsim._rulemonkey_session import RuleMonkeySession
 from bngsim._seed import _resolve_seed, derived_seeds
@@ -844,7 +844,8 @@ class _ParticleWorker:
         if isinstance(session, RuleMonkeySession):
             # At once: a parameter derived from two of them may have no value
             # between the first and the second.
-            session.set_params(changed)
+            loaded = {name: session.get_parameter(name) for name in changed}
+            session.set_params(past_the_xmls_digits(changed, loaded, self._written))
         else:
             for name, value in changed.items():
                 session.set_param(name, value)

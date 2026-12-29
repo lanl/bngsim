@@ -89,15 +89,16 @@ std::string respell(const std::string &text, NotAs not_as,
 enum class XmlReader { kNfsim, kRuleMonkey };
 
 // Write a temp copy of the BNG XML `src_xml_path` with the four operators
-// respelled wherever `reader` reads an expression: a function's <Expression>, an
-// energy pattern's expression= and, for RuleMonkey, a parameter's expr= (its
-// set_param reads it; NFsim drops it, and XmlParamTable respells the one it
-// reads). NFsim reads `-2^k` as `-(2^k)`, so for NFsim it is refused. For
-// RuleMonkey, which reads most of them as BNG2.pl does, it gets its brackets, and
-// is refused in a function or an energy pattern where BNG2.pl's grammar does not
-// read the text around it. Both read `-a^b` and `a^b^c` as ExprTk does, so those
-// are refused beside one of the four. The caller removes the copy. nullopt when
-// there is nothing to rewrite, or no file to read, which the engine reports.
+// respelled in a function's <Expression> and an energy pattern's expression=. A
+// parameter's expr= is copied as it is: NFsim drops it (XmlParamTable respells
+// the one it reads), and RuleMonkey, whose set_param reads it, respells it as
+// BNG2.pl means it. NFsim reads `-2^k` as `-(2^k)`, so for NFsim it is refused.
+// For RuleMonkey, which reads most of them as BNG2.pl does, it gets its brackets,
+// and is refused in a function or an energy pattern where BNG2.pl's grammar does
+// not read the text around it. Both read `-a^b` and `a^b^c` as ExprTk does, so
+// those are refused beside one of the four, for RuleMonkey in a parameter's expr=
+// too. The caller removes the copy. nullopt when there is nothing to rewrite, or
+// no file to read, which the engine reports.
 //
 // Throws std::runtime_error where the copy cannot be written, and OperatorError,
 // naming the function, energy pattern or parameter, where an expression has two

@@ -17,7 +17,8 @@ namespace rulemonkey {
 
 class Engine {
 public:
-  Engine(const Model& model, uint64_t seed, int molecule_limit = -1);
+  // `max_clock_step`: see RuleMonkeySimulator::set_max_clock_step.
+  Engine(const Model& model, uint64_t seed, int molecule_limit = -1, double max_clock_step = 0);
   ~Engine();
 
   // Engine owns a unique_ptr<Impl> with PIMPL semantics — copying it

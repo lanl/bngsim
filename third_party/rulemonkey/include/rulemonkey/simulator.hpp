@@ -329,7 +329,9 @@ public:
   // see them between events.  The `extra` map supplies additional
   // name=value bindings layered on top; an `extra` name shadows a model
   // symbol on a clash, so callers can probe "what would this expression
-  // be if X were Y" without mutating session state.
+  // be if X were Y" without mutating session state.  A parameter counts with
+  // its full value here, as it does in a function: `third*3 == 1` is true of
+  // `third 1/3`, for which get_parameter() returns the 0.33333333 in the XML.
   //
   // Non-const for the same reason as get_observable_values(): a
   // between-event call recomputes observables (and the functions derived
@@ -343,7 +345,8 @@ public:
   // for the named declared parameter, accounting for any active overrides.
   // Derived parameter expressions (e.g., `B = 2*A` declared in the BNGL)
   // re-resolve when their inputs are overridden, so this reflects the
-  // post-cascade value, not the parsed-at-load-time value.
+  // post-cascade value, not the parsed-at-load-time value.  A parameter that no
+  // override moves is given with the eight digits BNG2 writes of it.
   double get_parameter(const std::string& name) const;
 
   // Saves the active session state to a file. The session must be active.
@@ -419,7 +422,10 @@ public:
   // instead of re-emitting XML (issue #23).  Propagation follows the
   // `<Parameter expr=>` derivations BNG2 emits; a parameter the override
   // does not reach keeps its loaded `value` exactly, so runs stay
-  // numerically identical outside the override's dependency cone.
+  // numerically identical outside the override's dependency cone.  What it
+  // does reach is worked out as BNG2.pl does it, from the full values of the
+  // other parameters and not from the eight digits of `value` (issue #267).
+  // Setting a parameter to its loaded value moves nothing.
   //
   // Throws std::runtime_error if `name` is not a parameter declared in the
   // loaded XML, or if a session is currently active; call `destroy_session()`
@@ -431,9 +437,9 @@ public:
   // Throws too, and leaves the overrides as they were, if the override
   // reaches a derived parameter it cannot work out: one whose `expr=` has no
   // value, or did not give the parameter's own `value=` at load (issue #258).
-  // BNG2.pl then reads the text differently, or the rounding of `value=`
-  // changes what the text gives.  The message names the parameter.  Override
-  // it as well, first or in the same `set_params`, to say what it is.
+  // The XML was then edited by hand, or BNG2.pl reads the text in a way
+  // RuleMonkey does not know.  The message names the parameter.
+  // Override it as well, first or in the same `set_params`, to say what it is.
   void set_param(const std::string& name, double value);
 
   // Sets several parameter overrides as one change (issue #159).  Each name
@@ -506,6 +512,22 @@ public:
   // future `initialize()` calls.
   // Throws std::runtime_error if a session is currently active.
   void set_molecule_limit(int limit);
+
+  // Sets the longest step, in the model's time, in which subsequent runs and
+  // future `initialize()` calls integrate a rate that reads `time()`, to place
+  // the next event (issue #222).  0, the default, stands for a thousandth of
+  // each call: of `t_end` - `t_start` for `run`, and of the time a `simulate`
+  // or `step_to` covers.  A change of the rate narrower than about a third of
+  // a step can go unseen.
+  //
+  // By default every such call costs some thousand steps, however short it is.
+  // A caller that advances a session in many short calls can set a step that
+  // suits the model, a thousandth of the whole time say, and one with narrower
+  // pulses a shorter one.  Of no effect on a rate that only moves along a line
+  // between events, such as `k*time()`: it is integrated exactly at any step.
+  // Throws std::runtime_error if `dt` is negative or not finite, or if a
+  // session is currently active.
+  void set_max_clock_step(double dt);
 
   // DEPRECATED (issue #139): passing `false` is deprecated, and the method
   // itself is removed in RuleMonkey 4.0, after which RuleMonkey always runs

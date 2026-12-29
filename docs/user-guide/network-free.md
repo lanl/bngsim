@@ -215,12 +215,19 @@ A change that reaches a derived parameter RuleMonkey cannot evaluate, such as
 `1D3*k`, is refused, naming that parameter, and nothing is set. Write `1e3*k`, or
 `1*k` to keep BNG2.pl's number: BNG2.pl reads `1D3` as 1.
 
-So is a change that reaches a derived parameter whose expression gives RuleMonkey
-another number than BNG2.pl wrote in the XML, since RuleMonkey cannot tell what the
-change makes of it. With `x 0.0` and `c 5`, BNG2.pl writes 5 for `if(x,c,7)`, because
-it counts `0.0` as true, and RuleMonkey gets 7. The error names the parameter and
-both numbers. Write the zero as `0`, or set that parameter in the same `set_params`
-call. See [where BNG2.pl and BNGsim differ](../reference/expressions.md#logical-operators).
+In a function, an energy pattern or a `value=`, `1D3` is refused when the XML is
+read, with a `ModelError`.
+
+BNG2.pl counts a zero written `0.0` as true in a parameter, and RuleMonkey follows it.
+A model read from the `.net` does not. With `x 0.0` and `c 5`, `if(x,c,7)` is 5 in the
+XML and 7 in the model. After `model.set_param("c", 4)` RuleMonkey has 4 and the model
+still 7, so a `method="rm"` run is refused with a `SimulationError` that names the
+parameter and both numbers. Write the zero as `0`. See
+[where BNG2.pl and BNGsim differ](../reference/expressions.md#logical-operators).
+
+RuleMonkey reads the parameters in full, as the network does, where the XML has eight
+digits. NFsim reads the eight digits. See
+[rounding in the XML](../reference/expressions.md#rounding-in-the-xml).
 
 Both engines hold a fixed (`$`) species at the count it was seeded with, as
 BioNetGen's network does: a rule that consumes it, binds it or changes its state

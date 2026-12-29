@@ -326,3 +326,52 @@ def test_the_reverse_half_of_an_energy_rule_leaves_a_ring_closed(name):
     ring, abb = _runs("session", name, 3, ("Ring", "ABb")).transpose(1, 0, 2)
     np.testing.assert_array_equal(ring, 100.0)
     assert np.all(abb[:, -1] < 200), abb[:, -1]
+
+
+# --------------------------------------------------------------------------- #
+# Energies worked out from full parameter values
+# --------------------------------------------------------------------------- #
+
+
+@functools.cache
+def _bound(g: float, x: int, y: int) -> float:
+    """Exact stationary mean of the X:Y made of *x* X and *y* Y at energy *g*."""
+    n = np.arange(min(x, y) + 1)
+    lg = np.array([math.lgamma(k + 1.0) for k in range(max(x, y) + 1)])
+    logw = -g * n - lg[x - n] - lg[y - n] - lg[n]
+    p = np.exp(logw - logw.max())
+    return float((n * p).sum() / p.sum())
+
+
+@pytest.mark.parametrize("method", ["rm", "session"])
+def test_an_energy_reads_the_full_parameters(method):
+    """``5+(third-2*sixth)*big`` is 5 from 1/3 and 1/6, and 2 from the XML's eight
+    digits: RuleMonkey 3.15.1 held AB at 256 and DE at 198 for the exact 151 and
+    73. A + B is expanded at load and D + E, which names a state, is not."""
+    exact = [_bound(5.0, 300, 300), _bound(6.0, 200, 300)]
+    x = _runs(method, "arrhenius_full_values", 10, ("AB", "DE"))[:, :, -1]
+    z = (x.mean(axis=0) - exact) / (x.std(axis=0, ddof=1) / math.sqrt(len(x)))
+    assert np.all(np.abs(z) < 4.5), (x.mean(axis=0), exact)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "subject"),
+    [
+        ('expression="1+(', 'expression="1D3+(', "energy pattern 'EP3'"),
+        (
+            'id="Ea0" type="Constant" value="0"',
+            'id="Ea0" type="Constant" value="1D3"',
+            "parameter",
+        ),
+    ],
+)
+def test_a_number_only_bng2_reads_is_refused_at_load(tmp_path, old, new, subject):
+    text = (ARR / "arrhenius_full_values.xml").read_text()
+    assert text.count(old) == 1
+    (tmp_path / "m.xml").write_text(text.replace(old, new))
+    refused = f"{subject} .*the number '1D3' is not marked by e or E"
+    with pytest.raises(bngsim.ModelError, match=refused):
+        bngsim.RuleMonkeySession(str(tmp_path / "m.xml"))
+    model = bngsim.Model.from_net(str(ARR / "arrhenius_full_values.net"))
+    with pytest.raises(bngsim.ModelError, match=refused):
+        bngsim.Simulator(model, method="rm", xml_path=str(tmp_path / "m.xml"))

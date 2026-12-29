@@ -679,6 +679,22 @@ def test_expressions_and_changed_parameters_match_ssa(method):
 
 
 @network_free
+def test_a_run_uses_the_value_it_is_given_where_the_xml_rounds_to_it(method):
+    """BNG2.pl writes 1/3 into the XML as 0.33333333. RuleMonkey takes that number
+    for no change, and works from 1/3."""
+    add = Builder("rounded")
+    A, third = add(Monomer, "A"), add(Parameter, "third", 1 / 3)
+    seen = add(Observable, "seen", A())
+    add(Expression, "far", seen + (third - 0.25) * 1e9)
+    add(Rule, "decay", A() >> None, add(Parameter, "k", 0.0))
+    add(Initial, A(), add(Parameter, "A0", 10.0))
+    sim = BngsimSimulator(add.model, [0.0, 1.0])
+    result = sim.run(method=method, param_values={"third": 0.33333333}, seed=1)
+    want = 10 + (0.33333333 - 0.25) * 1e9
+    np.testing.assert_allclose(result.expressions["far"], want, rtol=0, atol=1e-3)
+
+
+@network_free
 def test_network_free_agrees_with_bngsimulator(method):
     """Theirs has no seed: PySB would give each run the same one."""
     model, times = derived(), np.linspace(0, 5, 6)

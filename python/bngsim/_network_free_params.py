@@ -33,10 +33,11 @@ from __future__ import annotations
 
 import math
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from bngsim._exceptions import ModelError, UsageError
+from bngsim._exceptions import ModelError, SimulationError, UsageError
 from bngsim._model import _names_in, _unclamped
 
 
@@ -122,6 +123,92 @@ def parameter_overrides(model: Any, xml_names: frozenset[str] | None) -> dict[st
             if name in xml_names and not derived and known.intersection(_names_in(expression)):
                 out.setdefault(name, value)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Where RuleMonkey and the model hold a parameter apart
+# --------------------------------------------------------------------------- #
+# RuleMonkey works out what a change reaches as BNG2.pl does, from the XML's
+# expr=, and the model as run_network does, from the .net. The two part where
+# BNG2.pl does: it counts a zero written ``0.0`` as true in a parameter, so with
+# ``x 0.0`` and ``c 5``, ``p if(x,c,7)`` is 5 in the XML and 7 in the .net. After
+# c = 4 it is 4 and 7. The model's p has not moved, so parameter_overrides does
+# not name it, and the run would be on RuleMonkey's 4 beside ode's and ssa's 7.
+
+
+def rulemonkey_loaded(sim: Any, model: Any, xml_names: frozenset[str] | None) -> dict[str, float]:
+    """The values *sim*, a RuleMonkey with no overrides, holds for the parameters
+    that the XML and *model* both have."""
+    core = model._core
+    return {
+        name: sim.get_parameter(name)
+        for name, internal in zip(core.param_names, core.param_is_internal, strict=True)
+        if not internal and name in (xml_names or ())
+    }
+
+
+def past_the_xmls_digits(
+    overrides: dict[str, float], loaded: dict[str, float], full: Mapping[str, float]
+) -> dict[str, float]:
+    """*overrides*, with each value RuleMonkey would take for no change moved by
+    one step of a double. *loaded* has RuleMonkey's numbers with no overrides,
+    and *full* the ones the model was loaded with.
+
+    RuleMonkey takes a parameter set to the XML's number as one nobody set, and
+    its functions read the full value the XML has eight digits of. So with
+    ``third`` = 1/3 set to 0.33333333, ``if(third*3==1,100,10)`` was 100 there,
+    and 10 in the model."""
+
+    def rounded(name: str, value: float) -> bool:
+        if value != loaded.get(name) or full.get(name, value) == value:
+            return False
+        # Where BNG2.pl and the model read the parameter two ways, the model's
+        # number is not the one the XML rounds. A number that needs all eight
+        # digits is then taken for a rounded one, and a shorter one, such as the
+        # 5 of ``if(x,5,7)``, for the whole of it.
+        return float(f"{full[name]:.8g}") == value or float(f"{value:.7g}") != value
+
+    return {
+        name: math.nextafter(value, math.inf) if rounded(name, value) else value
+        for name, value in overrides.items()
+    }
+
+
+def refuse_parameters_read_two_ways(
+    sim: Any, model: Any, overrides: dict[str, float], loaded: dict[str, float]
+) -> None:
+    """Raise :class:`SimulationError` if *overrides* moved a parameter in *sim*
+    that *model* still holds at another value, naming it.
+
+    *loaded* is :func:`rulemonkey_loaded`. A parameter no override reaches keeps
+    the XML's number, which is BNG2.pl's own, and is not looked at."""
+    core = model._core
+    apart: dict[str, tuple[float, float]] = {}
+    for name, before in loaded.items():
+        if name in overrides:
+            continue
+        now = sim.get_parameter(name)
+        if now == before:
+            continue
+        held = float(core.get_param(name))
+        if not math.isclose(now, held, rel_tol=1e-9):
+            apart[name] = (now, held)
+    if not apart:
+        return
+    texts = dict(zip(core.param_names, core.param_expressions, strict=True))
+    # The first that reads none of the others: they may differ by it alone.
+    alone = (n for n in apart if not set(_names_in(texts[n])) & (apart.keys() - {n}))
+    name = next(alone, next(iter(apart)))
+    now, held = apart[name]
+    raise SimulationError(
+        f"parameter {name!r} ({texts[name]}) reads a parameter the model has changed, and "
+        f"RuleMonkey and the model do not agree on what it is now: {now:.8g} in "
+        f"RuleMonkey, which reads it as BNG2.pl does, and {held:.8g} in the model, which "
+        "method='ode' and method='ssa' run on. BNG2.pl counts a zero written 0.0 as true "
+        "in a parameter, and BNG2.pl 2.9.4 and 2.9.5 give x && y the value of y. Write "
+        f"the zero as 0, or say what {name!r} is with Model.set_param "
+        f"(force_override=True to keep {held:.8g})."
+    )
 
 
 # --------------------------------------------------------------------------- #

@@ -153,6 +153,13 @@ first. The getters work at any time.
   remaining samples, and a session's clock stays at that event. The session
   can go on: the next `step_to` or `simulate` continues from there, and stops
   again after each event that leaves the count above the limit.
+- **`set_max_clock_step(dt)`** sets the longest step in which a rate that reads
+  `time()` is integrated to place the next event. The default is a thousandth
+  of each call, so a pulse narrower than about a third of that can go unseen,
+  and each call costs some thousand steps. Set a shorter step to find narrower
+  pulses, or a longer one for a session advanced in many short calls: a
+  thousandth of the whole time, say. A model whose rates move along a line only,
+  as `k*time()` does, needs neither.
 
 ```cpp
 for (double dose : {1.0, 7.0, 68.0}) {
@@ -271,7 +278,7 @@ sim.destroy_session();
       model whose types differ is refused. Rules and observables are not
       fingerprinted.
     - Parameter values are not in the file. `load_state()` applies the loading
-      simulator's current overrides and molecule limit.
+      simulator's current overrides, molecule limit and clock step.
     - The RNG state round-trips only between builds made with the same C++
       standard library.
     - The header spells out both limits.
@@ -315,6 +322,11 @@ refuse most of these inputs, and hang or quietly fire nothing on the rest:
   `distrib_*` random draw or a syntax error in a `<Parameter value=>`, or a
   dependency cycle among the values. The constructor refuses one, naming
   the parameter, its value and the reason.
+- **A number that only BNG2 reads**, such as `1D3`, in a function, an energy
+  pattern or a `<Parameter value=>`. The constructor refuses it, naming the
+  number and where it stands, and `evaluate_expression` refuses one in its
+  text. In a `<Parameter expr=>` it leaves the parameter with no value for an
+  override, as in the next entry.
 - **An override that reaches a derived parameter with no value**: its
   `<Parameter expr=>` does not compile, or calls a function that refuses its
   arguments. `set_param`, `set_params`, `parameter_scan` and `bifurcate`

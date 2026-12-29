@@ -266,6 +266,17 @@ inline constexpr bool kRecountAudit = true;
 inline constexpr bool kRecountAudit = false;
 #endif
 
+// Slot product self-check (issue #174).  A slot of two unjoined pieces, such
+// as a ring closure's `L(r).R(l)`, is counted as a product, and the recount
+// audit would work the same product out again.  So with this on, every such
+// count is also made by the walk it replaced, over the whole complex for each
+// seed, and std::abort()s if they differ.  On wherever the audit is.
+#ifdef RULEMONKEY_RECOUNT_AUDIT
+inline constexpr bool kSlotProductInvariant = true;
+#else
+inline constexpr bool kSlotProductInvariant = false;
+#endif
+
 // ===========================================================================
 // Profile struct definitions
 // ---------------------------------------------------------------------------
@@ -402,6 +413,9 @@ struct SrProfile {
   std::array<uint64_t, kNPaths> path_hits = {0, 0, 0, 0, 0, 0};
 };
 
+// "bfs" is the search from both ends of the removed bond: bfs_ns its time,
+// half_edges the bond ends both searches looked at, and cx_size_*_bfs the size
+// of the complex it ran in, which since issue #132 it need not walk.
 struct RemoveBondProfile {
   uint64_t remove_bond_calls = 0;
   uint64_t split_calls = 0;
