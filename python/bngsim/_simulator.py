@@ -7775,7 +7775,7 @@ class Simulator:
                 overrides = parameter_overrides(self._model, self._xml_param_names)
                 if self._method == "rulemonkey" and overrides:
                     loaded = rulemonkey_loaded(self._sim, self._model, self._xml_param_names)
-                    overrides = past_the_xmls_digits(overrides, loaded, self._model)
+                    overrides = past_the_xmls_digits(overrides, loaded, self._model._loaded_params)
                     # As one change. RuleMonkey refuses a parameter that
                     # evaluates to NaN, and one at a time a valid point can
                     # pass through one: d = sqrt(b - a) does when a moves

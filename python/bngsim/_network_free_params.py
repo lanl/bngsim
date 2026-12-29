@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import math
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -147,22 +148,28 @@ def rulemonkey_loaded(sim: Any, model: Any, xml_names: frozenset[str] | None) ->
 
 
 def past_the_xmls_digits(
-    overrides: dict[str, float], loaded: dict[str, float], model: Any
+    overrides: dict[str, float], loaded: dict[str, float], full: Mapping[str, float]
 ) -> dict[str, float]:
     """*overrides*, with each value RuleMonkey would take for no change moved by
-    one step of a double.
+    one step of a double. *loaded* has RuleMonkey's numbers with no overrides,
+    and *full* the ones the model was loaded with.
 
     RuleMonkey takes a parameter set to the XML's number as one nobody set, and
     its functions read the full value the XML has eight digits of. So with
     ``third`` = 1/3 set to 0.33333333, ``if(third*3==1,100,10)`` was 100 there,
     and 10 in the model."""
-    full = model._loaded_params
+
+    def rounded(name: str, value: float) -> bool:
+        if value != loaded.get(name) or full.get(name, value) == value:
+            return False
+        # Where BNG2.pl and the model read the parameter two ways, the model's
+        # number is not the one the XML rounds. A number that needs all eight
+        # digits is then taken for a rounded one, and a shorter one, such as the
+        # 5 of ``if(x,5,7)``, for the whole of it.
+        return float(f"{full[name]:.8g}") == value or float(f"{value:.7g}") != value
+
     return {
-        name: math.nextafter(value, full[name])
-        if value == loaded.get(name)
-        and full.get(name, value) != value
-        and float(f"{full[name]:.8g}") == value
-        else value
+        name: math.nextafter(value, math.inf) if rounded(name, value) else value
         for name, value in overrides.items()
     }
 

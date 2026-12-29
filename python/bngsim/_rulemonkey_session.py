@@ -332,7 +332,9 @@ class RuleMonkeySession:
         when the session starts. Each such parameter is worked out as BNG2.pl
         does: from full values, where the XML has eight digits (1/3, not
         0.33333333), and with a zero written ``0.0`` counted as true. Setting
-        *name* to the number :meth:`get_parameter` gives changes nothing.
+        *name* to the number it was loaded with changes nothing. So a zero
+        written ``0.0`` and set to 0 still counts as true, where BNG2.pl's
+        ``setParameter`` makes it false: write it as ``0`` in the BNGL.
 
         After :meth:`initialize` the live pool is kept, and the new value holds
         from :attr:`current_time` on, as for

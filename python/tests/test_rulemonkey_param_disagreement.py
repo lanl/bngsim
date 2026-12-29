@@ -206,6 +206,41 @@ def test_a_function_reads_the_models_number(change):
     assert got == pytest.approx(want, rel=1e-9)
 
 
+@pytest.mark.parametrize(
+    ("off", "at_load", "f_x", "change", "want"),
+    [
+        ("if(x,(c/3),7)", "1.6666667", "if(((off*3)==c),100,10)", 1.6666667, 10),
+        ("if((!x),c,7)", "7", "if((off==7),100,10)", 7, 100),
+    ],
+    ids=["eight-digits", "whole"],
+)
+def test_a_parameter_read_two_ways_set_to_the_xmls_number(
+    tmp_path, off, at_load, f_x, change, want
+):
+    """The model starts ``off`` at its own number, 7 or 5, so what the XML rounds
+    is not known from it. 1.6666667 is a rounded 5/3, and a function has to read
+    what was set. 7 is itself."""
+    for source, edits in (
+        (NET, [("if((!x),c,7)", off), ("if(x,100,10)", f_x)]),
+        (
+            XML,
+            [('value="7" expr="if((!x),c,7)"', f'value="{at_load}" expr="{off}"')]
+            + [("if(x,100,10)", f_x)],
+        ),
+    ):
+        text = source.read_text()
+        for old, new in edits:
+            assert text.count(old) == 1, old
+            text = text.replace(old, new)
+        (tmp_path / f"m{source.suffix}").write_text(text)
+    model = bngsim.Model.from_net(str(tmp_path / "m.net"))
+    assert model.get_param("off") != change
+    model.set_param("off", change)
+    ode = bngsim.Simulator(model.clone(), method="ode").run(t_span=(0, 1), n_points=2)
+    assert _first_row(ode)["f_x"] == want
+    assert _first_row(_rm(model, tmp_path / "m.xml"))["f_x"] == want
+
+
 def test_bng2s_numbers_for_those_functions():
     """run_network's, from BNG2.pl 2.9.7: the model's are the same."""
     for change, f_edge, f_mag in [
@@ -227,6 +262,17 @@ def test_a_session_set_to_the_number_it_shows_does_not_move():
         assert session.evaluate("third*3 == 1") == 1
         assert session.evaluate("f_edge()") == 100
         assert _values(session) == LOADED
+
+
+def test_a_session_keeps_a_zero_written_with_a_point_true():
+    """``x 0.0`` set to 0 is the number it was loaded with, so no change, and
+    ``p`` goes on following ``c``. BNG2.pl's ``setParameter("x",0)`` makes ``x``
+    false and ``p`` 7. The docs say to write the zero as ``0``."""
+    with bngsim.RuleMonkeySession(str(XML)) as session:
+        session.set_param("x", 0)
+        assert _values(session) == LOADED
+        session.set_params({"x": 0, "c": 4})
+        assert session.get_parameter("p") == 4
 
 
 # --------------------------------------------------------------------------- #

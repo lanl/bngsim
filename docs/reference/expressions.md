@@ -309,6 +309,9 @@ session:
 - `RuleMonkeySession` works the parameter out again as BNG2.pl does. With `x 0.0`
   and `c 5`, `if(x,c,7)` starts at 5, and `set_param("c", 4)` makes it 4. For
   `x && y` it goes by the BNG2.pl version that the XML names in its first lines.
+  Setting `x` itself to 0 changes nothing, since that is the number it was loaded
+  with: `x` still counts as true, and the parameter stays at 5. BNG2.pl's
+  `setParameter("x",0)` makes it 7. Write the zero as `0` in the BNGL.
 - A `method="rm"` run after `model.set_param("c", 4)` is refused with a
   `SimulationError` that names the parameter and both numbers, 4 and 7. The model
   read the `.net`, where BNGsim's reading makes the parameter 7 whatever `c` is, and
