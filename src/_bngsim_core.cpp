@@ -26,6 +26,8 @@
 #include <bngsim/steady_state.hpp>
 #include <bngsim/wallclock.hpp>
 
+#include "smooth_term.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
@@ -4291,6 +4293,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("clocks", &bngsim::HeldRescheduleResult::clocks)
         .def_readwrite("row_flips", &bngsim::HeldRescheduleResult::row_flips)
         .def_readwrite("stops", &bngsim::HeldRescheduleResult::stops)
+        .def_readwrite("same_stops", &bngsim::HeldRescheduleResult::same_stops)
         .def_readwrite("may_place_timers", &bngsim::HeldRescheduleResult::may_place_timers);
     py::class_<bngsim::HeldPlan>(m, "HeldPlan")
         .def(py::init<>())
@@ -4311,6 +4314,47 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("event_meta", &bngsim::HeldPlan::event_meta)
         .def_readwrite("timers", &bngsim::HeldPlan::timers)
         .def_readwrite("check_timers", &bngsim::HeldPlan::check_timers);
+
+    // --- SmoothTerm (internal): bngsim._smooth_terms ---
+    py::class_<bngsim::SmoothTerm>(
+        m, "_SmoothTerm",
+        "A smooth function of the time, read over whole stretches of it at once. Internal.")
+        .def(
+            py::init([](const std::vector<std::tuple<std::string, double, std::vector<int>>> &ops) {
+                std::vector<bngsim::SmoothTerm::Op> read;
+                for (const auto &[what, value, reads] : ops) {
+                    read.push_back({what, value, reads});
+                }
+                return bngsim::SmoothTerm(read);
+            }),
+            py::arg("ops"),
+            "Each operation as (what, value, reads) after those it reads, the term last: the time "
+            "('t'), a constant ('value'), or a function of the operations at the places reads.")
+        .def_static("functions", &bngsim::SmoothTerm::functions,
+                    "The names of the functions a term can hold.")
+        .def("constants", &bngsim::SmoothTerm::constants,
+             "The value of each operation that does not read the time, and NaN for one that does.")
+        .def("at", &bngsim::SmoothTerm::at, py::arg("t"), "The term's value at a time.")
+        .def("off", &bngsim::SmoothTerm::off, py::arg("lo"), py::arg("hi"),
+             "How far the term can be, at most, from the line between its values at the ends of a "
+             "stretch.")
+        .def(
+            "read",
+            [](const bngsim::SmoothTerm &term, double a, double b, bool repeats) {
+                const auto reading = [&] {
+                    py::gil_scoped_release release;
+                    return term.read(a, b, repeats);
+                }();
+                std::vector<std::pair<double, double>> moves;
+                for (const auto &move : reading.moves) {
+                    moves.emplace_back(move.left, move.half_way);
+                }
+                return std::make_tuple(moves, reading.stretches, reading.unread);
+            },
+            py::arg("a"), py::arg("b"), py::arg("repeats"),
+            "The term's moves from a to b, each as when it left and when it was half way; in how "
+            "many stretches the term was read; and how many were left unread. repeats: b - a is "
+            "a period, and the moves are those of the next one.");
 
     // --- LoadedLibrary (internal) ---
     // Registered before SteadyStateOptions, whose codegen_library is one: pybind11

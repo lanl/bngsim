@@ -123,13 +123,52 @@ A `CrossingSchedule` holds five model-level products built once per model:
    center (or at `t_end` when the center lies past `t_end` but within its tail
    reach `6 · width`).
 
+   **Every other smooth function (`terms`).** A dose of a bell curve at noon each
+   day, `exp(-((mod(time(), 24) - 12)/0.75)^2)`, has no such formula, nor has a
+   Hill function or a logistic of the time, a high power of a cosine or a product
+   of two of them. Each part of a rate law that reads the time or a counter clock
+   and no other state is a `SmoothTerm` (`bngsim._smooth_terms`), unless its form
+   says that it never stands still (a line, a sine, a decay). At a run's parameter
+   values its value and its slope are bounded over whole stretches of time, by
+   interval arithmetic, in C++ (`src/smooth_term.cpp`). A stretch the term is a
+   straight line over, to within 2.5e-4 of all it changes by, is known, and any other
+   is cut in from two to eight parts, more the farther it is from known, and read
+   again. So a pulse is found however narrow it is and however it is written. A
+   stop goes half way up (or down) each move that follows a stretch the term was
+   slow over, rounded to about a thousandth of that move, so that two rate laws
+   that read one dose have one stop at it. A move is as long as the term goes one
+   way at more than a sixteenth of its steepest rate there, and what is below that
+   is slow. So a dose on top of a slow rise is found as one on a level is, and a
+   sine has no such move. A term that repeats is read over one period. An
+   evaluation with more such stops than `stop_budget`, or with a term in which
+   three million stretches leave room for a move not found, returns an `OverBudget`
+   whose `switch_id` is `None`. The stops depend on the parameter values and the
+   span alone, never on what an earlier run read.
+
+   Two kinds of dose get no stop, and only the solver's own steps can find them. The
+   first is one dose on a drift inside the same term, such as `G/(100 + G)` with `G`
+   a dose on a line, where the drift goes at more than a sixteenth of the dose's
+   steepest rate: the drift and the dose are then one move. The second is a dose
+   smaller than about a five-hundredth of all its term changes by, such as one branch
+   of an `if` whose other branch has a dose a thousand times as large. A sum at the top
+   of a rate law is no such case, since each part of it is a term of its own.
+
+   How slow, and for how long (`kSlow`, `kQuiet`, `kQuietFromAJump`), was set by
+   runs of 20,000 random trains of pulses of eight kinds, on a level and on a
+   drift, against their exact areas: a move that follows a shorter stretch is seen
+   by the solver's own steps. On the 1,291 BioModels models that load, 18 have
+   these stops, most of them daily light or doses. A move that is steepest where it
+   starts or ends has a corner there, such as where a window closes, and that is a
+   switch with a stop of its own.
+
 4. **What moves a schedule (`event_moves`) — for phase 3.9 (#2056).** For every
    event in the model, `EventMoves` lists:
 
    - `clocks`: clock species whose values are directly assigned by the event;
    - `switches`: switch IDs that read a moved clock, a clock whose rate reads a
      moved held clock, or a held parameter/species changed by the event;
-   - `pulses`: smooth pulse indices moved by the event.
+   - `pulses`: smooth pulse indices moved by the event, those of `pulses` and
+     after them those of `terms`.
 
 5. **Emitter compatibility (`all_trees()`).** Every tree stored anywhere in a
    `CrossingSchedule` is a `bngsim._expr_tree.Node` that prints through both

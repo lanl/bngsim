@@ -926,6 +926,7 @@ set(BNGSIM_SOURCES
     src/held_event_start.cpp
     src/held_columns_host.cpp
     src/value_difference.cpp
+    src/smooth_term.cpp
     src/ssa_simulator.cpp
     src/result.cpp
     src/bngsim_api.cpp
