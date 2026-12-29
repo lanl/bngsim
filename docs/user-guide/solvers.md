@@ -529,6 +529,9 @@ narrow pulse in a run with no stops, pass `max_step` no larger than the pulse.
   bump on a counter whose feed reads the state or is changed by an event.
   Pass `max_step` no larger than the pulse's width. A counter that an event
   resets gets a stop only on the first bump, and a warning says so.
+  `Simulator(model, switches="held")` needs no `max_step` for a pulse of the time
+  or of a counter: it stops on each one, whatever its shape, one that repeats
+  (`exp(-((mod(time(), 24) - 12)/0.75)^2)`) or one an event moves included.
 - **A window narrower than 1/8,192 of the run that no sample can see**, such as
   `exp(-((time()-t0)/s)^2) > 0.5` with a tiny `s`, or one made with the `%`
   operator. Windows made by the calls listed above are found at any width.

@@ -590,8 +590,9 @@ def shapes_of(ops: Sequence[Op], *, formulas: bool) -> list[tuple[tuple[Op, ...]
     constants. Where one of them is 0, so is the addend."""
     moves, kinds = _moving(ops), _kinds(ops, formulas=formulas)
     root = len(ops) - 1
+    no_names: frozenset[str] = frozenset()
     #: The names each operation is multiplied by on its way into the term, for each way.
-    by: dict[int, set[frozenset[str]]] = {root: {frozenset()}}
+    by: dict[int, set[frozenset[str]]] = {root: {no_names}}
     out = []
     for k in range(root, -1, -1):
         ways = by.get(k)
@@ -599,12 +600,12 @@ def shapes_of(ops: Sequence[Op], *, formulas: bool) -> list[tuple[tuple[Op, ...]
             continue
         _, what, reads = ops[k]
         if what in ("neg", "+", "-"):
-            inner, names = reads, frozenset()
+            inner, names = reads, no_names
         elif what == "*" and not all(moves[r] for r in reads):
             inner = reads
-            names = frozenset().union(*(_factors(ops, r) for r in reads if not moves[r]))
+            names = no_names.union(*(_factors(ops, r) for r in reads if not moves[r]))
         elif what == "/" and not moves[reads[1]]:
-            inner, names = reads[:1], frozenset()
+            inner, names = reads[:1], no_names
         else:
             out.append((_alone(ops, k), _met_by_all(ways)))
             continue
@@ -965,12 +966,12 @@ def _apart(term: _Values) -> list[tuple[_Values, tuple[float, tuple[float, ...]]
         return [(term, None)]
     out = []
     for key, ks in groups.items():
-        at = None
+        ops.append((_VALUE, 1.0, ()))
+        at = len(ops) - 1
         for k in ks:
             ops.append((_VALUE, float(factors[k]), ()))
             ops.append((_DO, "^", (k, len(ops) - 1)))
-            if at is not None:
-                ops.append((_DO, "*", (at, len(ops) - 1)))
+            ops.append((_DO, "*", (at, len(ops) - 1)))
             at = len(ops) - 1
         grown = _Values.__new__(_Values)
         grown.ops, grown.moves = ops, _moving(ops)
@@ -1163,7 +1164,8 @@ def terms_in(
             continue
         seen.add(id(n))
         if isinstance(n, Arith) and n.op in "*/":
-            whole, names = None, set()
+            whole: Node | None = None
+            names: set[str] = set()
             for part, turned in _factors_of(n):
                 s, c = known[id(part)]
                 if s:

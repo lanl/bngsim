@@ -148,7 +148,12 @@ the schedule, over the run's (t_start, t_end] and from its starting state:
 - **stops**: the smooth pulses' stops (#1286, #2007), where nothing flips but
   the solver must not step over a pulse narrower than its step. The run
   restarts at each, as today's engine does, so the fall after the peak is taken
-  from a first step.
+  from a first step. A bell curve, a `cosh` or a `tanh` of the time itself has
+  its stop from a formula, and every other smooth function of the time and the
+  clocks has its stops from `bngsim._smooth_terms`
+  ([crossing schedule](crossing-schedule.md), product 3). Only the plan of a run
+  or of what is left of one asks for them. They read the start of the whole run,
+  so a replan keeps the stops still ahead of it;
 
 A slot's crossings split the run into stretches it is constant on. Its value on
 a stretch is read off its probe (`bngsim._held`) inside the stretch, never on a

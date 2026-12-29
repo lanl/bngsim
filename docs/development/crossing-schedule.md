@@ -123,13 +123,35 @@ A `CrossingSchedule` holds five model-level products built once per model:
    center (or at `t_end` when the center lies past `t_end` but within its tail
    reach `6 · width`).
 
+   **Every other smooth function (`terms`).** A dose of a bell curve at noon each
+   day, `exp(-((mod(time(), 24) - 12)/0.75)^2)`, has no such formula, nor has a
+   Hill function or a logistic of the time, a high power of a cosine or a product
+   of two of them. Each part of a rate law that reads the time or a counter clock
+   and no other state is a `SmoothTerm` (`bngsim._smooth_terms`), unless its form
+   says that it never stands still (a line, a sine, a decay). At a run's parameter
+   values its value and its slope are bounded over whole stretches of time, by
+   interval arithmetic. A stretch the term is a straight line over, to within
+   1e-4 of all it changes by, is known, and any other is cut in four and read
+   again. So a pulse is found however narrow it is and however it is written. A
+   stop goes half way up (or down) each move that follows a stretch the term stood
+   still over. A term that repeats is read over one period. An evaluation with more
+   such stops than `stop_budget` returns an `OverBudget` whose `switch_id` is
+   `None`.
+
+   Which stretches count as standing still (`_STILL`, `_STOOD_FOR`,
+   `_STOOD_FROM_A_JUMP`) was set by runs of 6,400 random trains of pulses of eight
+   kinds against their exact areas: a move that follows a shorter stretch is seen
+   by the solver's own steps. On the 1,291 BioModels models that load, 33 have
+   these stops, most of them daily light or doses.
+
 4. **What moves a schedule (`event_moves`) — for phase 3.9 (#2056).** For every
    event in the model, `EventMoves` lists:
 
    - `clocks`: clock species whose values are directly assigned by the event;
    - `switches`: switch IDs that read a moved clock, a clock whose rate reads a
      moved held clock, or a held parameter/species changed by the event;
-   - `pulses`: smooth pulse indices moved by the event.
+   - `pulses`: smooth pulse indices moved by the event, those of `pulses` and
+     after them those of `terms`.
 
 5. **Emitter compatibility (`all_trees()`).** Every tree stored anywhere in a
    `CrossingSchedule` is a `bngsim._expr_tree.Node` that prints through both
