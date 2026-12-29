@@ -1091,7 +1091,8 @@ def _against_central_differences(tmp_path, text, names) -> None:
             _two_edges_x(tmp_path, text, **{name: values[name] + h})
             - _two_edges_x(tmp_path, text, **{name: values[name] - h})
         ) / (2 * h)
-        np.testing.assert_allclose(got[:, j], want, rtol=0, atol=2e-6, err_msg=name)
+        # The quotient is good to about 3e-6: its two runs' rounding, over 2h.
+        np.testing.assert_allclose(got[:, j], want, rtol=0, atol=1e-5, err_msg=name)
 
 
 @pytest.mark.parametrize(
