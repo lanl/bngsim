@@ -754,21 +754,31 @@ def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch
     """With the plan's value of the counter at each instant 1e-6 of it past
     where the counter is (as though the run had drifted), no run moves the
     counter there: where the counter comes to an unmarked singular onset short
-    of it, the run is refused by name, as such runs were before the engine
-    moved any clock."""
+    of it, the run goes on from a little past the onset (#2060), or is refused
+    by name. A counter moved by as much would change X by 2e-5 of itself."""
+
+    def runs():
+        for params in reversed(SEASONS_PARAMS):
+            for rtol, n in SHORT_ONSETS:
+                simulator = _sim(_seasons_unmarked(tmp_path), sensitivity_params=params)
+                try:
+                    got = simulator.run(
+                        t_span=(0.0, 700.0), n_points=n, rtol=rtol, atol=rtol / 100
+                    )
+                except bngsim.SimulationError as err:
+                    assert err.code in ("solver.branch_not_finite", "sens.refused_for_parameters")
+                    yield None
+                else:
+                    yield np.asarray(got.species)
+
+    as_they_are = list(runs())
+    assert all(rows is not None for rows in as_they_are)
     _moved_values(monkeypatch, 1.0 + 1e-6)
-    refused = []
-    for params in reversed(SEASONS_PARAMS):
-        for rtol, n in SHORT_ONSETS:
-            model = _seasons_unmarked(tmp_path)
-            try:
-                _sim(model, sensitivity_params=params).run(
-                    t_span=(0.0, 700.0), n_points=n, rtol=rtol, atol=rtol / 100
-                )
-            except bngsim.SimulationError as err:
-                assert err.code in ("solver.branch_not_finite", "sens.refused_for_parameters"), err
-                refused.append((params, rtol, n))
-    assert refused
+    moved = list(runs())
+    assert any(rows is not None for rows in moved)
+    for rows, want in zip(moved, as_they_are, strict=True):
+        if rows is not None:
+            np.testing.assert_allclose(rows, want, rtol=1e-6)
 
 
 def test_a_clock_is_left_where_it_was_integrated_where_the_side_is_defined(tmp_path, monkeypatch):

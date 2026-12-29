@@ -148,12 +148,28 @@ void CvodeSimulator::Impl::CvodesIntegrator::set_restart_limit(double t, const d
 }
 
 void CvodeSimulator::Impl::CvodesIntegrator::take_first_step(double target) {
-    const std::vector<held::FirstStep> steps = std::exchange(first_steps_, {});
-    const auto step = std::find_if(steps.begin(), steps.end(), [&](const held::FirstStep &one) {
-        return t_now_ + one.h < target;
+    std::vector<held::FirstStep> steps = std::exchange(first_steps_, {});
+    if (columns_ && columns_stop() > t_now_)
+        target = std::min(target, columns_stop());
+    const auto fits = [&](const held::FirstStep &one) { return t_now_ + one.h < target; };
+    steps.erase(steps.begin(), std::find_if(steps.begin(), steps.end(), fits));
+    if (steps.empty())
+        return;
+    // Nothing watches the state on the way, so it is the longest that crosses no root which a much
+    // shorter one does not, and the shortest where a condition of the user's may start to hold.
+    const auto signs_after = [&](const held::FirstStep &one) {
+        std::vector<double> g;
+        if (screen_)
+            screen_->read_at(t_now_ + one.h, one.x.data(), g);
+        std::transform(g.begin(), g.end(), g.begin(),
+                       [](double v) { return (v > 0.0) - (v < 0.0); });
+        return g;
+    };
+    const std::vector<double> least = signs_after(steps.back());
+    const auto step = std::find_if(steps.begin(), steps.end() - 1, [&](const held::FirstStep &one) {
+        return !watch_ && signs_after(one) == least;
     });
-    if (step != steps.end())
-        restart(t_now_ + step->h, step->x.data(), columns_ ? step->s.data() : nullptr);
+    restart(t_now_ + step->h, step->x.data(), columns_ ? step->s.data() : nullptr);
 }
 
 // ─── Restarts ───────────────────────────────────────────────────────────────

@@ -130,7 +130,7 @@ bool Triggers::read_after_write(int ei, double t, const double *x, bool held,
     const bool on_threshold = short_of_taken_crossing(ei, t, x, held);
     if (on_threshold && as_it_was(ei, t, x, held, written, moved_by))
         return held;
-    if (on_threshold && itself && held) {
+    if (on_threshold && itself && held && turns_back_at_once(ei, t, x, held)) {
         put_back_[ui] = 1;
         return held;
     }
@@ -138,6 +138,16 @@ bool Triggers::read_after_write(int ei, double t, const double *x, bool held,
     if (held && !itself && on_it != true)
         set_false_at_[ui] = t;
     return on_threshold ? on_it.value_or(raw) : raw;
+}
+
+bool Triggers::turns_back_at_once(int ei, double t, const double *x, bool held) {
+    const std::vector<double> rates = rates_now(ei, t, x);
+    const double dt = least_reach(ei, t, x, rates);
+    if (!std::isfinite(dt))
+        return read_just_past(ei, t, x) == held;
+    const bool reads_held = read_with_clocks_moved(ei, t + dt, x, rates, dt) == held;
+    m_.at(t, x);
+    return reads_held;
 }
 
 bool Triggers::as_it_was(int ei, double t, const double *x, bool held, std::vector<char> written,
@@ -193,24 +203,28 @@ double Triggers::clock_reach(double xc, double rate, double t) const {
            (std::max(std::fabs(xc), 1.0) / std::fabs(rate) + t_size);
 }
 
-// The rate of each species of support_[ei], or 0 for one that is no clock. A clock that has stopped
-// since the schedule took the trigger's last crossing (an event set its rate to 0 there) has the
-// rate it had at that crossing. Leaves the model at (t, x).
-std::vector<double> Triggers::clock_rates(int ei, double t, const double *x) {
-    const auto ui = static_cast<std::size_t>(ei);
-    const auto &at_crossing = rate_at_crossing_[ui];
+// The rate of each species of support_[ei], or 0 for one that is no clock. Leaves the model at
+// (t, x).
+std::vector<double> Triggers::rates_now(int ei, double t, const double *x) {
+    const auto &support = support_[static_cast<std::size_t>(ei)];
     const std::vector<double> f = m_.flows(t, x);
     m_.at(t, x);
-    std::vector<double> rates(support_[ui].size(), 0.0);
-    for (std::size_t k = 0; k < rates.size(); ++k) {
-        const int sp = support_[ui][k];
-        if (sp < 0 || sp >= m_.ns)
-            continue;
-        const double rate = f[static_cast<std::size_t>(sp)];
-        rates[k] = rate == 0.0 && k < at_crossing.size() ? at_crossing[k] : rate;
-        if (!std::isfinite(rates[k]))
-            rates[k] = 0.0;
-    }
+    std::vector<double> rates(support.size(), 0.0);
+    for (std::size_t k = 0; k < rates.size(); ++k)
+        if (support[k] >= 0 && support[k] < m_.ns &&
+            std::isfinite(f[static_cast<std::size_t>(support[k])]))
+            rates[k] = f[static_cast<std::size_t>(support[k])];
+    return rates;
+}
+
+// The same, where a clock that has stopped since the schedule took the trigger's last crossing (an
+// event set its rate to 0 there) has the rate it had at that crossing.
+std::vector<double> Triggers::clock_rates(int ei, double t, const double *x) {
+    const auto &at_crossing = rate_at_crossing_[static_cast<std::size_t>(ei)];
+    std::vector<double> rates = rates_now(ei, t, x);
+    for (std::size_t k = 0; k < std::min(rates.size(), at_crossing.size()); ++k)
+        if (rates[k] == 0.0 && std::isfinite(at_crossing[k]))
+            rates[k] = at_crossing[k];
     return rates;
 }
 

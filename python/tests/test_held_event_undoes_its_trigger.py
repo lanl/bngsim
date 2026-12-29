@@ -49,6 +49,15 @@ def test_a_limit_that_an_event_cannot_hold_is_refused(name: str, n_rows: int) ->
     assert "'E'" in str(refused.value) and "'N'" in str(refused.value)
 
 
+@pytest.mark.parametrize("rtol", [1e-4, 1e-3, 1e-2])
+def test_it_is_refused_at_a_loose_tolerance_too(rtol: float) -> None:
+    """How far N may be past the cap is a part of its size there, and does not grow with it."""
+    model = bngsim.Model.from_antimony_string("species N = 1; N' = N; E: at (N > 3): N = 3;")
+    sim = bngsim.Simulator(model, switches="held")
+    with pytest.raises(bngsim.SimulationError, match="Zeno behaviour"):
+        sim.run((0.0, 10.0), 2, rtol=rtol, atol=rtol, timeout=20)
+
+
 def test_it_is_refused_in_the_next_leg_too() -> None:
     """The leg that fires the event ends with N at 3, within the tolerances of the cap."""
     model = bngsim.Model.from_antimony_string("species N = 1; N' = N; E: at (N > 3): N = 3;")
@@ -89,6 +98,69 @@ def test_one_that_does_not_undo_it_goes_on(name: str) -> None:
     last = dict(zip(got.species_names, np.asarray(got.species)[-1], strict=True))
     assert last["F"] == fires
     assert last["N"] == pytest.approx(want, rel=1e-7)
+
+
+# Events that stop a clock at its limit, where another starts it again.
+RELEASED = {
+    "by its own event": "E: at (N > 3): F = F + 1, N = 3, g = 0;",
+    "through a flag": "k := piecewise(1, g > 0.5, 0); E: at (N > 3): F = F + 1, N = 3, g = 0;",
+    "by another event": "E: at (N > 3): F = F + 1, N = 3; S: at (N > 3): g = 0;",
+    "after a delay": "E: at 0.5 after (N > 3): F = F + 1, N = 3, g = 0;",
+    "at 0.7": "E: at (N > 0.7): F = F + 1, N = 0.7, g = 0;",
+    "from above": "E: at (N < 3): F = F + 1, N = 3, g = 0;",
+}
+
+
+@pytest.mark.parametrize("n_rows", [2, 81])
+@pytest.mark.parametrize("name", RELEASED)
+def test_a_clock_stopped_at_its_limit_fires_again_when_released(name: str, n_rows: int) -> None:
+    """The trigger was taken to be true still, so N went on past its limit when it was released."""
+    events, start, rate = RELEASED[name], 1, "g"
+    if name == "at 0.7":
+        start = 0.1
+    elif name == "from above":
+        start, rate = 5, "-g"
+    elif name == "through a flag":
+        rate = "k"
+    text = (
+        f"species N = {start}, F = 0; g = 1; N' = {rate}; {events}"
+        " R1: at (time >= 5): g = 1; R2: at (time >= 6): g = 1;"
+    )
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), switches="held")
+    got = sim.run((0.0, 8.0), n_rows, rtol=1e-8, atol=1e-11, timeout=20)
+    last = dict(zip(got.species_names, np.asarray(got.species)[-1], strict=True))
+    assert last["F"] == 3.0
+    assert last["N"] == pytest.approx(0.7 if name == "at 0.7" else 3.0, abs=1e-12)
+
+
+def test_an_infusion_timer_stopped_at_its_limit() -> None:
+    """A dose runs from 0 to 1. The timer is still at its limit when the next is asked for at 6, so
+    that one stops at once. It ran on to the end."""
+    text = (
+        "species T = 0, D = 0; on = 1; into = 2; out_of = 0.5; T' = on; D' = on*into - out_of*D;"
+        " Stop: at (T > 1): T = 1, on = 0; Again: at (time >= 6): on = 1;"
+    )
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, switches="held", sensitivity_params=["into", "out_of"])
+    got = sim.run((0.0, 12.0), 13, rtol=1e-9, atol=1e-12, timeout=20)
+    at = list(got.species_names).index("D")
+    k = 0.5
+    want = 2.0 / k * (1.0 - math.exp(-k)) * math.exp(-11.0 * k)
+    slope = want * (-1.0 / k + math.exp(-k) / (1.0 - math.exp(-k)) - 11.0)
+    assert np.asarray(got.species)[-1, at] == pytest.approx(want, rel=1e-6)
+    np.testing.assert_allclose(
+        np.asarray(got.sensitivities)[-1, at], [want / 2.0, slope], rtol=1e-6
+    )
+
+
+def test_a_clock_released_between_two_runs() -> None:
+    text = "species N = 1, F = 0, g = 1; N' = g; E: at (N > 3): F = F + 1, N = 3, g = 0;"
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, switches="held")
+    for leg in range(3):
+        got = sim.run((5.0 * leg, 5.0 * leg + 5.0), 3, rtol=1e-8, atol=1e-11, timeout=20)
+        np.testing.assert_allclose(np.asarray(got.species)[-1], [3.0, leg + 1.0, 0.0], atol=1e-12)
+        model.set_concentration("g", 1.0)
 
 
 def test_an_event_that_keeps_a_decayed_species_at_0() -> None:

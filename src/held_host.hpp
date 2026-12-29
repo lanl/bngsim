@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "bngsim/nonneg_clamp.hpp"
 #include "cvode_impl.hpp"
 #include "held_columns_host.hpp"
 #include "held_engine.hpp"
@@ -165,6 +166,9 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
     // looks for one (issue #2058).
     void take_rest() { takes_rest_ = true; }
     bool same_surface(double t, const double *x, int r, int other, int &way) override;
+    bool stays_at_0(int i) const override {
+        return nonneg_clamp_mask_of(model_)[static_cast<std::size_t>(i)] != 0;
+    }
     held::Slides *slides() override;
     [[noreturn]] void refuse_slide(double t, const std::vector<int> &slots) override;
     [[noreturn]] void refuse_branch_not_unique(double t, const std::vector<int> &slots) override {

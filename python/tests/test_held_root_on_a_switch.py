@@ -72,13 +72,13 @@ def test_both_sides_of_a_kink(law, verdict, slope, jacobian):
     ("law", "verdict"),
     [
         # S = 0 is at rest, and any S at all is made at rate 1.
-        ("piecewise(1, S > 0, 0)", "unstable"),
+        ("-> S; piecewise(1, S > 0, 0)", "unstable"),
         # Any S at all is used up again at rate 1. B sets the rest of the matrix.
-        ("piecewise(-1, S > 0, 0)", "stable"),
+        ("S -> ; piecewise(1, S > 0, 0)", "stable"),
     ],
 )
 def test_a_side_whose_rates_are_not_zero(law, verdict, jacobian):
-    result = root(f"species S = 0, B = 2; S' = {law}; B' = 2 - B;", jacobian)
+    result = root(f"species S = 0, B = 2; J: {law}; B' = 2 - B;", jacobian)
     assert result.concentrations == pytest.approx([0.0, 2.0], abs=1e-12)
     assert result.root_stability == verdict
 
@@ -88,16 +88,46 @@ def test_a_side_whose_rates_are_not_zero(law, verdict, jacobian):
     ("a_law", "b_law", "verdict"),
     [
         # Each pool can only grow, so each surface has one side to read.
-        ("piecewise(-A, A > 0, 0)", "piecewise(-2*B, B > 0, 0)", "stable"),
-        ("piecewise(-A, A > 0, 0)", "piecewise(2*B, B > 0, 0)", "unstable"),
-        ("piecewise(-1, A > 0, 0)", "piecewise(2*B, B > 0, 0)", "unstable"),
-        ("piecewise(-1, A > 0, 0)", "piecewise(-2*B, B > 0, 0)", "stable"),
+        ("A -> ; piecewise(A, A > 0, 0)", "B -> ; piecewise(2*B, B > 0, 0)", "stable"),
+        ("A -> ; piecewise(A, A > 0, 0)", "-> B; piecewise(2*B, B > 0, 0)", "unstable"),
+        ("A -> ; piecewise(1, A > 0, 0)", "-> B; piecewise(2*B, B > 0, 0)", "unstable"),
+        ("A -> ; piecewise(1, A > 0, 0)", "B -> ; piecewise(2*B, B > 0, 0)", "stable"),
     ],
 )
 def test_two_empty_pools(a_law, b_law, verdict, jacobian):
-    result = root(f"species A = 0, B = 0; A' = {a_law}; B' = {b_law};", jacobian)
+    result = root(f"species A = 0, B = 0; JA: {a_law}; JB: {b_law};", jacobian)
     assert result.concentrations == pytest.approx([0.0, 0.0], abs=1e-12)
     assert result.root_stability == verdict
+
+
+@JACOBIANS
+@pytest.mark.parametrize(
+    ("model", "verdict", "slope"),
+    [
+        ("x = 0; x' = piecewise(-x, x > 0, 2*x);", "unstable", 2.0),
+        ("x = 0; x' = piecewise(-x, x > 0, -2*x);", "stable", -1.0),
+        # A leak, and a current that takes the voltage further down once it is below rest.
+        ("V = 0; V' = -V - 3*max(-V, 0);", "unstable", 2.0),
+        ("e = 0; u = 0; e' = piecewise(-e, e >= 0, e); u' = e - u;", "unstable", 1.0),
+    ],
+)
+def test_a_variable_with_a_sign_has_both_sides_of_0(model, verdict, slope, jacobian):
+    """Only a species that reactions move stays at 0 or above it. What a rate rule moves, such as a
+    voltage or an error signal, can be below 0, where the root here repels it."""
+    result = root(model, jacobian)
+    assert result.root_stability == verdict
+    assert np.real(result.eigenvalues[0]) == pytest.approx(slope, rel=1e-5)
+
+
+@JACOBIANS
+def test_a_rate_that_jumps_beside_the_root_and_not_across_it(jacobian):
+    """Any S at all has B made at rate 1, for as long as S is above 0, which is for ever: a run
+    from S = 1e-9 goes to B = 1. That is not what the matrix at the root says, on either branch."""
+    text = "species S = {}, B = 0; S -> ; S; -> B; piecewise(1, S > 0, 0); B -> ; B;"
+    assert root(text.format(0), jacobian).root_stability == "undetermined"
+    model = bngsim.Model.from_antimony_string(text.format(1e-9))
+    run = bngsim.Simulator(model, switches="held").run((0.0, 20.0), n_points=2, rtol=1e-9)
+    assert run.species[-1, 1] == pytest.approx(1.0, rel=1e-6)
 
 
 @JACOBIANS

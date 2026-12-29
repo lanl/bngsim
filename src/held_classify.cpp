@@ -491,11 +491,15 @@ class Classifier {
         if (way == 0 || !below.finite() || sign_beyond_rounding(below.speed) != way)
             return 0;
         const Flow &on = way > 0 ? above : below;
-        const double instant = 2.0 * kHeldRootTolUlps * std::numeric_limits<double>::epsilon() *
-                               std::max(std::fabs(t_), 1.0);
-        for (std::size_t i = 0; i < on.f.size(); ++i)
-            if (on.f[i] < 0.0 && std::fabs(x_[i]) <= instant * -on.f[i])
+        const SettledSurface &out = out_[k];
+        // The crossing was found to within a little of where it is, so X is off 0 by as much.
+        const double off = 2.0 * std::fabs(host_.eval_root(out.surface, t_, x_) - at_[k].boundary);
+        for (std::size_t i = 0; i < out.sp.size(); ++i) {
+            const int j = out.sp[i];
+            if (on.f[static_cast<std::size_t>(j)] < 0.0 && host_.stays_at_0(j) &&
+                std::fabs(x_[j] * out.gx[i]) <= off)
                 return 0;
+        }
         return way;
     }
 

@@ -216,12 +216,7 @@ std::vector<FirstStep> Loop::take_limits(double t, const std::vector<double> *li
             flows[i] = (*lim)[i];
     if (all_finite(flows))
         return {};
-    std::vector<FirstStep> steps =
-        read_first_flows(integ, t, t_last - t, integ.state(), s, to_start, flows, of_s);
-    for (std::size_t i = 0; lim != nullptr && i < flows.size(); ++i)
-        if (!std::isfinite(flows[i]))
-            flows[i] = (*lim)[i];
-    return steps;
+    return read_first_flows(integ, t, t_last - t, integ.state(), s, to_start, flows, of_s);
 }
 
 bool Loop::check_flows(double t, const double *s, const std::vector<double> *lim) {

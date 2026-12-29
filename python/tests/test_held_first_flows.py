@@ -222,3 +222,144 @@ def test_a_log_beside_a_large_rate_keeps_its_part() -> None:
     got = _run(text, 1.0, rtol=1e-9, atol=1e-16)
     assert _last(got) == pytest.approx(1e5, rel=1e-9)
     assert _last(got, "D") == pytest.approx(-1e-7, rel=1e-5)
+
+
+# What a drug with a Weibull shape b has released by t is 1 - exp(-((t - d)/a)^b): written as a
+# rate of the time alone, and as a rate of what is still to be released.
+RELEASES = {
+    "by the time": "-> R; piecewise((b/a)*u^(b - 1)*exp(-u^b), time > d, 0);",
+    "of what is left": "L = 1; species L; L -> R; piecewise((b/a)*u^(b - 1)*L, time > d, 0);",
+}
+
+
+def _released(b: float, how: str, more: str = "") -> str:
+    return f"a = 2; b = {b}; d = 1; u := (time - d)/a; species R = 0; {RELEASES[how]} {more}"
+
+
+@pytest.mark.parametrize("how", RELEASES)
+@pytest.mark.parametrize("b", [0.1, 0.15, 0.2, 0.3, 0.4, 0.75, 0.95])
+def test_a_release_of_a_small_shape(b: float, how: str) -> None:
+    """At b = 0.1 an eighth of it is released in the first billionth of the time."""
+    want = 1.0 - math.exp(-(2.5**b))
+    for rtol in (1.03e-6, 1e-8, 1e-10):
+        got = _run(_released(b, how), 6.0, rtol=rtol, atol=1e-3 * rtol)
+        assert _last(got, "R") == pytest.approx(want, rel=100 * rtol + 2e-8)
+
+
+@pytest.mark.parametrize("how", RELEASES)
+@pytest.mark.parametrize("b", [0.25, 0.4, 0.75])
+def test_the_columns_of_such_a_release(b: float, how: str) -> None:
+    left = math.exp(-(2.5**b))
+    want = [-left * b * 2.5**b / 2.0, left * 2.5**b * math.log(2.5)]
+    got = _run(_released(b, how), 6.0, ["a", "b"], rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(_columns(got, "R"), want, rtol=1e-6)
+
+
+@pytest.mark.parametrize("b", [0.25, 0.4, 0.6])
+def test_a_column_that_only_follows_such_a_release(b: float) -> None:
+    """The column of the elimination's rate has the released amount for its own rate, which leaves
+    0 as steeply as that does. It was refused at b = 0.4 and below."""
+    text = "ke = {}; R -> ; ke*R;"
+    model = _released(b, "by the time", text.format(0.4))
+    got = _run(model, 6.0, ["ke"], rtol=1e-10, atol=1e-13)
+    apart = [
+        _last(_run(_released(b, "by the time", text.format(ke)), 6.0, rtol=1e-11, atol=1e-14), "R")
+        for ke in (0.401, 0.399)
+    ]
+    assert _columns(got, "R")[0] == pytest.approx((apart[0] - apart[1]) / 2e-3, rel=1e-5)
+
+
+@pytest.mark.parametrize("how", RELEASES)
+@pytest.mark.parametrize("b", [0.1, 0.14, 0.16, 0.18, 0.2])
+def test_a_column_of_a_steep_release_is_right_or_refused(b: float, how: str) -> None:
+    """The column of b has a logarithm beside each power, so it takes a less steep release than the
+    amount does. Taken however far apart its last sums were, it was out by 7e-5 at b = 0.14."""
+    try:
+        got = _run(_released(b, how), 6.0, ["b"], rtol=1e-9, atol=1e-12)
+    except SimulationError as e:
+        assert e.code == "solver.branch_not_finite"
+        return
+    want = math.exp(-(2.5**b)) * 2.5**b * math.log(2.5)
+    assert _columns(got, "R")[0] == pytest.approx(want, rel=1e-5)
+
+
+def test_a_release_too_steep_to_add_up_is_refused() -> None:
+    """What u^(b - 1) comes to in the first instant is a sum of powers of u^b, and at b = 0.03 that
+    is still 0.4 at the closest time a run can tell from the onset."""
+    assert "not finite at t = 1" in _refused(_released(0.03, "by the time"), 6.0)
+
+
+@pytest.mark.parametrize(
+    "rows", [[0.0, 0.8, 1.6, 4.0], [0.0, 0.8, 1.0 + 1e-9, 1.6, 4.0], [0.0, 4.0]]
+)
+def test_a_quotient_of_pools_that_has_no_integral_is_refused(rows: list[float]) -> None:
+    """A = t - 1 and B = (t - 1)^2/2, so A/B is 2/(t - 1). Where only B is moved off 0 it is 0, and
+    a run that took it for that gave a C that hung on the rows asked for."""
+    pools = "species A = 0; B = 0; C = 0; -> A; piecewise(1, time >= 1, 0); -> B; A;"
+    model = bngsim.Model.from_antimony_string(pools + " -> C; piecewise(A/B, B > 0, 0);")
+    for rtol in (1e-6, 1e-9):
+        with pytest.raises(SimulationError) as e:
+            bngsim.Simulator(model, switches="held").run(sample_times=rows, rtol=rtol, timeout=30)
+        assert e.value.code == "solver.branch_not_finite"
+    # A/B^0.75 is 2^0.75 over the root of the time since, whose integral is 2*2^0.75*sqrt(3).
+    got = _run(pools + " -> C; piecewise(A/B^0.75, B > 0, 0);", 4.0, rtol=1e-9, atol=1e-13)
+    assert _last(got) == pytest.approx(2**1.75 * math.sqrt(3.0), rel=1e-6)
+
+
+# ── The first step itself ───────────────────────────────────────────────────
+
+SHARE = "species A = 0; B = 0; C = 0; T := A + B; -> C; piecewise(A/T, T > 0, 0);"
+
+
+@pytest.mark.parametrize("end", [10.0, 1e4, 1e6, 1e8])
+@pytest.mark.parametrize(
+    "into, out_of, at", [(1.0, 0.0, 1e-3), (1.0, 20.0, 0.04), (100.0, 1e3, 0.05)]
+)
+def test_the_first_step_crosses_no_threshold(into, out_of, at, end) -> None:
+    """D counts the time A spends below a threshold. The first step was a part of what was left of
+    the run, so on a long one it went over the threshold and nothing saw it."""
+    text = (
+        f"{SHARE} species D = 0, E = 0; -> A; {into}; A -> ; {out_of}*A; -> B; {into};"
+        f" -> D; piecewise(1, A < {at}, 0); at (A > {at}): E = 1;"
+    )
+    want = at / into if out_of == 0 else -math.log(1.0 - at * out_of / into) / out_of
+    got = _run(text, end, rtol=1e-9, atol=1e-13)
+    assert _last(got, "D") == pytest.approx(want, rel=1e-5)
+    assert _last(got, "E") == 1.0
+
+
+@pytest.mark.parametrize("end", [1.0, 1e2, 1e4, 1e6, 1e8])
+def test_the_first_step_is_as_close_as_the_others(end: float) -> None:
+    """A' = 100 - 1000*A and P' = A: P(t) = 0.1*t - 1e-4*(1 - exp(-1000*t))."""
+    text = f"{SHARE} species P = 0; -> A; 100; A -> ; 1000*A; -> B; 1; -> P; A;"
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, switches="held")
+    got = sim.run(sample_times=[0.0, 1e-3, 0.01, end], rtol=1e-9, atol=1e-14, timeout=30)
+    p = np.asarray(got.species)[:, list(got.species_names).index("P")]
+    want = [0.1 * t - 1e-4 * -math.expm1(-1000.0 * t) for t in (1e-3, 0.01, end)]
+    np.testing.assert_allclose(p[1:], want, rtol=1e-7)
+
+
+@pytest.mark.parametrize("end", [1e3, 7e4, 1e5, 2e6])
+def test_the_first_step_is_as_close_for_the_columns(end: float) -> None:
+    """E stands at its steady state, so nothing of it moves but its column for `into`, which is
+    (1 - exp(-1000*t))/1000."""
+    text = (
+        f"{SHARE} -> A; 1; -> B; 1;"
+        " into = 1000; out_of = 1000; species E = 1; -> E; into; E -> ; out_of*E;"
+    )
+    model = bngsim.Model.from_antimony_string(text)
+    sim = bngsim.Simulator(model, switches="held", sensitivity_params=["into"])
+    got = sim.run(sample_times=[0.0, 1e-2, 1e-1, end], rtol=1e-8, atol=1e-11, timeout=30)
+    e = np.asarray(got.sensitivities)[1:, list(got.species_names).index("E"), 0]
+    want = [-math.expm1(-1000.0 * t) / 1000.0 for t in (1e-2, 1e-1, end)]
+    np.testing.assert_allclose(e, want, rtol=1e-6)
+
+
+def test_a_condition_that_holds_early_in_a_long_run_stops_it_there() -> None:
+    model = bngsim.Model.from_antimony_string(f"{SHARE} -> A; 1; -> B; 2;")
+    sim = bngsim.Simulator(model, switches="held")
+    sim.add_stop_condition("A > 0.001")
+    with pytest.raises(bngsim.StopConditionMet) as e:
+        sim.run(t_span=(0.0, 1e8), n_points=3, rtol=1e-9, atol=1e-13, timeout=30)
+    assert np.asarray(e.value.result.time)[-1] == pytest.approx(1e-3, rel=1e-4)

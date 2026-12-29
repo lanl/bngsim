@@ -329,9 +329,15 @@ little past the crossing, whether what an event sets turns its own trigger false
 is true again with the event not fired for it, and what it set more than
 `kLeftBehind` tolerances from where it was put, or from what the event would set it
 to now (`at (N > K): N = K`, where K falls). The run is refused there. The
-tolerance is that of the largest size the species has had, as a virus load that has
-decayed from 1e5 is below 0 by an error of that size. An event that sleeps (GH #95) is
-watched the same way, so a cap a hair below its threshold is refused as well.
+tolerance is that of the largest size the species had had till then, as a virus load
+that has decayed from 1e5 is below 0 by an error of that size. An event that sleeps
+(GH #95) is watched the same way, so a cap a hair below its threshold is refused as well.
+
+A timer that an event stops at its limit is another matter: `at (T > 1): T = 1, on = 0`,
+where T runs at the rate `on`. It stands on the threshold, with the trigger false, until
+another event sets `on = 1`, and then T is past its limit at once and the event fires
+again. So `read_after_write` takes the trigger to be true still only where the clock would
+turn it back at once at the rate it has now (`Triggers::turns_back_at_once`).
 
 A write can also land where the clock already is: `at (time >= 12): T = 1.2`,
 where T comes to 1.2 at 12 by itself. The clock stood a rounding short of 1.2,
@@ -788,26 +794,37 @@ column is refused.
 where two empty pools begin to fill, and `if(time > on, (time - on)^(b - 1), 0)`
 with b < 1 is infinite at `on`. `read_first_flows` (`src/held_first_flows.cpp`)
 reads such flows later on the run's own path: at 2^-12 of what is left of the run
-or less, and then at a sixteenth of that, seven times. Each look is one step of
-the three-stage Radau IIA method from the instant, whose stages it takes again
-from the flows they lead to until they stay the same (`StepAhead`), so that a
-pool that fills through another that is filling has its own amount there. An
-entry whose last limits, each worked out from three looks, agree takes the last
-of them. One that grows by less than 1 over the time past the instant is taken as
-0 there, and its integral is worked out from the looks. Any other refuses the run.
-The columns' right-hand sides are read the same way, and one whose species has
-no value at the instant is read even where it is a number itself: the generated
-derivative of a power is written to give 0 where the power has none.
+or less, and then at a sixteenth of that, seven times, and closer still while a flow
+does not tend to a number yet. Each look is one step of the three-stage Radau IIA
+method from the instant, whose stages it takes again from the flows they lead to until
+they stay the same (`StepAhead`), so that a pool that fills through another that is
+filling has its own amount there. An entry whose last limits, each worked out from
+three looks, agree takes the last of them. One that grows by less than 1 over the time
+past the instant is taken as 0 there, and what it adds up to is worked out as below.
+Any other refuses the run. The columns' right-hand sides are read the same way, and one
+whose species has no value at the instant is read even where it is a number itself: the
+generated derivative of a power is written to give 0 where the power has none.
 
 CVODES cannot step from there either: its first guess leaves an empty pool that
 fills through another where it is, and it would read the rate at the instant
 again. So the restart is given the state at the end of one of those looks
-(`Integrator::set_first_steps`), and goes on from there. The look is the longest
-of at most 2^-24 of what is left of the run, since close by a flow that is the
-difference of two is lost in their rounding. Where an entry grows it is the
-closest of at least 2^-32 of the time. Where the next stop or row comes sooner,
-the closest look is taken, and where that is too far out as well the solver starts
-at the instant.
+(`Integrator::set_first_steps`), and goes on from there.
+
+- Where every entry tends to a number, that is the longest look of at most 2^-18 of
+  what is left of the run, since close by a flow that is the difference of two is lost
+  in their rounding. Its state and its columns must agree with the same stretch taken
+  in two steps to 1e-10, or a closer look is taken.
+- Where an entry grows, six looks of their own are read, the first at 2^-28 of the time
+  or less (from t = 0, of a 2^-12 of the run). Such a rate is a sum of powers of the time since the instant, `u^(b-1)`,
+  `u^(2b-1)` and so on for a drug whose shape is b, and each falls from look to look by a
+  factor of its own. So the looks alone say what it has added up to (`added_up`), and how
+  closely. Where that is not close enough the run is refused by name: the amounts at a
+  shape under about 0.1, and the columns at one under 0.2 to 0.3.
+
+No root is looked for within that step. So of the looks there are, the longest is taken
+that has every root on the side the closest has it on, and the closest itself where the
+run has a stop condition. Where the next stop or row comes sooner than all of them, the
+solver starts at the instant.
 
 **D8 for the columns.** Where the integrator can evaluate the columns' right-hand
 side outside a step (a generated sensitivity right-hand side), it is checked on
@@ -967,7 +984,8 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    refuse with `SimulationError` (`solver.branch_not_unique`, D16).
    A state that comes to an equality's value (`if(I == 4, 0, b*I)`) goes through where
    the flows on both sides take it one way (`way_through`), and stays where that would
-   take an empty species below 0 (`if(X == 0, 0, -k)`).
+   take an empty species below 0 (`if(X == 0, 0, -k)`). What a rate rule moves can be
+   below 0, so it goes through there as well (`HeldHost::stays_at_0`).
 2. **One-sided surface limit (D8)**: when a branch leaves a surface where its
    exact value has a removable singularity (`atan(1/X)` at `X = 0` leaving into
    `X < 0`), `flows_on_side` evaluates the one-sided limit by stepping a few
@@ -1267,11 +1285,13 @@ surface is one side's. An empty pool under `if(S > 0, 2*S/(1 + S), 0) - S` is at
 the branch on which `S` does not grow, and any `S` at all grows. So where a root is on
 the surface of a switch that the right-hand side reads, the Jacobian of each side a
 state can be on is read (`ss_certify_on_surfaces`), and the root is unstable where
-either is, with that side's eigenvalues. A species at 0 can only be above it. A side
-whose rates are not 0 at the root takes the state away, and the root is unstable, or
-brings it back, and then says nothing. Where a state can be on either side of two or
-three surfaces, there is a verdict only if all their corners agree, and of more
-surfaces none is asked for.
+either is, with that side's eigenvalues. A species at 0 can only be above it, and what a
+rate rule moves can be on either side of 0. A side whose rates are not 0 at the root
+does one of three things. It takes the state away, and the root is unstable. It brings
+the state back, and then says nothing. Or it takes the state along the surface, as
+`B' = if(S > 0, 1, 0) - B` does for as long as any S is left, and there is no verdict.
+Where a state can be on either side of two or three surfaces, there is a verdict only if
+all their corners agree, and of more surfaces none is asked for.
 
 ## A state at rest on a surface
 

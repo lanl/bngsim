@@ -406,6 +406,9 @@ class Host {
         return 0.0;
     }
 
+    // Whether species `i` cannot go below 0: a concentration, and not a variable with a sign.
+    virtual bool stays_at_0(int) const { return true; }
+
     // Whether surfaces `r` and `other` are one at (t, x) (`X > 1`, `2*X < 2`), and whether their
     // residuals rise together (`way` 1) or not (-1).
     virtual bool same_surface(double, const double *, int, int, int &) { return false; }

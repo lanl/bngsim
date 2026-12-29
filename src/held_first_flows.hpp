@@ -61,7 +61,7 @@ class StepAhead {
 // Puts in `f`, the flows at (t, x), and in `fs`, those of the columns `s` or null, the limit of
 // each entry that is not finite and has one. With `to_start`, an entry that grows with a finite
 // integral is 0. `span`: how long the run still has. Returns the first steps to choose from, the
-// best first, and then the shortest.
+// longest first.
 std::vector<FirstStep> read_first_flows(Integrator &integ, double t, double span, const double *x,
                                         const double *s, bool to_start, std::vector<double> &f,
                                         std::vector<double> *fs);

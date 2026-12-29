@@ -743,9 +743,10 @@ while the state sits on it, and flips where the state leaves. A state that comes
 to an equality's value from off it, where the rates there would hold it but those
 on both sides take it on the same way, passes: `if(I == 4, 0, b·I)` is 0 for one
 instant (*added 2026-12-29, #2060*). It stays only where going on would take an
-empty species below 0, as in `if(X == 0, 0, k)`, written for X to stop at 0. A state that comes
-near a threshold and never reaches it never takes the far branch (#1451), and a
-slow approach is not a rest (#1991).
+empty species below 0, as in `if(X == 0, 0, k)`, written for X to stop at 0. What a
+rate rule moves can be below 0, and passes there too. A state that comes near a
+threshold and never reaches it never takes the far branch (#1451), and a slow approach
+is not a rest (#1991).
 
 Refusals permitted, as the suite permits them today: a stretch parked on a
 surface whose exit lies inside the run may refuse the columns that move its exit
@@ -1346,7 +1347,9 @@ integral. There the engine reads the branch a little later along the run's own
 path, closer and closer. It takes the number the branch tends to; where the
 branch grows and its integral is finite, the engine makes the first tiny step
 itself and the solver goes on from there. The columns are read so too. A branch
-with no finite integral, and one a run arrives at, is refused by name as above.
+with no finite integral, and one a run arrives at, is refused by name as above. So is
+one that is too steep for what it adds up to to be worked out closely: for that law of
+drug release, a shape b under about 0.1, or under 0.2 to 0.3 in a run with columns.
 
 Phase 3.4 (#2051) builds this in the held copy, `bngsim._held`
 ([held branches](held-branches.md)). A projection moves each quantity the

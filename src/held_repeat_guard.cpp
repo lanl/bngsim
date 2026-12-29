@@ -16,10 +16,10 @@ namespace bngsim::held {
 namespace {
 
 // How many tolerances from where its event had put it, or would put it now, a species goes with the
-// trigger true before the run is refused, the tolerance at the largest size it has had. A species
-// that has decayed to 0 is below 0 by the solver's error alone, and `at (V < 0): V = 0` is written
-// for that: the run goes on. In MODEL2202230002 V has been at 2e5, and is up to 160 of them below
-// 0.
+// trigger true before the run is refused, the tolerance at the largest size it had till then. A
+// species that has decayed to 0 is below 0 by the solver's error alone, and `at (V < 0): V = 0` is
+// written for that: the run goes on. In MODEL2202230002 V has been at 2e5, and is up to 160 of
+// them below 0.
 constexpr double kLeftBehind = 1024.0;
 
 } // namespace
@@ -135,28 +135,34 @@ void RepeatGuard::turned_itself_off(int ei, double t, std::vector<std::pair<int,
 }
 
 void RepeatGuard::refuse_one_left_behind(double t, const double *x, std::mt19937_64 &draws) {
-    for (auto &[sp, size] : watched_)
-        size = std::max(size, std::fabs(x[sp]));
-    if (n_off_ == 0)
-        return;
-    m_.at(t, x);
-    m_.model.evaluate_deferred_functions();
-    for (int ei = 0; ei < m_.n_events; ++ei) {
+    std::vector<int> left; // species with an event's trigger true and the event not fired for it
+    if (n_off_ != 0) {
+        m_.at(t, x);
+        m_.model.evaluate_deferred_functions();
+    }
+    for (int ei = 0; n_off_ != 0 && ei < m_.n_events; ++ei) {
         const Off &off = off_[static_cast<std::size_t>(ei)];
         if (off.second.empty())
             continue;
         if (!m_.trigger_as_written(ei)) {
-            // Its next crossing is seen, but by one that sleeps.
+            // It is seen when it turns true again, but where it sleeps.
             if (!asleep(ei))
                 turned_itself_off(ei, t, {});
             continue;
         }
         const std::mt19937_64 as_they_were = draws;
-        for (const auto &[sp, put] : off.second)
+        for (const auto &[sp, put] : off.second) {
             if (is_far(sp, x, put) || is_far(sp, x, would_set(ei, sp)))
                 throw_left_behind(ei, sp, off);
+            left.push_back(sp);
+        }
         draws = as_they_were; // no event has fired
     }
+    // One left behind keeps the size it had till then: its tolerance would grow as it does, and
+    // from an rtol of 1e-3 on it would never be far.
+    for (auto &[sp, size] : watched_)
+        if (std::find(left.begin(), left.end(), sp) == left.end())
+            size = std::max(size, std::fabs(x[sp]));
 }
 
 bool RepeatGuard::is_far(int sp, const double *x, double from) const {

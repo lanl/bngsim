@@ -4351,7 +4351,9 @@ struct SsRootSurfaces {
     std::vector<std::pair<Plane, bool>> beside;
 };
 
+// `kept_up`: 1 for each species that cannot go below 0 (nonneg_clamp_mask_of).
 static SsRootSurfaces ss_root_surfaces(SteadyMarchEngine &engine, const ResidualSubspace &sub,
+                                       const std::vector<char> &kept_up,
                                        const std::vector<double> &y) {
     std::vector<SsRootSurfaces::Plane> planes;
     for (const int r : engine.surfaces_at(y.data(), /*in_rhs=*/true)) {
@@ -4384,7 +4386,7 @@ static SsRootSurfaces ss_root_surfaces(SteadyMarchEngine &engine, const Residual
     for (SsRootSurfaces::Plane &plane : planes) {
         bool above = false, below = false;
         for (std::size_t i = 0; i < y.size(); ++i) {
-            const bool either = plane.gradient[i] != 0.0 && y[i] != 0.0;
+            const bool either = plane.gradient[i] != 0.0 && (y[i] != 0.0 || kept_up[i] == 0);
             above = above || either || plane.gradient[i] > 0.0;
             below = below || either || plane.gradient[i] < 0.0;
         }
@@ -4402,18 +4404,25 @@ struct SsSideOfRoot {
     std::vector<double> matrix, rates, terms;
 };
 
-// Which way the rates of a side of a surface the root is on take a state: 0 where they
-// are 0 on it as the root's are, 1 where they take it on away from the surface, and -1
-// where they bring it back.
-static int ss_way_off_the_surface(const SsRootSurfaces::Plane &plane, bool above,
-                                  const SsSideOfRoot &root, const SsSideOfRoot &side) {
+// Where the rates of a side of a surface the root is on take a state beside it: nowhere, where
+// they are 0 on it as the root's are; away from the surface; back to it; or along it, where the
+// species that jump are not the ones the switch reads.
+enum class SsBeside { AtRest, Away, Back, Along };
+
+static SsBeside ss_beside_the_surface(const SsRootSurfaces::Plane &plane, bool above,
+                                      const SsSideOfRoot &root, const SsSideOfRoot &side) {
     double way = 0.0;
+    bool jumps = false;
     for (std::size_t i = 0; i < plane.gradient.size(); ++i) {
         const double jump = side.rates[i] - root.rates[i];
-        if (std::abs(jump) > kDualSidesAgree * std::max(root.terms[i], side.terms[i]))
+        if (std::abs(jump) > kDualSidesAgree * std::max(root.terms[i], side.terms[i])) {
             way += plane.gradient[i] * jump;
+            jumps = true;
+        }
     }
-    return way == 0.0 ? 0 : ((way > 0.0) == above ? 1 : -1);
+    if (way == 0.0)
+        return jumps ? SsBeside::Along : SsBeside::AtRest;
+    return (way > 0.0) == above ? SsBeside::Away : SsBeside::Back;
 }
 
 // The verdict on a root that is on the surface of a switch, on the held engine
@@ -4423,18 +4432,19 @@ static int ss_way_off_the_surface(const SsRootSurfaces::Plane &plane, bool above
 // a state can be on is read, and the root is unstable where any is, with that
 // side's spectrum. A side whose rates are not 0 at the root takes the state away
 // from it, and the root is unstable, or brings it back, as `if(X > 0, -k, 0)` does at
-// X = 0, and then the matrix is the other side's. On more than one surface a state
-// can cross, each side of one is read with each of the others, and a verdict is given
-// only where all agree: an unstable matrix may be that of a corner its own runs leave
-// at once.
+// X = 0, and then the matrix is the other side's. Or it takes the state along the
+// surface, as `B' = if(S > 0, 1, 0) - B` does for as long as any S is left, and no
+// verdict is given. On more than one surface a state can cross, each side of one is
+// read with each of the others, and a verdict is given only where all agree: an
+// unstable matrix may be that of a corner its own runs leave at once.
 //
 // `read_side(y)` gives an SsSideOfRoot, and `read_spectrum(M)` a matrix's certificate.
 // False where the root is on no surface.
 template <class ReadSide, class ReadSpectrum>
 static bool ss_certify_on_surfaces(SteadyStateRhs &rhs, const SteadyStateOptions &opts,
-                                   const ResidualSubspace &sub, std::vector<double> y,
-                                   const ReadSide &read_side, const ReadSpectrum &read_spectrum,
-                                   RootCertificate &cert) {
+                                   const ResidualSubspace &sub, const std::vector<char> &kept_up,
+                                   std::vector<double> y, const ReadSide &read_side,
+                                   const ReadSpectrum &read_spectrum, RootCertificate &cert) {
     if (rhs.engine() == nullptr)
         return false;
     SteadyMarchEngine &engine = *rhs.engine();
@@ -4443,7 +4453,7 @@ static bool ss_certify_on_surfaces(SteadyStateRhs &rhs, const SteadyStateOptions
     for (double &v : y)
         if (v < 0.0 && v >= -depth)
             v = 0.0;
-    const SsRootSurfaces on = ss_root_surfaces(engine, sub, y);
+    const SsRootSurfaces on = ss_root_surfaces(engine, sub, kept_up, y);
     if (on.crossed.empty() && on.beside.empty())
         return false;
     // Each side of one is read with each of the others: 8 matrices at the most.
@@ -4464,10 +4474,12 @@ static bool ss_certify_on_surfaces(SteadyStateRhs &rhs, const SteadyStateOptions
     for (const auto &[plane, above] : on.beside) {
         stand(plane, above);
         SsSideOfRoot side = read_side(y);
-        const int way = ss_way_off_the_surface(plane, above, root, side);
-        if (way > 0)
+        const SsBeside goes = ss_beside_the_surface(plane, above, root, side);
+        if (goes == SsBeside::Along)
+            return true;
+        if (goes == SsBeside::Away)
             return runs_away(side);
-        if (way < 0)
+        if (goes == SsBeside::Back)
             stand(plane, !above);
     }
     std::vector<std::vector<double>> matrices;
@@ -4477,15 +4489,15 @@ static bool ss_certify_on_surfaces(SteadyStateRhs &rhs, const SteadyStateOptions
         for (std::size_t c = 0; c < on.crossed.size(); ++c)
             stand(on.crossed[c], ((k >> c) & 1U) != 0);
         SsSideOfRoot side = read_side(y);
-        int way = 0;
-        for (std::size_t c = 0; c < on.crossed.size() && way == 0; ++c)
-            way = ss_way_off_the_surface(on.crossed[c], ((k >> c) & 1U) != 0, root, side);
-        if (way != 0 && on.crossed.size() > 1)
+        SsBeside goes = SsBeside::AtRest;
+        for (std::size_t c = 0; c < on.crossed.size() && goes == SsBeside::AtRest; ++c)
+            goes = ss_beside_the_surface(on.crossed[c], ((k >> c) & 1U) != 0, root, side);
+        if (goes == SsBeside::Along || (goes != SsBeside::AtRest && on.crossed.size() > 1))
             return true;
-        if (way > 0)
+        if (goes == SsBeside::Away)
             return runs_away(side);
         // (Where it brings the state back, the other side of the one surface is read.)
-        if (way == 0 &&
+        if (goes == SsBeside::AtRest &&
             std::find(matrices.begin(), matrices.end(), side.matrix) == matrices.end()) {
             matrices.push_back(side.matrix);
             sides.push_back(read_spectrum(side.matrix));
@@ -4610,7 +4622,8 @@ static RootCertificate certify_root_stability(NetworkModel &model, SteadyStateRh
         side.matrix = restrict_to_unknowns(full);
         return side;
     };
-    if (ss_certify_on_surfaces(rhs, opts, sub, y, read_side, read_spectrum, cert)) {
+    if (ss_certify_on_surfaces(rhs, opts, sub, nonneg_clamp_mask_of(model), y, read_side,
+                               read_spectrum, cert)) {
         model.set_state_from(saved.data());
         return cert;
     }

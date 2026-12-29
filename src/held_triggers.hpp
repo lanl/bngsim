@@ -262,9 +262,10 @@ class Triggers {
     // full` false. One given back the value it had as a strict trigger turned true is a hair past
     // that one's threshold, and the trigger holds what it held. And an event that fires as its
     // trigger turns true (`itself`), and sets the clock back onto the threshold, fires once: `at (T
-    // > 2): T = 2` would fire without end. `moved_by`: how far the largest single write moved each
-    // species. A clock set to where it stood but for its rounding is one no event wrote: `at (time
-    // >= 12): T = 1.2` where T comes to 1.2 at 12 by itself.
+    // > 2): T = 2` would fire without end. Where it stops the clock there too, the trigger is
+    // false, and turns true where another event starts the clock again. `moved_by`: how far the
+    // largest single write moved each species. A clock set to where it stood but for its rounding
+    // is one no event wrote: `at (time >= 12): T = 1.2` where T comes to 1.2 at 12 by itself.
     bool read_after_write(int ei, double t, const double *x, bool held,
                           const std::vector<char> &written, const std::vector<double> &moved_by,
                           bool itself);
@@ -313,10 +314,14 @@ class Triggers {
     // which this one's rounding places a little later, or ended a rounding error before it.
     bool turns_at_once(int ei, double t0) const;
     void read_supports();
+    std::vector<double> rates_now(int ei, double t, const double *x);
     std::vector<double> clock_rates(int ei, double t, const double *x);
     double least_reach(int ei, double t, const double *x, const std::vector<double> &rates) const;
     bool read_with_clocks_moved(int ei, double t, const double *x, const std::vector<double> &rates,
                                 double dt);
+    // Whether trigger `ei`, put back onto its threshold at (t, x), holds `held` again a rounding
+    // later, as its clocks run now.
+    bool turns_back_at_once(int ei, double t, const double *x, bool held);
     // Whether what trigger `ei` reads after a write is not what it holds only by the rounding of
     // the clocks that the write left where they were (read_after_write).
     bool as_it_was(int ei, double t, const double *x, bool held, std::vector<char> written,

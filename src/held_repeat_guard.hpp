@@ -78,8 +78,9 @@ class RepeatGuard {
     double last_batch_at_ = -std::numeric_limits<double>::infinity();
     long batches_ = 0;
     std::vector<char> in_batches_;
-    std::vector<Off> off_;                        // by event
-    std::vector<std::pair<int, double>> watched_; // species, and the largest size each has had
+    std::vector<Off> off_; // by event
+    // Species, and the largest size each has had but where refuse_one_left_behind() finds it so.
+    std::vector<std::pair<int, double>> watched_;
     int n_off_ = 0;
 };
 

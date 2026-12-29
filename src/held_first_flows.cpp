@@ -28,14 +28,20 @@ constexpr double kSameLater = 1e-11;
 constexpr double kRounding = 1e-13;
 
 // The looks: the first at this share of what is left of the run or less, and each at a sixteenth of
-// the one before, down to the last of these, a share of the time or of what is left, the larger.
+// the one before, down to the last of these, a share of the time or of what is left, the larger,
+// and on past it, to that share of it again, for a flow that does not tend to a number yet.
 constexpr double kFirstLook = 0x1p-12;
 constexpr double kCloser = 0.0625;
 constexpr double kLeastLook = 0x1p-40;
-// The longest first step, of what is left of the run, and the shortest, of the time, where the
-// flows grow: the solver goes on from there in steps that round the time past the instant.
-constexpr double kLongestStep = 0x1p-24;
-constexpr double kShortestStep = 0x1p-32;
+// The longest first step, of what is left of the run. Where a flow grows it is as long as this part
+// of the time, or of kFirstLook of what is left: the solver goes on from there in steps that round
+// the time past the instant.
+constexpr double kLongestStep = 0x1p-18;
+constexpr double kStepOfTime = 0x1p-28;
+
+// How close the end of a first step has to be to where the same stretch taken in two leads: each
+// species to this part of itself, and each entry of a column to this part of the column's largest.
+constexpr double kStepAgrees = 1e-10;
 
 // What an entry moves by from one look to the next, over what it moved by before, is 1 for a
 // logarithm of the time since and 16 for 1 over it. It tends to a number where that is less than
@@ -46,6 +52,13 @@ constexpr double kShort = 0.9375;
 // the column over what is left of the run.
 constexpr double kLimitAgrees = 1e-6;
 
+// Where a flow grows: how many looks what it has added up to is worked out from, how closely that
+// has to be known, of the state or the column or of what the flow adds over the run, and when
+// another round leaves it as it was.
+constexpr std::size_t kLooks = 6;
+constexpr double kAddsUpTo = 1e-7;
+constexpr double kAddsSame = 1e-12;
+
 // What an entry with no value at the instant is at each look, closer than the one before.
 struct Entry {
     std::size_t at;
@@ -53,10 +66,13 @@ struct Entry {
     double largest; // of its values, what would double what it moves over the run, and
                     // (kLimitAgrees of) the biggest flow beside it, whose rounding it may be
     std::vector<double> seen;
+    std::vector<double> ratios; // of each two moves
     double limit = 0.0;
     double off = std::numeric_limits<double>::infinity(); // how far the last two limits are apart
-    bool grows = false;
-    double ratio = 0.0; // of the last two moves
+    bool tends = false;                                   // to `limit`, by the looks up to that one
+    // Of one that grows: what it is times the time since, at the first look and at each step.
+    double at_first_look = 0.0;
+    std::vector<double> times_u;
 
     // `biggest`: of the state's flows, or of the column's, there.
     void note(double v, double biggest) {
@@ -69,8 +85,9 @@ struct Entry {
         const double now = v - seen[looks - 2];
         const double same = kLimitAgrees * largest;
         // Moves too small to matter may be rounding, which grows toward the instant.
-        ratio = std::fabs(now) <= same && std::fabs(before) <= same ? 0.0 : now / before;
-        grows = std::fabs(ratio) >= kShort && std::fabs(ratio) < kShort / kCloser;
+        const double ratio =
+            std::fabs(now) <= same && std::fabs(before) <= same ? 0.0 : now / before;
+        ratios.push_back(ratio);
         if (!(std::fabs(ratio) < kShort))
             return;
         // Each move is the same part of the one before for a power of the time, so all those still
@@ -81,24 +98,98 @@ struct Entry {
             return; // the rounding of so close a look
         limit = next;
         off = apart;
+        tends = off <= same;
     }
 
-    // The integral of one that grows from the instant to the end of step `k`, as a power of the
-    // time from each look to the one before it, and to the instant as from the last.
-    double adds_up_to(std::size_t k, const std::vector<FirstStep> &steps) const {
-        double sum = 0.0;
-        for (std::size_t j = steps.size() - 1;; --j) {
-            const double at = steps[j].h * seen[j];
-            const double ratio = seen[j] / seen[j - 1];
-            const double power = ratio > 0.0 ? std::log(ratio) / std::log(kCloser) : 0.0;
-            if (j + 1 == steps.size())
-                sum = at / (1.0 + power);
-            if (j == k)
-                return sum;
-            sum += (steps[j - 1].h * seen[j - 1] - at) / (1.0 + power);
-        }
+    // Whether its integral from the instant is finite, by the last few looks: one of them may be
+    // out by the rounding of a state that is not 0 there.
+    bool adds_up() const {
+        return ratios.size() > 2 && std::all_of(ratios.end() - 3, ratios.end(), [](double r) {
+                   return std::fabs(r) < kShort / kCloser;
+               });
     }
 };
+
+// ── What an entry that grows adds up to ──
+//
+// With u the time since the instant, a rate that grows there is a sum of powers of u, such as
+// u^(b-1) + c*u^(2b-1) + ... for a drug whose shape is b, and a column's has their logarithms. So u
+// times it is one, and what it has added up to by u is that sum with each power over its exponent.
+// From one look to the next each power falls by a factor of its own, so the looks alone give it.
+
+struct Sum {
+    double value = 0.0;
+    double off = std::numeric_limits<double>::infinity(); // about how far it may be out
+};
+
+// What an entry has added up to by look `k`, from `g`, u times it at each look. `z`: the factors
+// its powers fall by, one twice where its logarithm is there too. Newton's interpolation over them
+// of z^k over the exponent, up to its smallest term.
+Sum added_up(std::vector<double> g, const std::vector<double> &z, std::size_t k) {
+    const double one = std::log(kCloser);
+    const double power = static_cast<double>(k);
+    std::vector<double> part(g.size());
+    for (std::size_t i = 0; i < g.size(); ++i)
+        part[i] = std::pow(z[i], power) * one / std::log(z[i]);
+    Sum out;
+    double sum = part[0] * g[0];
+    for (std::size_t o = 1; o < g.size(); ++o) {
+        for (std::size_t i = 0; i + o < g.size(); ++i) {
+            g[i] = g[i + 1] - z[o - 1] * g[i];
+            part[i] = z[i + o] != z[i] ? (part[i + 1] - part[i]) / (z[i + o] - z[i])
+                                       : std::pow(z[i], power - 1.0) * one / std::log(z[i]) *
+                                             (power - 1.0 / std::log(z[i]));
+        }
+        const double term = part[0] * g[0];
+        sum += term;
+        if (std::fabs(term) < out.off)
+            out = {sum, std::fabs(term)};
+    }
+    return out;
+}
+
+// The factor by which the first power of `g` falls: what the ratio of two looks tends to, off by as
+// many powers of that same factor as there are looks. Not a number where it is not found.
+double falls_by(const std::vector<double> &g) {
+    double z = g[1] / g[0];
+    for (int round = 0; round < kRounds; ++round) {
+        std::vector<double> ratio(g.size() - 1);
+        for (std::size_t i = 0; i < ratio.size(); ++i)
+            ratio[i] = g[i + 1] / g[i];
+        double best = ratio[0];
+        double off = std::numeric_limits<double>::infinity();
+        double by = z;
+        for (std::size_t o = 1; o < ratio.size(); ++o, by *= z) {
+            const double last = ratio[0];
+            for (std::size_t i = 0; i + o < ratio.size(); ++i)
+                ratio[i] = (ratio[i + 1] - by * ratio[i]) / (1.0 - by);
+            if (std::fabs(ratio[0] - last) < off) {
+                off = std::fabs(ratio[0] - last);
+                best = ratio[0];
+            }
+        }
+        if (!(best > 0.0 && best < 1.0))
+            break;
+        if (std::fabs(best - z) <= kSame * z)
+            return best;
+        z = best;
+    }
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
+// What the entry `e` has added up to by step `k`: with the powers of `z`, or with a logarithm
+// beside each, whichever settles.
+Sum added_up(const Entry &e, double z, std::size_t k) {
+    std::vector<double> plain;
+    std::vector<double> with_log;
+    for (std::size_t i = 0; i < e.times_u.size(); ++i) {
+        plain.push_back(std::pow(z, static_cast<double>(i + 1)));
+        with_log.push_back(std::pow(z, static_cast<double>(i / 2 + 1)));
+    }
+    const Sum a = added_up(e.times_u, plain, k);
+    const Sum b = added_up(e.times_u, with_log, k);
+    return b.off < a.off ? b : a;
+}
 
 // The largest of the `n` values at `v` that have one.
 double largest_of(const double *v, std::size_t n) {
@@ -191,6 +282,71 @@ class Rounds {
     std::vector<double> x_, change_; // the last round's
     std::vector<std::vector<double>> moved_, changed_;
 };
+
+// Whether step `one` from `t` follows the run, and its columns, as closely as it is to: where
+// `closer`, a step of a sixteenth of it, and then one over the rest lead to the same.
+bool follows(Integrator &integ, double t, const FirstStep &one, const FirstStep &closer) {
+    const std::size_t n = one.x.size();
+    const double *s = closer.s.empty() ? nullptr : closer.s.data();
+    std::vector<double> f(n);
+    std::vector<double> fs(closer.s.size());
+    integ.flows(t + closer.h, closer.x.data(), f.data(), s, s != nullptr ? fs.data() : nullptr);
+    if (!all_finite(f) || !all_finite(fs))
+        return false;
+    StepAhead rest(integ, t + closer.h, closer.x.data(), s, std::move(f), std::move(fs));
+    if (!rest.go(one.h - closer.h))
+        return false;
+    for (std::size_t i = 0; i < n; ++i)
+        if (!(std::fabs(rest.x()[i] - one.x[i]) <= kStepAgrees * std::fabs(one.x[i])))
+            return false;
+    for (std::size_t i = 0; i < one.s.size(); ++i)
+        if (!(std::fabs(rest.s()[i] - one.s[i]) <= kStepAgrees * largest_of(&one.s[i - i % n], n)))
+            return false;
+    return true;
+}
+
+// Puts what each of `growing` has added up to in the ends of `steps`. A rate can hang on that
+// itself, as on the drug still to be released, so it is taken again until it stays the same.
+// Whether all are known closely enough.
+bool add_up(Integrator &integ, double t, const double *x, const double *s,
+            std::vector<Entry> &growing, std::vector<FirstStep> &steps) {
+    const std::size_t n = steps.front().x.size();
+    std::vector<double> f(n);
+    std::vector<double> fs(steps.front().s.size());
+    for (int round = 0; round < kRounds; ++round) {
+        for (Entry &e : growing)
+            e.times_u.clear();
+        for (const FirstStep &step : steps) {
+            integ.flows(t + step.h, step.x.data(), f.data(), s != nullptr ? step.s.data() : nullptr,
+                        s != nullptr ? fs.data() : nullptr);
+            for (Entry &e : growing)
+                e.times_u.push_back(step.h * (e.of_a_column ? fs : f)[e.at]);
+        }
+        bool same = true;
+        bool close = true;
+        for (const Entry &e : growing) {
+            // A column's falls as its species' own does, and that one has no logarithm to blur it.
+            const auto own = std::find_if(growing.begin(), growing.end(), [&](const Entry &o) {
+                return !o.of_a_column && o.at == e.at % n;
+            });
+            const double z = falls_by((own != growing.end() ? *own : e).times_u);
+            const double from = (e.of_a_column ? s : x)[e.at];
+            // What it adds by the end of the run, if it goes on as it begins, or what is there.
+            const double run = std::pow(z, std::log(kFirstLook) / std::log(kCloser));
+            const double size = std::max(std::fabs(from), std::fabs(e.at_first_look) / run);
+            for (std::size_t k = 0; k < steps.size(); ++k) {
+                const Sum sum = added_up(e, z, k);
+                double &to = (e.of_a_column ? steps[k].s : steps[k].x)[e.at];
+                same = same && std::fabs(from + sum.value - to) <= kAddsSame * size;
+                close = close && sum.off <= kAddsUpTo * size;
+                to = from + sum.value;
+            }
+        }
+        if (same)
+            return close;
+    }
+    return false;
+}
 
 } // namespace
 
@@ -306,13 +462,23 @@ std::vector<FirstStep> read_first_flows(Integrator &integ, double t, double span
     }
     StepAhead ahead(integ, t, x, cols ? s : nullptr, std::move(first), std::move(first_s));
     std::vector<FirstStep> steps;
-    const double least = kLeastLook * std::max(std::fabs(t), span);
-    // Each a power of two, so that the time past `t` is exact and so is the ratio of two looks.
-    for (double h = std::exp2(std::floor(std::log2(kFirstLook * span))); h >= least; h *= kCloser) {
+    // One look `h` past the instant. Whether there was one.
+    const auto look = [&](double h) {
         const double later = (t + h) - t;
-        if (!(later > 0.0))
-            break;
-        if (!ahead.go(later)) {
+        if (!(later > 0.0) || !ahead.go(later))
+            return false;
+        steps.push_back({later, ahead.x(), ahead.s()});
+        return true;
+    };
+    const double least = kLeastLook * std::max(std::fabs(t), span);
+    const double shortest = kLeastLook * least;
+    const auto all_tend = [&] {
+        return std::all_of(entries.begin(), entries.end(), [](const Entry &e) { return e.tends; });
+    };
+    // Each a power of two, so that the time past `t` is exact and so is the ratio of two looks.
+    double h = std::exp2(std::floor(std::log2(kFirstLook * span)));
+    for (; h >= least || (h >= shortest && !all_tend()); h *= kCloser) {
+        if (!look(h)) {
             if (steps.empty())
                 continue; // longer than the fastest thing here lets the stages be found
             break;
@@ -321,37 +487,47 @@ std::vector<FirstStep> read_first_flows(Integrator &integ, double t, double span
             const std::vector<double> &from = e.of_a_column ? ahead.fs() : ahead.f();
             e.note(from[e.at], largest_of(&from[e.at - e.at % f.size()], f.size()));
         }
-        steps.push_back({later, ahead.x(), ahead.s()});
     }
     if (steps.empty())
         return steps;
-    bool grows = false;
-    for (const Entry &e : entries) {
+    std::vector<Entry> growing;
+    for (Entry &e : entries) {
         double &to = e.of_a_column ? (*fs)[e.at] : f[e.at];
-        if (e.off <= kLimitAgrees * e.largest) {
+        if (e.tends) {
             to = e.limit;
-        } else if (e.grows && to_start) {
-            to = 0.0;
-            grows = true;
-            for (std::size_t k = 2; k < steps.size(); ++k)
-                (e.of_a_column ? steps[k].s : steps[k].x)[e.at] =
-                    (e.of_a_column ? s : x)[e.at] + e.adds_up_to(k, steps);
+        } else if (to_start && e.adds_up()) {
+            e.at_first_look = steps.front().h * e.seen.front();
+            growing.push_back(std::move(e));
         }
     }
-    // A flow that is the difference of two that grow is lost in their rounding the closer it is
-    // read, and the solver keeps the slope it starts with, so the step is as long as it may be. The
-    // integral of one that grows is best from close by.
-    const std::size_t last = steps.size() - 1;
-    std::size_t best = grows ? 2 : 0;
-    const auto good = [&](std::size_t k) {
-        return grows ? k == last || steps[k + 1].h < kShortestStep * std::fabs(t)
-                     : steps[k].h <= kLongestStep * span;
-    };
-    while (best < last && !good(best))
-        ++best;
-    if (best == last)
-        return {std::move(steps[last])};
-    return {std::move(steps[best]), std::move(steps[last])};
+    const double longest = kLongestStep * span;
+    if (growing.empty()) {
+        // A flow that is the difference of two that grow is lost in their rounding the closer it
+        // is read, and the solver keeps the slope it starts with, so the step is as long as it may
+        // be: on a long run the first looks can all be too long.
+        std::size_t best = 0;
+        const auto one_closer = [&] {
+            for (; steps.size() < best + 2; h *= kCloser)
+                if (h < shortest || !look(h))
+                    return false;
+            return true;
+        };
+        while (one_closer() &&
+               !(steps[best].h <= longest && follows(integ, t, steps[best], steps[best + 1])))
+            ++best;
+        steps.erase(steps.begin(), steps.begin() + static_cast<std::ptrdiff_t>(best));
+        return steps;
+    }
+    // Looks of their own, so that the time tells the closest of them from the instant.
+    steps.clear();
+    h = std::min(longest, kStepOfTime * std::max(std::fabs(t), kFirstLook * span));
+    for (h = std::exp2(std::floor(std::log2(h))); steps.size() < kLooks; h *= kCloser)
+        if (!look(h))
+            return {};
+    if (add_up(integ, t, x, cols ? s : nullptr, growing, steps))
+        for (const Entry &e : growing)
+            (e.of_a_column ? *fs : f)[e.at] = 0.0;
+    return steps;
 }
 
 } // namespace bngsim::held
