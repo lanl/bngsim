@@ -706,6 +706,11 @@ struct SsaSimulator::Impl {
     std::vector<double> breakpoints;
     // Functions constant in time between the breakpoints (set_piecewise_constant_functions).
     std::vector<std::string> pc_functions;
+    // Events whose trigger text is constant in time between the breakpoints
+    // (set_piecewise_constant_triggers).
+    std::vector<int> pc_triggers;
+    // What the last run made of them (SsaSimulator::held_triggers).
+    std::vector<int> held_triggers;
 
     // GH #616 — record per-reaction firing counts and propensity integrals at
     // every output time (set_record_reaction_stats). The labels the result
@@ -777,6 +782,12 @@ void SsaSimulator::set_record_reaction_stats(bool enabled) {
 void SsaSimulator::set_piecewise_constant_functions(const std::vector<std::string> &names) {
     impl_->pc_functions = names;
 }
+
+void SsaSimulator::set_piecewise_constant_triggers(const std::vector<int> &events) {
+    impl_->pc_triggers = events;
+}
+
+std::vector<int> SsaSimulator::held_triggers() const { return impl_->held_triggers; }
 
 void SsaSimulator::set_breakpoints(const std::vector<double> &times) {
     auto &bp = impl_->breakpoints;
@@ -2883,6 +2894,71 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     for (int ei = 0; ei < n_events; ++ei)
         if (model.event_trigger_reads_time(ei))
             time_triggers.push_back(ei);
+    // Of those, the ones that move between two breakpoints: every one but a
+    // trigger the caller resolved (set_piecewise_constant_triggers) that reads
+    // no state and the clock nowhere but in its own resolved conditions. Such a
+    // trigger changes only at a breakpoint, so a window that holds none leaves
+    // it at its recorded truth, and it is not read there (issue #2369: three
+    // timed events were a fifth of a firing's cost). The state is left out
+    // because a trigger that reads it is read after the firing with the clock
+    // where the last look left it.
+    std::vector<int> moving_triggers = time_triggers;
+    // Where a held trigger may change, on the run's clock: the breakpoints and
+    // the run's start (a trigger `time > t_start` rises just after it, and the
+    // breakpoints are those past the start).
+    std::vector<double> held_stops;
+    impl_->held_triggers.clear();
+    if (!impl_->pc_triggers.empty() && !time_triggers.empty()) {
+        std::vector<char> pc_fn_of(static_cast<std::size_t>(model.n_functions()), 0);
+        if (!impl_->pc_functions.empty()) {
+            const std::unordered_set<std::string> names(impl_->pc_functions.begin(),
+                                                        impl_->pc_functions.end());
+            const auto &fns = model.functions();
+            for (std::size_t fi = 0; fi < fns.size(); ++fi)
+                pc_fn_of[fi] = names.count(fns[fi].name) ? 1 : 0;
+        }
+        const std::unordered_set<int> resolved(impl_->pc_triggers.begin(),
+                                               impl_->pc_triggers.end());
+        moving_triggers.clear();
+        for (int ei : time_triggers) {
+            bool held =
+                resolved.count(ei) != 0 && !model.event_trigger_reads_time(ei, &pc_fn_of, true);
+            if (held) {
+                const NetworkModel::ReadPlan &reads =
+                    model.kept_read_plan({events[ei].trigger_expr_idx});
+                held = !reads.full && reads.observables.empty() && reads.species.empty();
+            }
+            if (held)
+                impl_->held_triggers.push_back(ei);
+            else
+                moving_triggers.push_back(ei);
+        }
+        if (moving_triggers.size() != time_triggers.size()) {
+            held_stops = bps;
+            held_stops.push_back(times.t_start);
+            std::sort(held_stops.begin(), held_stops.end());
+        }
+    }
+    const bool some_held = moving_triggers.size() != time_triggers.size();
+    // The stretch between two held stops the last window lay in, so that a
+    // window inside it is passed with two comparisons. A stop is taken to
+    // reach held_margin to each side: the caller placed it by its own
+    // arithmetic, and a trigger read at origin + t may change an ulp from it.
+    double held_after = std::numeric_limits<double>::infinity();
+    double held_before = -std::numeric_limits<double>::infinity();
+    const auto no_held_stop_in = [&](double t_lo, double t_hi) -> bool {
+        const double m = 1e-9 * std::max({1.0, std::fabs(t_hi), std::fabs(origin + t_hi)});
+        const double lo = t_lo - m, hi = t_hi + m;
+        if (lo > held_after && hi < held_before)
+            return true;
+        const auto it = std::lower_bound(held_stops.begin(), held_stops.end(), lo);
+        if (it != held_stops.end() && *it <= hi)
+            return false;
+        held_before = it == held_stops.end() ? std::numeric_limits<double>::infinity() : *it;
+        held_after =
+            it == held_stops.begin() ? -std::numeric_limits<double>::infinity() : *(it - 1);
+        return true;
+    };
     std::vector<char> probe_prev, probe_cur; // the continuous loop's scan
     auto probe_events_in_window = [&](double t_lo, double t_hi) -> double {
         double t_event = std::numeric_limits<double>::infinity();
@@ -2900,6 +2976,12 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         t_hi = std::min(t_hi, times.t_end);
         if (time_triggers.empty() || !(t_hi > t_lo))
             return t_event;
+        // The triggers that may change in this window: the held ones only where
+        // one of their stops lies in it.
+        const std::vector<int> &watched =
+            some_held && no_held_stop_in(t_lo, t_hi) ? moving_triggers : time_triggers;
+        if (watched.empty())
+            return t_event;
         // Until a trigger changes, its recorded truth is what each look compares
         // with, so nothing is copied or stored per window.
         bool first = true;
@@ -2911,7 +2993,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 clock_to(ts);
             first = false;
             bool changed = false;
-            for (int ei : time_triggers) {
+            for (int ei : watched) {
                 const bool was = trigger_was_true[ei];
                 if ((eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5) == was)
                     continue;

@@ -203,6 +203,16 @@ class SsaSimulator {
     // breakpoint instead of being integrated. An empty list clears it.
     void set_piecewise_constant_functions(const std::vector<std::string> &names);
 
+    // Events, by index, whose trigger's own text reads the clock only inside
+    // conditions whose crossings are breakpoints. One that also reads no state,
+    // and the clock nowhere else, holds one truth between two breakpoints, and
+    // is not looked at in a window before a firing that holds none (issue
+    // #2369). An empty list clears it.
+    void set_piecewise_constant_triggers(const std::vector<int> &events);
+    // The events the last run held so: looked at only where a breakpoint lay in
+    // the window. For tests and diagnosis.
+    std::vector<int> held_triggers() const;
+
     // GH #616 — record, at every output time, each reaction's cumulative firing
     // count N_r(t) and integrated propensity ∫ |a_r| ds: the two accumulators a
     // likelihood-ratio (Girsanov) parameter gradient of an SSA ensemble is built

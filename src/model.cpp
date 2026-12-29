@@ -3142,9 +3142,10 @@ static size_t skip_number(const std::string &e, size_t i) {
 // conditions whose crossings are breakpoints, so it is constant between them:
 // its own text's clock is not counted (a table or a rate accessor it calls
 // still is).
-NetworkModel::RateDeps
-NetworkModel::rate_dependencies_(std::vector<int> params, const std::vector<std::string> &texts,
-                                 const std::vector<char> *pc_functions) const {
+NetworkModel::RateDeps NetworkModel::rate_dependencies_(std::vector<int> params,
+                                                        const std::vector<std::string> &texts,
+                                                        const std::vector<char> *pc_functions,
+                                                        bool texts_clock) const {
     RateDeps deps;
     const auto &sd = *impl_->shared;
     const int ns = static_cast<int>(impl_->species.size());
@@ -3217,7 +3218,7 @@ NetworkModel::rate_dependencies_(std::vector<int> params, const std::vector<std:
         }
     };
     for (const auto &t : texts)
-        scan(t);
+        scan(t, texts_clock);
     std::vector<int> sp, pa;
     while (!params.empty()) {
         const int p = params.back();
@@ -3599,7 +3600,8 @@ bool NetworkModel::state_reads_clock() const {
     return false;
 }
 
-bool NetworkModel::event_trigger_reads_time(int event_idx0) const {
+bool NetworkModel::event_trigger_reads_time(int event_idx0, const std::vector<char> *pc_functions,
+                                            bool own_text_held) const {
     const auto &events = impl_->events;
     if (event_idx0 < 0 || event_idx0 >= static_cast<int>(events.size()))
         return false;
@@ -3609,7 +3611,8 @@ bool NetworkModel::event_trigger_reads_time(int event_idx0) const {
         std::vector<int> sp;
         expression_support(ev.trigger_expr_idx, &sp, &params);
     }
-    return rate_dependencies_(std::move(params), {ev.trigger_source}).time;
+    return rate_dependencies_(std::move(params), {ev.trigger_source}, pc_functions, !own_text_held)
+        .time;
 }
 
 bool NetworkModel::state_switch_reads_time(const StateSwitch &sw) const {

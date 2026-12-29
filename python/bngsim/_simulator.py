@@ -3757,6 +3757,7 @@ class Simulator:
         """
         times: list[float] = []
         pc_names: list[str] = []
+        pc_triggers: list[int] = []
         reads_clock = getattr(model, "_ssa_reads_clock", None)
         if reads_clock is None:
             reads_clock = bool(getattr(model._core, "ssa_reads_clock", True))
@@ -3773,6 +3774,7 @@ class Simulator:
                 )
 
                 over_budget: list = []
+                resolved = False
                 try:
                     crossings, periodic, _ = crossings_with_periodic(
                         model._core,
@@ -3788,6 +3790,7 @@ class Simulator:
                     # whose window a step can otherwise lie across unseen.
                     if periodic:
                         times = sorted(set(times) | {float(stop.time) for stop in periodic})
+                    resolved = True
                 except (TriggerEqualityNeverHolds, StopsMoveWithAnEvent) as e:
                     raise SimulationError(str(e)) from None
                 except Exception as e:  # pragma: no cover - defensive
@@ -3828,9 +3831,73 @@ class Simulator:
                     )
                 if times:
                     pc_names = Simulator._ssa_piecewise_constant(model, t_start, t_end, conditions)
+                if resolved:
+                    pc_triggers = Simulator._ssa_piecewise_constant_triggers(
+                        model, t_start, t_end, conditions
+                    )
         for sim in sims:
             sim.set_breakpoints(times)
             sim.set_piecewise_constant_functions(pc_names)
+            sim.set_piecewise_constant_triggers(pc_triggers)
+
+    @staticmethod
+    def _ssa_piecewise_constant_triggers(model, t_start, t_end, conditions) -> list[int]:
+        """The events whose trigger text reads the clock only inside conditions
+        resolved exactly over the run, as :meth:`_ssa_piecewise_constant` finds
+        the functions that do, or not at all. The engine, which also follows
+        what the trigger reads through the model's definitions, looks at such a
+        trigger only in a window that holds a breakpoint. Best-effort: on any
+        failure none is, which keeps every trigger looked at before every
+        firing.
+
+        Placing a condition costs a parse and the model's scope, on every run.
+        Where every condition the triggers are written with compares the clock
+        with numbers alone (``time() >= 172800``), no value of the model moves
+        the answer, and it is kept for the span it was found for."""
+        from bngsim._switch_sensitivity import (
+            _ANY_CLOCK,
+            _IDENTIFIER,
+            _spell_mod,
+            piecewise_constant_time_functions,
+        )
+
+        try:
+            sources = getattr(model, "_ssa_trigger_sources", None)
+            if sources is None:
+                sources = tuple(_spell_mod(src) for src in model._core.event_trigger_sources())
+                with contextlib.suppress(AttributeError):
+                    model._ssa_trigger_sources = sources
+            clock_triggers = [
+                (str(i), src) for i, src in enumerate(sources) if _ANY_CLOCK.search(src)
+            ]
+            held = set(range(len(sources))) - {int(name) for name, _ in clock_triggers}
+            # Only the conditions a trigger is written with: a model's rate laws
+            # may carry many more.
+            mine = tuple(c for c in conditions if any(c in src for _, src in clock_triggers))
+            if not mine:
+                return sorted(held)
+            key = None
+            if all(m.group(0) == "time" for c in mine for m in _IDENTIFIER.finditer(c)):
+                key = (float(t_start), float(t_end), mine)
+                # Read once: a clone on another thread replaces its own, never
+                # this one's parts.
+                last = getattr(model, "_ssa_trigger_held", None)
+                if last is not None and last[0] == key:
+                    return list(last[1])
+            held.update(
+                int(name)
+                for name in piecewise_constant_time_functions(
+                    model._core, float(t_start), float(t_end), mine, clock_triggers
+                )
+            )
+            out = sorted(held)
+            if key is not None:
+                with contextlib.suppress(AttributeError):
+                    model._ssa_trigger_held = (key, tuple(out))
+            return out
+        except Exception as e:  # pragma: no cover - defensive
+            logger.debug("Piecewise-constant trigger classification unavailable (%s)", e)
+            return []
 
     @staticmethod
     def _ssa_piecewise_constant(model, t_start, t_end, conditions) -> list[str]:
