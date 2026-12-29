@@ -4294,6 +4294,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("clocks", &bngsim::HeldRescheduleResult::clocks)
         .def_readwrite("row_flips", &bngsim::HeldRescheduleResult::row_flips)
         .def_readwrite("stops", &bngsim::HeldRescheduleResult::stops)
+        .def_readwrite("same_stops", &bngsim::HeldRescheduleResult::same_stops)
         .def_readwrite("may_place_timers", &bngsim::HeldRescheduleResult::may_place_timers);
     py::class_<bngsim::HeldPlan>(m, "HeldPlan")
         .def(py::init<>())
@@ -4341,7 +4342,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def(
             "read",
             [](const bngsim::SmoothTerm &term, double a, double b, bool repeats) {
-                const auto reading = term.read(a, b, repeats);
+                const auto reading = [&] {
+                    py::gil_scoped_release release;
+                    return term.read(a, b, repeats);
+                }();
                 std::vector<std::pair<double, double>> moves;
                 for (const auto &move : reading.moves) {
                     moves.emplace_back(move.left, move.half_way);

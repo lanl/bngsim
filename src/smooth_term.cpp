@@ -116,9 +116,11 @@ Range cos_of(const Range &a, double shift = 0.0) {
 }
 Range sin_of(const Range &a) { return cos_of(a, 0.5 * kPi); }
 
-// Whether `a` stays between two multiples of `by`, where `a mod by` is a line.
+// Whether `a` stays between two multiples of `by`, where `a mod by` is a line. A multiple is where
+// fmod has it: 2.5/0.1 is 25, and the 25th multiple of 0.1 is above 2.5.
 bool in_one_turn(const Range &a, const Range &by) {
-    return exact(by) && by.lo != 0.0 && std::trunc(a.lo / by.lo) == std::trunc(a.hi / by.lo);
+    const auto turn = [&](double x) { return std::round((x - std::fmod(x, by.lo)) / by.lo); };
+    return exact(by) && by.lo != 0.0 && turn(a.lo) == turn(a.hi);
 }
 
 Range mod(const Range &a, const Range &b) {
@@ -465,19 +467,20 @@ namespace {
 constexpr int kFirstCuts = 8, kLeastCuts = 2, kMostCuts = 8;
 // A stretch is known where the term is this close to the line between its ends, of all it changes
 // by. A change of less than `kNothing` of its size is no change.
-constexpr double kKnown = 1e-4, kNothing = 1e-7;
+constexpr double kKnown = 2.5e-4, kNothing = 1e-7;
 // The shortest stretch, of the times it is among: a jump's, which is a switch.
 constexpr double kShortest = 1e-13;
 // The most stretches a span is read in.
 constexpr std::size_t kMostRead = 3000000;
 
-// A term stands still while it is within this much of a move of where the move starts.
-constexpr double kStill = 1e-3;
-// A move has a stop where the term stood still for this much of the time from there to half way,
-// and for less where it did so from a jump on: the first step from there is chosen by the rates
-// there alone. Below these the solver's own steps see the move, by 6,400 random trains of pulses
-// of eight kinds, at rtol 1e-9 to 1e-3.
-constexpr double kStoodFor = 0.1, kStoodFromAJump = 0.02;
+// A move is as long as the term goes one way at more than this much of its steepest rate there.
+constexpr double kSlow = 1.0 / 16.0;
+// A move has a stop where the term went slower than that, before it, for this much of the time the
+// move takes to half way; and for less where it did so from a jump on: the first step from there
+// is chosen by the rates there alone. Below these the solver's own steps see the move: of 20,000
+// random trains of pulses of eight kinds, on a level or a drift, at rtol 1e-8 to 1e-3, the first
+// are lost where the one is 5 and where the other is 0.5.
+constexpr double kQuiet = 1.0, kQuietFromAJump = 0.1;
 // The least a term moves by, of all it changes by, to have a stop.
 constexpr double kLeastMove = 2e-3;
 
@@ -490,15 +493,16 @@ struct Line {
     std::vector<char> jumps;
 };
 
-// When, from t[i] on and by t[j], `v` is first `by` away from v[i].
-double passes(const Line &line, std::size_t i, std::size_t j, double by) {
+// When, from t[i] on and by t[j], `v` is half way from v[i] to v[j].
+double half_way_from(const Line &line, std::size_t i, std::size_t j) {
     const auto off = [&](std::size_t k) { return std::fabs(line.v[k] - line.v[i]); };
+    const double half = 0.5 * off(j);
     std::size_t k = i + 1;
-    while (k < j && off(k) < by) {
+    while (k < j && off(k) < half) {
         ++k;
     }
     const double before = off(k - 1);
-    return line.t[k - 1] + (line.t[k] - line.t[k - 1]) * (by - before) / (off(k) - before);
+    return line.t[k - 1] + (line.t[k] - line.t[k - 1]) * (half - before) / (off(k) - before);
 }
 
 // A time half way up a move, to about a thousandth of the time from where it left: two rate laws
@@ -511,35 +515,8 @@ double about(double half_way, double left) {
     return std::round(half_way / part) * part;
 }
 
-// The places `v` turns at from `first` to before `end`, with the first and the last: from each to
-// the next it goes one way, but for a change of `least` or less.
-std::vector<std::size_t> turns_of(const std::vector<double> &v, std::size_t first, std::size_t end,
-                                  double least) {
-    std::vector<std::size_t> turns{first};
-    std::size_t last = first; // the furthest place since the last turn
-    int way = 0;
-    for (std::size_t k = first + 1; k < end; ++k) {
-        const double off = way == 0 ? v[k] - v[first] : (v[k] - v[last]) * way;
-        if (way == 0) {
-            if (std::fabs(off) > least) {
-                way = off > 0.0 ? 1 : -1;
-                last = k;
-            }
-        } else if (off >= 0.0) {
-            last = k;
-        } else if (-off > least) {
-            turns.push_back(last);
-            way = -way;
-            last = k;
-        }
-    }
-    if (way != 0) {
-        turns.push_back(last);
-    }
-    return turns;
-}
-
-// The moves of a term that follow a stretch it stood still over.
+// The moves of a term that follow a stretch it was slow over. The steepest part of the term is in
+// the first move, the steepest of the rest in the second, and so on.
 std::vector<SmoothTerm::Move> moves_of(const Line &line) {
     std::vector<SmoothTerm::Move> out;
     const auto [low, high] = std::minmax_element(line.v.begin(), line.v.end());
@@ -547,39 +524,55 @@ std::vector<SmoothTerm::Move> moves_of(const Line &line) {
     if (!(span > kNothing * std::max(std::fabs(*low), std::fabs(*high)))) {
         return out;
     }
-    for (std::size_t first = 0, end = 0; first < line.t.size(); first = end) {
-        // From one jump, where the run restarts, to the next.
-        end = first + 1;
-        while (end < line.t.size() && !line.jumps[end - 1]) {
-            ++end;
-        }
-        const std::vector<std::size_t> turns = turns_of(line.v, first, end, kLeastMove * span);
-        for (std::size_t n = 0; n + 1 < turns.size(); ++n) {
-            const std::size_t i = turns[n], j = turns[n + 1];
-            const double height = std::fabs(line.v[j] - line.v[i]);
-            if (!(height > kLeastMove * span)) {
-                continue;
-            }
-            const double still = kStill * height;
-            const double left = passes(line, i, j, still);
-            const double half_way = about(passes(line, i, j, 0.5 * height), left);
-            // When it was last away from where the move starts: never, since a jump.
-            double since = line.t[first], least = kStoodFromAJump;
-            for (std::size_t k = i; k > first; --k) {
-                const double off = std::fabs(line.v[k - 1] - line.v[i]);
-                if (off >= still) {
-                    const double after = std::fabs(line.v[k] - line.v[i]);
-                    since =
-                        line.t[k] - (line.t[k] - line.t[k - 1]) * (still - after) / (off - after);
-                    least = kStoodFor;
-                    break;
-                }
-            }
-            if (left - since >= least * (half_way - left)) {
-                out.push_back({left, half_way});
-            }
+    const std::size_t parts = line.t.size() - 1;
+    std::vector<double> rate(parts, 0.0);
+    std::vector<std::size_t> steepest;
+    for (std::size_t k = 0; k < parts; ++k) {
+        if (!line.jumps[k]) {
+            rate[k] = (line.v[k + 1] - line.v[k]) / (line.t[k + 1] - line.t[k]);
+            steepest.push_back(k);
         }
     }
+    std::stable_sort(steepest.begin(), steepest.end(), [&](std::size_t p, std::size_t q) {
+        return std::fabs(rate[p]) > std::fabs(rate[q]);
+    });
+    std::vector<char> taken(parts, 0);
+    for (std::size_t k : steepest) {
+        if (taken[k] || rate[k] == 0.0) {
+            continue;
+        }
+        const double way = rate[k] > 0.0 ? 1.0 : -1.0, slow = kSlow * std::fabs(rate[k]);
+        const auto goes_on = [&](std::size_t p) { return !taken[p] && way * rate[p] > slow; };
+        std::size_t i = k, j = k + 1;
+        while (i > 0 && goes_on(i - 1)) {
+            --i;
+        }
+        while (j < parts && goes_on(j)) {
+            ++j;
+        }
+        std::fill(taken.begin() + i, taken.begin() + j, 1);
+        // One that is steepest at its first part or its last goes over into a steeper one there, or
+        // has a corner there, as `s^0.5` and `(1 - s)^0.5` have where a window opens or closes.
+        // That is a switch, whose own stop shows the solver the move.
+        const bool from_a_corner = i == k, to_a_corner = j == k + 1 && j < parts;
+        if (!(std::fabs(line.v[j] - line.v[i]) > kLeastMove * span) || from_a_corner ||
+            to_a_corner) {
+            continue;
+        }
+        const double left = line.t[i], half_way = about(half_way_from(line, i, j), left);
+        const double rise = half_way - left;
+        std::size_t q = i;
+        while (q > 0 && !line.jumps[q - 1] && std::fabs(rate[q - 1]) <= slow &&
+               left - line.t[q] < kQuiet * rise) {
+            --q;
+        }
+        const bool from_a_jump = q == 0 || line.jumps[q - 1];
+        if (left - line.t[q] >= (from_a_jump ? kQuietFromAJump : kQuiet) * rise) {
+            out.push_back({left, half_way});
+        }
+    }
+    std::sort(out.begin(), out.end(),
+              [](const auto &p, const auto &q) { return p.half_way < q.half_way; });
     return out;
 }
 
@@ -667,7 +660,9 @@ SmoothTerm::Reading SmoothTerm::read(double a, double b, bool repeats) const {
             const bool unknown = s.off > close, jump = unknown && s.hi - s.lo <= shortest;
             if (!unknown || jump || full) {
                 done.push_back({s.lo, {s.at, jump}});
-                out.unread += unknown && !jump;
+                // The term goes no way in this one that is long enough for a stop.
+                const bool plain = s.off <= 0.5 * kLeastMove * (high - low);
+                out.unread += unknown && !jump && !plain;
             } else {
                 next.push_back(s);
                 widest = std::max(widest, s.off);
@@ -676,7 +671,7 @@ SmoothTerm::Reading SmoothTerm::read(double a, double b, bool repeats) const {
         // The widest first: until a pulse is found, there is nothing to hold the rest against.
         todo.clear();
         for (const Stretch &s : next) {
-            if (s.off >= 1e-6 * widest) {
+            if (s.off >= 1e-6 * widest && out.stretches <= kMostRead) {
                 // How far a smooth term is from the line goes by the square of the length.
                 const double cuts = std::ceil(std::sqrt(s.off / close));
                 cut(s, static_cast<int>(std::clamp<double>(cuts, kLeastCuts, kMostCuts)), todo);

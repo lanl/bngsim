@@ -4807,8 +4807,10 @@ def _value_bump_calls(tree: Node) -> list[tuple[str, Node]]:
         elif (
             isinstance(n, Arith)
             and n.op == "^"
-            and isinstance(n.left, Const)
-            and n.left.name == "_e"
+            and (
+                (isinstance(n.left, Const) and n.left.name == "_e")
+                or (isinstance(n.left, Num) and float(n.left.value) == math.e)
+            )
         ):
             out.append(("exp", n.right))
         elif isinstance(n, If):

@@ -153,7 +153,9 @@ the schedule, over the run's (t_start, t_end] and from its starting state:
   clocks has its stops from `bngsim._smooth_terms`
   ([crossing schedule](crossing-schedule.md), product 3). Only the plan of a run
   or of what is left of one asks for them. They read the start of the whole run,
-  so a replan keeps the stops still ahead of it;
+  so a replan has the stops still ahead of it. A replan after events that move
+  none of them does not ask, and the run keeps those it has
+  (`HeldRescheduleResult::same_stops`);
 
 A slot's crossings split the run into stretches it is constant on. Its value on
 a stretch is read off its probe (`bngsim._held`) inside the stretch, never on a

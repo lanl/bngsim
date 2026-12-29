@@ -72,8 +72,8 @@ def _refuse_over_budget(ev, t_start: float, t_end: float, stops: Stops) -> None:
         raise _refuse(
             "held.not_supported",
             f"switches='held' cannot stop at every smooth pulse of {ob.owner!r} over "
-            f"({t_start!r}, {t_end!r}], which has too many for one run. {stops.shorter}, or "
-            "leave switches out.",
+            f"({t_start!r}, {t_end!r}]: it has too many for one run, or does not repeat and is "
+            f"too long to search. {stops.shorter}, or leave switches out.",
             owner=ob.owner,
         )
     raise _refuse(
@@ -392,7 +392,9 @@ class Planner:
     :func:`moving_clocks` at the start, where the caller has it. ``turned``: the slots the
     last run turned at a crossing this one has again, and the time that is over by.
     ``passed``: the crossings a kept plan passed over (:meth:`_passed_over`), for the full plan
-    it is checked against: that one can start between two of them, and see the second alone."""
+    it is checked against: that one can start between two of them, and see the second alone.
+    ``pulses``: whether it has the stops at smooth pulses, which a replan after events that move
+    none of them leaves as they are."""
 
     def __init__(
         self,
@@ -413,6 +415,7 @@ class Planner:
         moving: list[tuple[int, float]] | None = None,
         turned: Mapping[int, float] | None = None,
         passed: frozenset[tuple[int, float]] = frozenset(),
+        pulses: bool = True,
     ) -> None:
         self.eng = eng
         self.t_start, self.t_end, self.y, self.check = t_start, t_end, y, check
@@ -421,7 +424,7 @@ class Planner:
         self.at_run_start, self.from_replan = at_run_start, from_replan
         self.held_now, self.unwritten = held_now, unwritten
         self.standing, self.focus, self.turned = standing, focus, turned
-        self.passed = passed
+        self.passed, self.pulses = passed, pulses
         self.n_events: int = eng._n_events
         live = eng.held._live
         if moving is None:
@@ -460,7 +463,7 @@ class Planner:
         if not turns and not eng.schedule.has_pulse_stops:
             return out
         ev = self._evaluate(
-            self.t_start, self.t_end, focus.switch_ids if focus else None, pulses=True
+            self.t_start, self.t_end, focus.switch_ids if focus else None, pulses=self.pulses
         )
         self.check()
         _refuse_over_budget(ev, self.t_start, self.t_end, eng._stops)

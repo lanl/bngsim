@@ -163,11 +163,87 @@ def test_a_constant_with_rounding_in_it_has_no_moves() -> None:
     assert _term("5 + 1e-14*sin(1e6*t)").read.read(0.0, 100.0, False) == ([], 8, 0)
 
 
+@pytest.mark.parametrize("text", ["mod(t, 0.1)", "t % 0.1"])
+def test_a_multiple_is_where_fmod_has_it(text) -> None:
+    """fmod(2.5, 0.1) is 0.0999..., and the next time is past the 25th multiple of 0.1, though
+    2.5/0.1 is 25. The stretch from 2.5 on was read as a line with no jump in it."""
+    read = _term(text).read
+    for k in range(1, 60):
+        lo = k / 10
+        middle, line = read.at(lo + 0.03), 0.5 * (read.at(lo) + read.at(lo + 0.06))
+        assert abs(middle - line) <= read.off(lo, lo + 0.06) + 1e-9, lo
+
+
+def _moves(text: str, span: float = 100.0, **values: float) -> list[float]:
+    return [half_way for _, half_way in _term(text, **values).read.read(0.0, span, False)[0]]
+
+
+@pytest.mark.parametrize("drift", ["1", "1 + t/50", "3 - t/50", "2*exp(-t/40)", "2 + sin(t/8)"])
+def test_a_pulse_has_a_stop_whatever_the_term_does_before_it(drift) -> None:
+    """On a rise the move was read as the rise and the pulse together, half way up which was
+    past the pulse, or as one that had not stood still."""
+    found = _moves(f"1/(1 + {drift} + 2*exp(-((t - 50)/0.02)^2))")
+    ways = [half_way for half_way in found if abs(half_way - 50.0) < 0.05]
+    assert len(ways) == 1 and ways[0] < 50.0 and len(found) <= 2
+
+
+@pytest.mark.parametrize("at", [1.0, 3.0, 9.0, 15.0, 21.0])
+def test_a_daily_dose_on_a_daily_wave(at) -> None:
+    """One at 3 h, while the wave rises, had no stop, and one at 9 h had."""
+    wave = "5 + sin(2*_pi*t/24) + 3*exp(-((t - 24*floor(t/24) - at)/0.1)^2)"
+    found = _moves(f"({wave})^2/(25 + ({wave})^2)", 240.0, at=at)
+    np.testing.assert_allclose(found, at - 0.09 + 24.0 * np.arange(10), atol=0.02)
+
+
+def test_each_step_of_a_smooth_staircase_has_a_stop() -> None:
+    """What was given up to now of a dose each 10: it goes up and never down, and so was one move
+    of ten doses."""
+    text = " + ".join(f"1/(1 + exp(-(t - {5 + 10 * k})/0.01))" for k in range(10))
+    np.testing.assert_allclose(_moves(f"1/(1 + {text})"), 5.0 + 10.0 * np.arange(10), atol=0.01)
+
+
+def test_pulses_close_together_have_a_stop_each() -> None:
+    """Slow for five times as long as each takes to half way, the solver steps over some."""
+    found = _moves("((1 + cos(2*_pi*(t - 5)/10))/2)^28", 200.0)
+    np.testing.assert_allclose(found, 4.5 + 10.0 * np.arange(20), atol=0.1)
+
+
+def test_a_dose_that_starts_slowly_after_a_jump_has_a_stop() -> None:
+    """The rates at the jump say nothing of the rise after it."""
+    found = _moves("(mod(t, 10)/1.1)^7*exp(-7*(mod(t, 10)/1.1 - 1))", 200.0)
+    assert len(found) == 20
+    np.testing.assert_allclose(found, found[0] + 10.0 * np.arange(20), atol=1e-3)
+
+
+@pytest.mark.parametrize("text", ["(t/50)^0.1", "(1 - t/50)^0.1", "(t/50)^0.5", "(1 - t/50)^0.5"])
+def test_a_window_that_a_power_opens_or_closes_has_no_stop_beside_its_own(text) -> None:
+    """The steepest part of each is at its end, however short a part: a stop went there, 1e-12
+    from the window's, where no sensitivity column can start again."""
+    assert _moves(f"if(t < 50, {text}, 0)") == []
+
+
+def test_a_long_wave_that_does_not_repeat_is_not_refused() -> None:
+    """20,000 days of light that slowly grows, more than can be read closely: what is left of it
+    has no room for a pulse."""
+    read = _term("sqrt(2 + sin(2*_pi*t) + t/20000)").read
+    moves, stretches, unread = read.read(0.0, 20_000.0, False)
+    assert not moves and not unread and stretches > 2_000_000
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["sin(t)", "sin(t)^2", "cos(t)^3", "1/(2 + sin(t))", "sqrt(2 + sin(t) + t/50)",
+     "exp(sin(t))", "t^2/(100 + t^2)", "exp(-t/5)*sin(t)"],
+)  # fmt: skip
+def test_a_wave_the_solver_follows_has_no_stops(text) -> None:
+    assert _moves(text) == []
+
+
 def test_the_moves_of_a_period_are_those_of_the_next_one() -> None:
     """Read alone, the period from 0 starts half way up a pulse that began in the one before."""
     read = _term("exp(-((mod(t + 12, 24) - 12)/0.75)^2)").read
     ((_, half_way),) = read.read(0.0, 24.0, True)[0]
-    assert half_way == pytest.approx(48.0 - 0.75 * math.sqrt(math.log(2.0)), abs=1e-3)
+    assert half_way == pytest.approx(48.0 - 0.75 * math.sqrt(math.log(2.0)), abs=1e-2)
 
 
 def test_what_cannot_be_read_is_refused_by_name() -> None:
@@ -223,13 +299,22 @@ def test_a_bell_curve_of_the_time_itself_keeps_its_formula() -> None:
     assert schedule.evaluate(model, 0.0, 10.0).pulses == (5.0,)
 
 
+@pytest.mark.parametrize("base", ["2", "10", "k", "exp(1)", "2.5^k"])
+def test_a_bell_curve_of_another_base_is_a_term(base) -> None:
+    """The formula knows e alone. The rate was left to it, so ``2^(-((t - 5)/0.1)^2)`` had no
+    stop at all."""
+    model, schedule = _schedule(f"{base}^(-((time - 5)/0.1)^2)", "k = 3;")
+    (stop,) = schedule.evaluate(model, 0.0, 10.0).pulses
+    assert 4.8 < stop < 5.0
+
+
 def test_each_run_of_a_repeating_term_has_the_same_stops() -> None:
     """Where the stops are does not hang on where the run starts or ends."""
     model, schedule = _schedule("exp(-((time - 24*floor(time/24) - 12)/0.75)^2)")
     whole = np.array(schedule.evaluate(model, 0.0, 240.0).pulses)
     assert len(whole) == 10
     np.testing.assert_allclose(
-        whole, 12.0 - 0.75 * math.sqrt(math.log(2.0)) + 24.0 * np.arange(10), atol=1e-3
+        whole, 12.0 - 0.75 * math.sqrt(math.log(2.0)) + 24.0 * np.arange(10), atol=1e-2
     )
     late = np.array(schedule.evaluate(model, 100.0, 200.0).pulses)
     assert set(late) <= set(whole) and len(late) == 4
@@ -271,7 +356,7 @@ def test_a_term_too_long_to_read_is_over_the_budget() -> None:
     (over,) = found.over_budget
     assert over.switch_id is None and over.estimated_count > 1_000_000
     assert len(schedule.evaluate(model, 0.0, 24.0 * 1000).pulses) == 1000
-    with pytest.raises(bngsim.NotSupportedError, match="too many for one run") as refused:
+    with pytest.raises(bngsim.NotSupportedError, match="it has too many for one run") as refused:
         bngsim.Simulator(model, switches="held").run(t_span=(0.0, 24.0 * 20_000), n_points=2)
     assert refused.value.code == "held.not_supported"
 

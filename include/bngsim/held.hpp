@@ -279,8 +279,10 @@ struct HeldRescheduleResult {
     bool whole = true;
     std::vector<double> gone;
     std::vector<HeldInstant> instants;
-    HeldClocks clocks;         // where the moving clocks stand at t_now, for every instant after it
-    std::vector<double> stops; // every smooth-pulse stop in (t_now, t_end]
+    HeldClocks clocks; // where the moving clocks stand at t_now, for every instant after it
+    // Every smooth-pulse stop in (t_now, t_end], or, with `same_stops`, those the run has already.
+    std::vector<double> stops;
+    bool same_stops = false;
     // What a row at t_now reads of a moved slot whose condition there gives the
     // side before t_now (`time > T` after an event sets T = time), where
     // immediate_flips gives the side after it (HeldInstant::row_flips).
