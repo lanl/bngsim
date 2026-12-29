@@ -3766,6 +3766,7 @@ class Simulator:
         times: list[float] = []
         pc_names: list[str] = []
         pc_triggers: list[int] = []
+        trigger_stops: list[float] = []
         reads_clock = getattr(model, "_ssa_reads_clock", None)
         if reads_clock is None:
             reads_clock = bool(getattr(model._core, "ssa_reads_clock", True))
@@ -3794,6 +3795,10 @@ class Simulator:
                         ssa=True,
                     )
                     times = [float(stop.time) for stop in merge_crossing_stops(crossings)]
+                    # Unfolded, for the triggers the engine reads ahead: two
+                    # changes a few doubles apart are one breakpoint, the later,
+                    # and a trigger true only between them reads false there.
+                    trigger_stops = sorted({float(stop.time) for stop in crossings})
                     # ...and the crossings of a sinusoid or a polynomial in time,
                     # whose window a step can otherwise lie across unseen.
                     if periodic:
@@ -3846,7 +3851,7 @@ class Simulator:
         for sim in sims:
             sim.set_breakpoints(times)
             sim.set_piecewise_constant_functions(pc_names)
-            sim.set_piecewise_constant_triggers(pc_triggers)
+            sim.set_piecewise_constant_triggers(pc_triggers, trigger_stops if pc_triggers else [])
 
     @staticmethod
     def _ssa_piecewise_constant_triggers(model, t_start, t_end, conditions) -> list[int]:
@@ -3920,6 +3925,11 @@ class Simulator:
             return out
         except Exception as e:  # pragma: no cover - defensive
             logger.debug("Piecewise-constant trigger classification unavailable (%s)", e)
+            # Kept too: a classifier that raises is not asked again on every leg.
+            holder = getattr(model, "_ssa_trigger_form", None)
+            if holder is not None:
+                with contextlib.suppress(Exception):
+                    holder[0] = (tuple(conditions), ())
             return []
 
     @staticmethod

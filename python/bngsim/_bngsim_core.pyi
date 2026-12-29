@@ -2132,6 +2132,14 @@ class SsaSimulator:
         """
         Issue #2352: raise ValueError for a stop_if that run() would refuse for its text (blank, or not an expression of the model), and compile it otherwise.
         """
+    def held_trigger_reads(self) -> int:
+        """
+        How many times the last run read those triggers ahead of the loop.
+        """
+    def held_triggers(self) -> list[int]:
+        """
+        The events whose trigger the last run read ahead of the loop, if it passed any window on that reading; none otherwise.
+        """
     def run(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0, stop: typing.Any = None, stop_species_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], stop_observable_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], max_sim_steps: typing.SupportsInt | typing.SupportsIndex | None = None, stop_if: str | None = None) -> ResultCore:
         """
         Run exact SSA simulation with deterministic seed (releases GIL). timeout_seconds > 0 enables a wall-clock budget; on overrun, raises bngsim.SimulationTimeout. stop (issue #2018), when given, is called as stop(row, t, species, observables, at_root) at each row recorded, with the stop_species_columns of the state and the stop_observable_columns of the observables; where it returns True the run ends at that row. max_sim_steps (issue #2352), when given, caps the reactions the run fires: the run that reaches it ends at that firing, with one more row at the firing's time, and ssa_diagnostics.ended_by reads 'max_sim_steps'. It must be 1 or more, and cannot be given with stop. stop_if (issue #2352), when given, is an expression over the model's observables, parameters, functions and time(), asked once before the first firing and then after each firing: where it holds (a value that is not zero, a NaN included) the run ends there, at its start with the first row alone or at the firing with one more row at its time, and ssa_diagnostics.ended_by reads 'stop_if'. It cannot be given with stop.
@@ -2153,6 +2161,10 @@ class SsaSimulator:
     def set_piecewise_constant_functions(self, names: collections.abc.Sequence[str]) -> None:
         """
         Functions, by name, constant in time between the breakpoints: a rate that reads the clock only through them is held constant and re-read at each breakpoint. Applies to every later run; [] clears it.
+        """
+    def set_piecewise_constant_triggers(self, events: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex], stops: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+        """
+        Events, by index, whose trigger's own text reads the clock only inside comparisons of the clock with a threshold that reads none. One that also reads no state is read ahead of the loop and not before every firing. stops: every time one of their conditions changes, before two a few doubles apart are folded into one breakpoint. Applies to every later run; [] clears it.
         """
     def set_propensity_library(self, so_path: str) -> None:
         """

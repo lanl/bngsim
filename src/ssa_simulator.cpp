@@ -709,8 +709,11 @@ struct SsaSimulator::Impl {
     // Events whose trigger text is constant in time between the breakpoints
     // (set_piecewise_constant_triggers).
     std::vector<int> pc_triggers;
+    // Every time one of their conditions changes, unfolded (see the setter).
+    std::vector<double> pc_trigger_stops;
     // What the last run made of them (SsaSimulator::held_triggers).
     std::vector<int> held_triggers;
+    long held_reads = 0;
 
     // GH #616 — record per-reaction firing counts and propensity integrals at
     // every output time (set_record_reaction_stats). The labels the result
@@ -783,11 +786,17 @@ void SsaSimulator::set_piecewise_constant_functions(const std::vector<std::strin
     impl_->pc_functions = names;
 }
 
-void SsaSimulator::set_piecewise_constant_triggers(const std::vector<int> &events) {
+void SsaSimulator::set_piecewise_constant_triggers(const std::vector<int> &events,
+                                                   const std::vector<double> &stops) {
     impl_->pc_triggers = events;
+    impl_->pc_trigger_stops.clear();
+    for (double x : stops)
+        if (std::isfinite(x))
+            impl_->pc_trigger_stops.push_back(x);
 }
 
 std::vector<int> SsaSimulator::held_triggers() const { return impl_->held_triggers; }
+long SsaSimulator::held_trigger_reads() const { return impl_->held_reads; }
 
 void SsaSimulator::set_breakpoints(const std::vector<double> &times) {
     auto &bp = impl_->breakpoints;
@@ -2911,6 +2920,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     std::vector<int> moving_triggers = time_triggers;
     std::vector<int> held_triggers;
     impl_->held_triggers.clear();
+    impl_->held_reads = 0;
     if (!impl_->pc_triggers.empty() && !time_triggers.empty()) {
         std::vector<char> pc_fn_of(static_cast<std::size_t>(model.n_functions()), 0);
         if (!impl_->pc_functions.empty()) {
@@ -2933,6 +2943,22 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             (held ? held_triggers : moving_triggers).push_back(ei);
         }
     }
+    // Where a reading ahead stops: the breakpoints, and every change of a
+    // held trigger's conditions the caller resolved, unfolded, on the run's
+    // clock. Two a few doubles apart are one breakpoint.
+    std::vector<double> held_bps = bps;
+    if (!held_triggers.empty()) {
+        for (double x : impl_->pc_trigger_stops)
+            held_bps.push_back(x - origin);
+        std::sort(held_bps.begin(), held_bps.end());
+        held_bps.erase(std::unique(held_bps.begin(), held_bps.end()), held_bps.end());
+    }
+    // One double of the time the model reads at t on the run's clock: from a
+    // far start that is coarser than t's own, and a step of less rounds back.
+    const auto read_ulp = [&](double t) {
+        const double x = std::fabs(origin + t);
+        return std::nextafter(x, std::numeric_limits<double>::infinity()) - x;
+    };
     // Whether no held trigger changes in (t_lo, t_hi], from the engine's own
     // reading of them and not from where the caller placed the breakpoints (its
     // arithmetic and the evaluator's round a threshold differently, and a stop
@@ -2946,6 +2972,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // held_clear_until is set back whenever an event executes or a recorded
     // truth changes: an event may move a threshold.
     const auto held_differs_at = [&](double ts) -> bool {
+        ++impl_->held_reads;
         clock_to(ts);
         for (int ei : held_triggers)
             if ((eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5) != trigger_was_true[ei])
@@ -2961,15 +2988,15 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     const auto no_held_change_in = [&](double t_lo, double t_hi) -> bool {
         if (t_hi <= held_clear_until)
             return true;
-        const auto nb = std::upper_bound(bps.begin(), bps.end(), t_lo);
+        const auto nb = std::upper_bound(held_bps.begin(), held_bps.end(), t_lo);
         // A window that holds a breakpoint is looked at as every window was.
-        if (nb != bps.end() && *nb <= t_hi)
+        if (nb != held_bps.end() && *nb <= t_hi)
             return false;
         if (++held_looks < kHeldAfter)
             return false;
         held_looks = 0;
         double ahead = std::min(t_lo + ev_dt, times.t_end);
-        const bool to_bp = nb != bps.end() && *nb <= ahead;
+        const bool to_bp = nb != held_bps.end() && *nb <= ahead;
         if (to_bp)
             ahead = *nb;
         if (!(ahead > t_lo))
@@ -2987,7 +3014,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 lo = mid;
             // At a breakpoint the change is expected on it: one look just
             // before it, in place of a bisection down to it.
-            const double pre = ahead - 2.0 * bisect_tol(ahead);
+            // Far enough before it that the model reads another time there.
+            const double pre = ahead - 2.0 * std::max(bisect_tol(ahead), read_ulp(ahead));
             if (to_bp && pre > lo) {
                 if (held_differs_at(pre))
                     hi = pre;
@@ -3003,7 +3031,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 (held_differs_at(m) ? hi : lo) = m;
             }
         } else if (differs) {
-            lo = ahead - 2.0 * bisect_tol(ahead);
+            lo = ahead - 2.0 * std::max(bisect_tol(ahead), read_ulp(ahead));
         }
         held_clear_until = differs ? lo : ahead;
         // Left where the loop's time is, as a look that found nothing leaves it.

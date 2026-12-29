@@ -73,11 +73,6 @@ HELD = {
         "E: at (time >= 7): N = N + 100;",
         [0],
     ),
-    "beside a rate that is a curve": (
-        "species S = 1000, N = 0; J1: => S; 2000 + 500*sin(time); J2: S => ; 0.5*S; "
-        "E: at (time >= 7): N = N + 100;",
-        [],  # a rate that reads the clock takes the loop that integrates it
-    ),
     "beside a rate that steps on its breakpoint": (
         "species S = 1000, N = 0; J1: => S; piecewise(3000, time >= 5, 2000); J2: S => ; 0.5*S; "
         "E: at (time >= 7): N = N + 100;",
@@ -102,6 +97,12 @@ HELD = {
 # Triggers that move between breakpoints, or read the state: none is held.
 NOT_HELD = {
     "the state and the time": BASE + "E: at (time > 5 && S > 3900): N = N + 100;",
+    # Of the form, but a rate that reads the clock takes the loop that
+    # integrates it, which has its own scan.
+    "beside a rate that is a curve": (
+        "species S = 1000, N = 0; J1: => S; 2000 + 500*sin(time); J2: S => ; 0.5*S; "
+        "E: at (time >= 7): N = N + 100;"
+    ),
     "the state alone": BASE + "E: at (S > 4150): N = N + 100;",
     "a curve": BASE + "f := sin(time); E: at (f > 0.5): N = N + 1;",
     "a resolved condition and a curve": (
@@ -203,17 +204,80 @@ def test_a_run_that_starts_on_the_crossing():
     assert species[1, 1] == 100.0
 
 
+FAR = float(2**21)  # past 2**20 a run keeps its own clock, from 0 at its start
+
+
 def test_far_from_the_origin(nothing_held):
-    """A run that starts at t = 1e6 keeps its own clock from 0; the crossing is
-    found where the model's time reaches it."""
-    text = BASE + "E1: at (time > 1000005): N = N + 100; E2: at (time >= 1000007.5): N = N + 7;"
-    a, a2, held = _run(text, (1e6, 1e6 + 10.0), 11)
+    """The breakpoints are moved onto the run's clock and the model reads
+    start + t: each crossing is found where the model's time reaches it."""
+    text = BASE + (
+        f"E1: at (time > {FAR + 5!r}): N = N + 100; E2: at (time >= {FAR + 7.5!r}): N = N + 7;"
+    )
+    a, a2, held = _run(text, (FAR, FAR + 10.0), 11)
     assert held == [0, 1]
     assert list(a[:, 1]) == [0, 0, 0, 0, 0, 0, 100, 100, 107, 107, 107]
     nothing_held()
-    b, b2, _ = _run(text, (1e6, 1e6 + 10.0), 11)
+    b, b2, _ = _run(text, (FAR, FAR + 10.0), 11)
     assert np.array_equal(a, b)
     assert np.array_equal(a2, b2)
+
+
+def test_a_look_just_before_a_far_breakpoint_reads_another_time():
+    """One double of the run's clock before a breakpoint is, from a far start,
+    the breakpoint itself once the start is added: read there, a ``time >=``
+    trigger had already changed, and every breakpoint was bisected down to
+    (2.2 times the run's cost with a thousand of them). Counted as the
+    readings ahead the run makes, against the same schedule from t = 0."""
+
+    def schedule(start):
+        doses = " ".join(
+            f"E{i}: at (time >= {start + (i + 1) * 10.0 / 41!r}): N = N + 1;" for i in range(40)
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            m = bngsim.Model.from_antimony_string(BASE + doses)
+            sim = bngsim.Simulator(m, method="ssa")
+            species = np.asarray(sim.run(t_span=(start, start + 10.0), n_points=3, seed=5).species)
+        return species, list(sim._sim.held_triggers()), sim._sim.held_trigger_reads()
+
+    near, near_held, near_reads = schedule(0.0)
+    far, far_held, far_reads = schedule(FAR)
+    assert near_held == far_held == list(range(40))
+    assert near[-1, 1] == far[-1, 1] == 40.0
+    assert near_reads > 0
+    assert far_reads < 1.5 * near_reads, (far_reads, near_reads)
+
+
+# Two thresholds so close that the breakpoints fold them into one, the later.
+FOLDED = (
+    "species S = 100000, N = 0; k = 100000.0; J1: => S; k; J2: S => ; 1*S; "
+    "E: at (time > 1700000001.0 && time < 1700000001.00002): N = N + 100;"
+)
+
+
+def test_a_window_whose_two_breakpoints_are_folded_into_one(nothing_held):
+    """Read at the one breakpoint left and half way to it the trigger is false,
+    and the window before it was passed: the event never fired. The engine is
+    handed every change unfolded, and stops its reading at each."""
+
+    def runs():
+        out = []
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for seed in range(4):
+                m = bngsim.Model.from_antimony_string(FOLDED)
+                sim = bngsim.Simulator(m, method="ssa")
+                r = sim.run(t_span=(1.7e9, 1.7e9 + 2.0), n_points=5, seed=seed)
+                out.append(np.asarray(r.species))
+                held = list(sim._sim.held_triggers())
+        return out, held
+
+    a, held = runs()
+    assert held == [0]
+    assert all(species[-1, 1] == 100.0 for species in a)
+    nothing_held()
+    b, _ = runs()
+    assert all(np.array_equal(x, y) for x, y in zip(a, b, strict=True))
 
 
 def test_what_is_held_follows_the_run():
@@ -232,29 +296,72 @@ def test_what_is_held_follows_the_run():
     assert list(second[:, 1]) == [0] * 8 + [100] * 3
 
 
-def test_replicates_and_a_batch(nothing_held):
+def test_replicates_and_a_batch(nothing_held, monkeypatch):
+    """A batch runs each row on an engine of its own: the engines are kept
+    here as they are set up, and each is asked what it read ahead."""
     text = HELD["three events"][0]
+    engines: list = []
+    real = Simulator._apply_ssa_breakpoints
+
+    def kept(sims, model, t_start, t_end):
+        engines.extend(sims)
+        return real(sims, model, t_start, t_end)
+
+    monkeypatch.setattr(Simulator, "_apply_ssa_breakpoints", staticmethod(kept))
 
     def both():
+        engines.clear()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             m = bngsim.Model.from_antimony_string(text)
             sim = bngsim.Simulator(m, method="ssa")
             reps = sim.run_replicates(6, t_span=(0, 10), n_points=5, seed=4, squeeze=True)
+            after_reps = len(engines)
             batch = sim.run_batch(
-                t_span=(0, 10), n_points=5, seed=5, params=[{"k": 2.0}, {"k": 3.0}, {"k": 4.0}]
+                t_span=(0, 10), n_points=5, seed=5, params=[{"k": 1500.0}, {"k": 2500.0}]
             )
-            held.append(list(sim._sim.held_triggers()))
-        return np.asarray(reps.species), np.stack([np.asarray(r.species) for r in batch])
+        rows = [list(e.held_triggers()) for e in engines[after_reps:]]
+        first = [list(e.held_triggers()) for e in engines[:after_reps]]
+        return (
+            np.asarray(reps.species),
+            np.stack([np.asarray(r.species) for r in batch]),
+            first,
+            rows,
+        )
 
-    held: list = []
     a = both()
+    assert a[2] and all(held == [0, 1, 2] for held in a[2])
+    assert a[3] and all(held == [0, 1, 2] for held in a[3])
     nothing_held()
     b = both()
-    assert held == [[0, 1, 2], []]
+    assert all(held == [] for held in b[2] + b[3])
     assert np.array_equal(a[0], b[0])
     assert np.array_equal(a[1], b[1])
     assert set(a[0][:, -1, 1]) == {111.0}
+    assert set(a[1][:, -1, 1]) == {111.0}
+
+
+def test_a_classification_that_raises_is_not_asked_again(monkeypatch):
+    """Nothing is held, and the legs that follow do not pay for the failure."""
+    import bngsim._switch_sensitivity as sw
+
+    calls = []
+
+    def raises(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(sw, "piecewise_constant_time_functions", raises)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m = bngsim.Model.from_antimony_string(HELD["a threshold in a parameter"][0])
+        sim = bngsim.Simulator(m, method="ssa")
+        species = np.asarray(sim.run(t_span=(0, 6), n_points=7, seed=3).species)
+        assert sim._sim.held_triggers() == []
+        for leg in range(6, 9):
+            sim.run_until(float(leg + 1), n_points=2, seed=leg)
+    assert len(calls) == 1
+    assert list(species[:, 1]) == [0] * 5 + [100] * 2
 
 
 def test_the_form_is_found_once_for_a_model_and_its_clones(monkeypatch):
@@ -403,3 +510,29 @@ def test_the_core_alone_holds_nothing_it_was_not_told_of():
     told = np.asarray(core.run(spec, 3).species_data)
     assert core.held_triggers() == [0]
     assert np.array_equal(untold, told)
+
+
+@pytest.mark.parametrize("condition", ["N >= 100", "N >= 11", "time() >= 4.2"])
+@pytest.mark.parametrize("method", ["ssa", "psa"])
+def test_a_run_ended_by_stop_if(nothing_held, condition, method):
+    """A condition asked after every firing ends the run on the same firing,
+    whether it holds from a held trigger's event, early or late, or from the
+    clock."""
+    more = {"poplevel": 100} if method == "psa" else {}
+
+    def run():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            m = bngsim.Model.from_antimony_string(HELD["three events"][0])
+            sim = bngsim.Simulator(m, method=method, **more)
+            r = sim.run(t_span=(0, 10), n_points=11, seed=2, stop_if=condition)
+        return np.asarray(r.time), np.asarray(r.species), list(sim._sim.held_triggers())
+
+    t, species, held = run()
+    assert held == [0, 1, 2]
+    assert t[-1] < 10.0
+    nothing_held()
+    t0, species0, held0 = run()
+    assert held0 == []
+    assert np.array_equal(t, t0)
+    assert np.array_equal(species, species0)
