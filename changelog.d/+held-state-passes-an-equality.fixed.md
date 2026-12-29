@@ -1,0 +1,1 @@
+- **In the held engine (`Simulator(model, switches="held")`), a state no longer stops at a value a rate law singles out with `==`.** With the rate `if(I == 4, 0, b*I)`, `I` grew to 4 and stayed there. It now goes on, as in other simulators. A pool that empties under `if(X == 0, 0, k)` still stops at 0. The default engine is not affected.

@@ -950,6 +950,9 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    surface the run slides along it (below);
    multiple valid leaving branches where the written condition holds on none
    refuse with `SimulationError` (`solver.branch_not_unique`, D16).
+   A state that comes to an equality's value (`if(I == 4, 0, b*I)`) goes through where
+   the flows on both sides take it one way (`way_through`), and stays where that would
+   take an empty species below 0 (`if(X == 0, 0, -k)`).
 2. **One-sided surface limit (D8)**: when a branch leaves a surface where its
    exact value has a removable singularity (`atan(1/X)` at `X = 0` leaving into
    `X < 0`), `flows_on_side` evaluates the one-sided limit by stepping a few

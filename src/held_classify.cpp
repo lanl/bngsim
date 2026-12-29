@@ -480,6 +480,25 @@ class Classifier {
             keep_limit(k, chosen());
     }
 
+    // The side the state goes on to from surface `k`, which it has come to, where the flows on both
+    // sides of it take it one way; 0 where they do not. `piecewise(0, I == 4, b*I)` is 0 for the
+    // one instant at which I is 4, and I passes it. But `piecewise(0, X == 0, -k)` is written for
+    // X to stop there, so a state that would take an empty species below 0 stays.
+    int way_through(std::size_t k) {
+        const Flow above = flow_on(k, +1);
+        const Flow below = flow_on(k, -1);
+        const int way = above.finite() ? sign_beyond_rounding(above.speed) : 0;
+        if (way == 0 || !below.finite() || sign_beyond_rounding(below.speed) != way)
+            return 0;
+        const Flow &on = way > 0 ? above : below;
+        const double instant = 2.0 * kHeldRootTolUlps * std::numeric_limits<double>::epsilon() *
+                               std::max(std::fabs(t_), 1.0);
+        for (std::size_t i = 0; i < on.f.size(); ++i)
+            if (on.f[i] < 0.0 && std::fabs(x_[i]) <= instant * -on.f[i])
+                return 0;
+        return way;
+    }
+
     // A surface whose slots hold a value of their own on it: `==`, `!=`, `sgn`, or `>` and `>=`
     // of one residual.
     void settle_three_sided(std::size_t k) {
@@ -509,6 +528,8 @@ class Classifier {
             return;
         }
         out.chosen_side = at_[k].parked_exit_side;
+        if (out.chosen_side == 0 && out.from_hit)
+            out.chosen_side = way_through(k);
         if (out.chosen_side == 0) {
             out.chosen_side = side_a_little_later(k, on_it);
             out.from_parked_cascade = out.chosen_side != 0;

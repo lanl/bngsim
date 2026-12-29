@@ -738,6 +738,10 @@ branch, and no band, zero hold or landing ladder decides which. It leaves when
 something takes it off (a time switch, an event, its own flow turning), and its
 leaving is a crossing like any other (G3). An equality, `B == 0`, holds exactly
 while the state sits on it, and flips where the state leaves. A state that comes
+to an equality's value from off it, where the rates there would hold it but those
+on both sides take it on the same way, passes: `if(I == 4, 0, b·I)` is 0 for one
+instant (*added 2026-12-29, #2060*). It stays only where going on would take an
+empty species below 0, as in `if(X == 0, 0, k)`, written for X to stop at 0. A state that comes
 near a threshold and never reaches it never takes the far branch (#1451), and a
 slow approach is not a rest (#1991).
 
