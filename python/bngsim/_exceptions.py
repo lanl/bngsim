@@ -981,23 +981,23 @@ class ScanDoseWarning(UserWarning):
 class OneSidedSensitivityWarning(UserWarning):
     """A sensitivity column is a one-sided derivative: the run is on a kink (GH #1822).
 
-    Two rate-law switches share an instant, a rate law composes them (a product
-    of their gates, or a window between them), and one of them cannot be moved
-    alone by any requested parameter. With ``sigma = t0 + t_delta`` and
-    ``t_delta = 0`` that is ``t0``: the gate at ``t0`` and the gate at ``sigma``
-    open together, and a rate ``U()*Lambda()`` is on only where both are. As a
-    function of ``t_delta`` the solution has a kink at 0. Raising ``t_delta``
-    delays the rate; lowering it does nothing, ``t0`` then being the later of
-    the two.
+    Two switch times fall on one instant, and a rate law composes the switches (a
+    product of their gates, or a window between them). With ``sigma = t0 + t_delta``
+    and ``t_delta = 0``, the gate at ``t0`` and the gate at ``sigma`` open together,
+    and a rate ``U()*Lambda()`` is on only where both are. As a function of
+    ``t_delta`` the solution has a kink at 0. Raising ``t_delta`` delays the rate;
+    lowering it does nothing, ``t0`` then being the later of the two.
 
-    The column returned for such a parameter is the derivative in the direction
-    that delays its switch past the other one, which the warning names. With
-    ``sigma = t0 + t_delta`` and ``t_delta >= 0`` that is the feasible side of
-    the bound, the derivative a bounded optimizer wants. bngsim cannot see the
-    bound: with ``sigma = t0 - t_delta`` the direction named is ``t_delta``
-    decreasing, the infeasible one, and the feasible derivative is another
-    number. In the other direction bngsim does not compute it. The columns of every other
-    parameter are ordinary two-sided derivatives.
+    The column returned for such a parameter is the derivative in the direction the
+    warning names. ``switches="held"`` always gives the one for the parameter
+    increasing, which is the side a fit can use where ``t_delta`` is on its lower
+    bound of 0. It also gives it, with this warning, where the run starts on a switch
+    time, as with a lag of 0 in a run from 0, and where a switch time falls on the event
+    that sets it, as with a lag of 0 after a dose. Today's engine gives the direction that
+    delays the switch past the other one: with ``sigma = t0 - t_delta`` that is
+    ``t_delta`` decreasing, which the bound rules out. bngsim cannot see the bound, and
+    does not compute the other side. The columns of every other parameter are ordinary
+    two-sided derivatives.
     :attr:`bngsim.Result.one_sided_sensitivities` lists the same thing as data.
     Filter or escalate it like any ``UserWarning``::
 

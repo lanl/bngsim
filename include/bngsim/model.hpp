@@ -1214,7 +1214,11 @@ class NetworkModel {
     // save_concentrations() hands it to the new baseline (GH #81).
     const std::vector<double> &pending_sens_seed() const;
     const std::vector<std::string> &pending_sens_seed_param_names() const;
-    void set_pending_sens_seed(std::vector<double> seed, std::vector<std::string> param_names);
+    // The time at which the run that left the seed ended, NaN where that is not known. A run that
+    // starts there goes on from that run; one that starts at another time begins its own clock.
+    double pending_sens_seed_time() const;
+    void set_pending_sens_seed(std::vector<double> seed, std::vector<std::string> param_names,
+                               double time);
     void clear_pending_sens_seed();
 
     // Beside the seed (issue #1298): the state a sensitivity run ended at, and

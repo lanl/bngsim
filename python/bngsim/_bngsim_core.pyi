@@ -414,6 +414,12 @@ class HeldPlan:
     def roots(self, arg0: collections.abc.Sequence[HeldRoot]) -> None:
         ...
     @property
+    def start_jumps(self) -> list[HeldFlip]:
+        ...
+    @start_jumps.setter
+    def start_jumps(self, arg0: collections.abc.Sequence[HeldFlip]) -> None:
+        ...
+    @property
     def start_over(self) -> float:
         ...
     @start_over.setter
@@ -436,6 +442,12 @@ class HeldPlan:
         ...
     @start_species.setter
     def start_species(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def start_triggers(self) -> list[list[float]]:
+        ...
+    @start_triggers.setter
+    def start_triggers(self, arg0: collections.abc.Sequence[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]]) -> None:
         ...
     @property
     def stops(self) -> list[float]:
@@ -511,6 +523,18 @@ class HeldRescheduleResult:
         ...
     @row_flips.setter
     def row_flips(self, arg0: collections.abc.Sequence[HeldFlip]) -> None:
+        ...
+    @property
+    def start_jumps(self) -> list[HeldFlip]:
+        ...
+    @start_jumps.setter
+    def start_jumps(self, arg0: collections.abc.Sequence[HeldFlip]) -> None:
+        ...
+    @property
+    def start_triggers(self) -> list[list[float]]:
+        ...
+    @start_triggers.setter
+    def start_triggers(self, arg0: collections.abc.Sequence[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]]) -> None:
         ...
     @property
     def stops(self) -> list[float]:
@@ -1044,9 +1068,9 @@ class NetworkModel:
         """
         Set multiple parameters from a dict
         """
-    def set_pending_sensitivity_seed(self, seed: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], param_names: collections.abc.Sequence[str]) -> None:
+    def set_pending_sensitivity_seed(self, seed: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], param_names: collections.abc.Sequence[str], time: typing.SupportsFloat | typing.SupportsIndex | None = None) -> None:
         """
-        Install a carry-over forward-sensitivity seed dx/dθ from an (n_species, n_params) ndarray whose columns are ``param_names``, as a subsequent carry_sensitivities=True run would consume. This is the write half of pending_sensitivity_seed(): it lets a protocol primitive restore a species state TOGETHER WITH its θ-derivative — set_state()/restore_concentrations() alone drop the derivative, which is what blocked carrying sensitivities from a pre-equilibration into a parameter scan (GH #81). An empty array with empty param_names clears the pending seed.
+        Install a carry-over forward-sensitivity seed dx/dθ from an (n_species, n_params) ndarray whose columns are ``param_names``, as a subsequent carry_sensitivities=True run would consume. This is the write half of pending_sensitivity_seed(): it lets a protocol primitive restore a species state TOGETHER WITH its θ-derivative — set_state()/restore_concentrations() alone drop the derivative, which is what blocked carrying sensitivities from a pre-equilibration into a parameter scan (GH #81). ``time`` is the time at which the run that left the seed ended, by default that of the seed already pending. An empty array with empty param_names clears the pending seed.
         """
     def set_pole_guards(self, guards: collections.abc.Sequence[tuple[collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], str, str, str, collections.abc.Sequence[collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]]]]]) -> None:
         """
@@ -1260,6 +1284,11 @@ class NetworkModel:
     def pending_sensitivity_seed_param_names(self) -> list[str]:
         """
         Parameter names labeling the columns of pending_sensitivity_seed() (GH #210).
+        """
+    @property
+    def pending_sensitivity_seed_time(self) -> float:
+        """
+        The time at which the run that left pending_sensitivity_seed() ended, or NaN where that is not known or no seed is pending.
         """
     @property
     def pole_guards(self) -> list:

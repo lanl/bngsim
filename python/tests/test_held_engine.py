@@ -61,6 +61,7 @@ from bngsim import (
     SimulationTimeout,
     UsageError,
 )
+from bngsim._exceptions import OneSidedSensitivityWarning
 from bngsim._simulator import HeldSimulator
 
 
@@ -953,24 +954,22 @@ def test_two_switches_at_one_instant_whose_order_does_not_matter_have_columns(tm
     ["if(time()>c,1,0)*if(time()>e,k1,0)", "if(time()>c||time()>e,k1,0)"],
     ids=["product", "or"],
 )
-def test_two_switches_at_one_instant_whose_order_matters_refuse_the_columns_moving_them(
-    tmp_path, law
-):
-    """D12: at c = e the onset is max(c, e) or min(c, e), which has no
-    derivative in c or e there (coincident_and). Their columns are refused by
-    code, naming them; k1's and k2's, which move neither, are owed."""
+def test_two_switches_at_one_instant_whose_order_matters_have_one_sided_columns(tmp_path, law):
+    """D12: at c = e the onset is max(c, e) or min(c, e), whose slope in c or e
+    has two sides there (coincident_and). Their columns are those for c or e
+    increasing, and are named; k1's, which moves neither, is owed
+    (test_held_one_sided_columns.py has more of them)."""
     model = _load(tmp_path, _net(law, params="    4 e 1.5\n"))
-    with pytest.raises(SensitivityRefusedForParametersError) as err:
-        _columns(model, ("c", "e", "k1")).run(**ROWS, **EXACT)
-    assert err.value.code == "sens.refused_for_parameters"
-    text = str(err.value)
-    assert "at t = 1.5 for the columns of c and e" in text
-    assert "which crosses first changes the result" in text
-    model.reset()
-    res = _columns(model, ("k1", "k2")).run(**ROWS, **EXACT)
+    with pytest.warns(OneSidedSensitivityWarning, match="'c' increasing, 'e' increasing"):
+        res = _columns(model, ("c", "e", "k1")).run(**ROWS, **EXACT)
+    assert res.one_sided_sensitivities == [(1.5, {"c": "increasing", "e": "increasing"})]
     t = np.asarray(res.time)
+    later = -2.0 * _after(t, 1.5) if "*" in law else 0.0 * t
     np.testing.assert_allclose(
-        np.asarray(res.sensitivities)[:, 1, 0], np.maximum(t - 1.5, 0.0), rtol=0, atol=1e-12
+        np.asarray(res.sensitivities)[:, 1],
+        np.column_stack([later, later, np.maximum(t - 1.5, 0.0)]),
+        rtol=0,
+        atol=1e-12,
     )
 
 
@@ -1107,11 +1106,13 @@ def test_a_column_row_a_double_after_a_restart_or_the_start_is_owed(tmp_path, wh
     t0 = 0.0 if where == "restart" else 1.5
     near = math.nextafter(1.5, 3.0)
     times = [t0, 1.5, near, 3.0] if where == "restart" else [t0, near, 3.0]
-    res = _columns(model, ("c", "k1")).run(t_span=(t0, 3.0), sample_times=times, **EXACT)
+    # From a start on c, the column is one-sided (test_held_one_sided_columns.py).
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", OneSidedSensitivityWarning)
+        res = _columns(model, ("c", "k1")).run(t_span=(t0, 3.0), sample_times=times, **EXACT)
     assert list(np.asarray(res.time)) == times
     row = np.asarray(res.sensitivities)[times.index(near), 1]
-    # From a start on c, c's crossing is the start itself, not one in the run.
-    assert row[0] == (-2.0 if where == "restart" else 0.0)
+    assert row[0] == -2.0
     assert row[1] == pytest.approx(near - 1.5, abs=1e-15)
 
 
@@ -1143,29 +1144,24 @@ end reactions
 
 
 @pytest.mark.parametrize("tau", [2.0, 3.0, 3.5])
-def test_a_switch_time_on_a_table_step_has_no_column_there(tmp_path, tau):
+def test_a_switch_time_on_a_table_step(tmp_path, tau):
     """Y' = r·gate·g, the gate 0.25 before tau and 1 from it, the step table g
     0.5 before 3 and 1 from 3 (table_kink_switch_time, #1797). dY/dtau is
     -0.75·r·g(tau) from tau on: -0.375 below 3 and -0.75 above it. At tau = 3
-    the two differ, and the column is refused by code (D12), where today's
-    engine returns -0.875. W' = r·g reads no tau: its column is 0 throughout,
-    on the step too (table_step_switch_time), and r's columns are owed."""
+    the two differ, and the column is the one for tau increasing (D12), where
+    today's engine returns -0.875. W' = r·g reads no tau: its column is 0
+    throughout, on the step too (table_step_switch_time), and r's columns are
+    owed."""
     model = _load(tmp_path, _TABLE.format(tau=tau))
-    if tau == 3.0:
-        with pytest.raises(SensitivityRefusedForParametersError) as err:
-            _columns(model, ("tau",)).run(**ROWS, **EXACT)
-        assert err.value.code == "sens.refused_for_parameters"
-        assert "at t = 3 for the column of tau" in str(err.value)
-        model.reset()
-        res = _columns(model, ("r",)).run(**ROWS, **EXACT)
-        np.testing.assert_allclose(
-            np.asarray(res.sensitivities)[:, :, 0], np.asarray(res.species), rtol=1e-12, atol=0
-        )
-        return
-    res = _columns(model, ("tau", "r")).run(**ROWS, **EXACT)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = _columns(model, ("tau", "r")).run(**ROWS, **EXACT)
+    sided = [(3.0, {"tau": "increasing"})] if tau == 3.0 else []
+    assert res.one_sided_sensitivities == sided
+    assert [w.category for w in caught] == [OneSidedSensitivityWarning] * len(sided)
     t = np.asarray(res.time)
     S = np.asarray(res.sensitivities)
-    g_tau = 1.0 if tau > 3.0 else 0.5
+    g_tau = 1.0 if tau >= 3.0 else 0.5
     np.testing.assert_allclose(S[:, 0, 0], -0.75 * g_tau * _after(t, tau), rtol=0, atol=1e-12)
     assert list(S[:, 1, 0]) == [0.0] * len(t)
 

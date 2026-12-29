@@ -270,12 +270,14 @@ NetworkModel NetworkModel::clone_(const HeldSpec *held) const {
     copy.impl_->ic_state_dirty = impl_->ic_state_dirty;
     copy.impl_->pending_sens_seed = impl_->pending_sens_seed;
     copy.impl_->pending_sens_seed_param_names = impl_->pending_sens_seed_param_names;
+    copy.impl_->pending_sens_seed_time = impl_->pending_sens_seed_time;
     copy.impl_->carried_marks = impl_->carried_marks;
     // Likewise the IC baseline's own dx/dθ (GH #81): the clone copies
     // `species[].initial_conc` above, so it must copy that baseline's derivative
     // too or the clone's reset() would forget it.
     copy.impl_->baseline_sens_seed = impl_->baseline_sens_seed;
     copy.impl_->baseline_sens_seed_param_names = impl_->baseline_sens_seed_param_names;
+    copy.impl_->baseline_sens_seed_time = impl_->baseline_sens_seed_time;
     copy.impl_->baseline_dirty = impl_->baseline_dirty; // issue #1528
     copy.impl_->advanced_since_baseline = impl_->advanced_since_baseline;
     // ...and the event state that goes with the copied state and clock (issue
@@ -1036,6 +1038,7 @@ void NetworkModel::reset() {
     } else {
         impl_->pending_sens_seed = impl_->baseline_sens_seed;
         impl_->pending_sens_seed_param_names = impl_->baseline_sens_seed_param_names;
+        impl_->pending_sens_seed_time = impl_->baseline_sens_seed_time;
         impl_->ic_state_dirty = true;
     }
 }
@@ -1055,9 +1058,11 @@ void NetworkModel::copy_run_state_from(const NetworkModel &src) {
     to.ic_state_dirty = from.ic_state_dirty;
     to.pending_sens_seed = from.pending_sens_seed;
     to.pending_sens_seed_param_names = from.pending_sens_seed_param_names;
+    to.pending_sens_seed_time = from.pending_sens_seed_time;
     to.carried_marks = from.carried_marks;
     to.baseline_sens_seed = from.baseline_sens_seed;
     to.baseline_sens_seed_param_names = from.baseline_sens_seed_param_names;
+    to.baseline_sens_seed_time = from.baseline_sens_seed_time;
     to.baseline_dirty = from.baseline_dirty;
     to.advanced_since_baseline = from.advanced_since_baseline;
     to.event_carry = from.event_carry;
@@ -1092,6 +1097,7 @@ void NetworkModel::save_concentrations() {
     // raises.
     impl_->baseline_sens_seed = impl_->pending_sens_seed;
     impl_->baseline_sens_seed_param_names = impl_->pending_sens_seed_param_names;
+    impl_->baseline_sens_seed_time = impl_->pending_sens_seed_time;
     impl_->baseline_dirty = impl_->ic_state_dirty;
     // On the initial-condition axis, though, this state IS now the initial
     // condition, whatever advanced it: ∂x(t)/∂x_k(0) from here seeds e_k, as
@@ -1453,15 +1459,19 @@ const std::vector<std::string> &NetworkModel::pending_sens_seed_param_names() co
     return impl_->pending_sens_seed_param_names;
 }
 
+double NetworkModel::pending_sens_seed_time() const { return impl_->pending_sens_seed_time; }
+
 void NetworkModel::set_pending_sens_seed(std::vector<double> seed,
-                                         std::vector<std::string> param_names) {
+                                         std::vector<std::string> param_names, double time) {
     impl_->pending_sens_seed = std::move(seed);
     impl_->pending_sens_seed_param_names = std::move(param_names);
+    impl_->pending_sens_seed_time = time;
 }
 
 void NetworkModel::clear_pending_sens_seed() {
     impl_->pending_sens_seed.clear();
     impl_->pending_sens_seed_param_names.clear();
+    impl_->pending_sens_seed_time = std::numeric_limits<double>::quiet_NaN();
 }
 
 void NetworkModel::add_carried_marks(std::vector<double> state, std::vector<char> marks) {

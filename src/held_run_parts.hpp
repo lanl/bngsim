@@ -42,6 +42,8 @@ class CvodeSimulator::Impl::HeldRunParts {
     // (parameters_changed).
     std::vector<double> &branches() { return branches_; }
     const std::vector<double> &branches() const { return branches_; }
+    // The columns of the run that are one-sided from some instant on.
+    const std::vector<Result::OneSidedSwitch> &one_sided() const { return columns_->one_sided(); }
     HeldSlides *slides() { return slides_.has_value() ? &*slides_ : nullptr; }
     // Leaves the events' state for a run that goes on from `t`. False: there are no events.
     bool publish_event_carry(double t) {

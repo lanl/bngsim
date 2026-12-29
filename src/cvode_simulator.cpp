@@ -7634,7 +7634,7 @@ void CvodeSimulator::Impl::write_final_state_back(const SolverOptions &opts, int
                 seed[static_cast<size_t>(i) * sens.n_p + iS] = col[i];
             }
         }
-        model.set_pending_sens_seed(std::move(seed), opts.sensitivity.param_names);
+        model.set_pending_sens_seed(std::move(seed), opts.sensitivity.param_names, final_t);
     } else {
         model.clear_pending_sens_seed();
     }

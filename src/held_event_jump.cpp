@@ -210,15 +210,21 @@ void EventJump::jump_apart(int j) {
                 std::vector<std::size_t>(n_, 0)};
     End up;
     End down;
-    bool same = jump_in_order(j, groups, terms, up) && as_fired(groups, up);
+    // In the order they come in where the column's parameter increases.
+    const bool has_up = jump_in_order(j, groups, terms, up) && as_fired(groups, up);
+    bool same = has_up;
     if (same) {
         std::reverse(groups.begin(), groups.end());
         same = jump_in_order(j, groups, terms, down) && same_end(j, up, down, terms);
     }
-    if (same)
+    // Crossings of the time and of counter clocks, with no event: as Jump has them.
+    const bool one_sided = !same && has_up && b_.records.empty() && b_.all.surfaces.empty();
+    if (same || one_sided)
         write(j, up.s);
     else
         b_.at_a_tie.push_back(j);
+    if (one_sided)
+        b_.one_sided.push_back(j);
 }
 
 std::vector<EventJump::Group> EventJump::groups_in(int j) {

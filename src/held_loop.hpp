@@ -67,6 +67,17 @@ class Loop {
     // Passes over the crossings of events' timers that the last run took on its last row, where the
     // plan has them again a rounding error after the start: too close for the solver to step to.
     void pass_timers_already_taken();
+    // Jumps the columns that move a crossing the run begins on (start_jumps), once the first row is
+    // taken: there the state is where it starts for every parameter value.
+    void jump_at_start();
+    // The columns `s` at `t` after the crossings the run or a replan starts on (start_jumps), which
+    // it takes as past, and has left to come where a parameter moves them later. Of a replan's, a
+    // crossing moves by what it does more than the events that set it: `fired` has the τ of each
+    // that fired of its own. Refuses a column that moves an event's trigger off them.
+    std::vector<double> jump_late(double t, const std::vector<double> &s,
+                                  const std::vector<std::vector<double>> &fired,
+                                  const std::vector<double> *lim,
+                                  const std::vector<SettledSurface> &surfaces);
     // The columns after the events `fires` at the start, their crossings not moving (tau = 0).
     std::vector<double> columns_after_start(const std::vector<HeldEventFireInfo> &fires,
                                             const std::vector<double> &s_before);
@@ -190,6 +201,11 @@ class Loop {
     double began_at; // where the instant the run is at began: its batches can be a rounding apart
     std::vector<double> start_lim; // the flows at the start by their one-sided limit
     bool has_start_lim = false;
+    std::vector<SettledSurface> start_surfaces; // those the state starts on
+    // The crossings that the run, or since then a replan, starts on, until the columns have jumped
+    // there (HeldPlan::start_jumps and start_triggers).
+    std::vector<HeldFlip> start_jumps;
+    std::vector<std::vector<double>> start_triggers;
     double t_prev_row;
     // In a run with columns, for the order checks on an instant close after (D15), the latest last:
     // the scheduled instants that flipped a slot the right-hand side reads, the crossings, and the

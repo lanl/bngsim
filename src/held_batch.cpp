@@ -186,6 +186,16 @@ bool Loop::replan_after(double t, const std::vector<int> &moved_events, const do
                         {placed_since.begin(), placed_since.end()});
     placed_since.clear();
     may_place_timers = rr.may_place_timers;
+    // The switches these events moved cross here as the new plan has them, if at all.
+    const auto moved_here = [&](const HeldFlip &fl) {
+        return std::any_of(moved_events.begin(), moved_events.end(), [&](int ei) {
+            return contains(plan.event_meta.at(static_cast<std::size_t>(ei)).moved_slots, fl.slot);
+        });
+    };
+    start_jumps.erase(std::remove_if(start_jumps.begin(), start_jumps.end(), moved_here),
+                      start_jumps.end());
+    start_jumps.insert(start_jumps.end(), rr.start_jumps.begin(), rr.start_jumps.end());
+    start_triggers = std::move(rr.start_triggers);
     const bool moved = flip_replanned(t, rr);
     check_clocks(rr.clocks, n);
     sched.replace_after(t, std::move(rr), moved_events, plan, host);

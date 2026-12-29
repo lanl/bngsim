@@ -159,6 +159,7 @@ class ColumnsBatch {
     bool has_lim = false;
     std::vector<int> at_a_tie; // the columns with no derivative here, by why (Host::refuse_columns)
     std::vector<int> no_tau;
+    std::vector<int> one_sided; // ColumnsHost::note_one_sided
 
     // The events.
     std::map<int, HeldEventRootTau> event_crossings;

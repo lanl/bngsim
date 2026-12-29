@@ -386,6 +386,7 @@ void ColumnsBatch::list_flips() {
         root.add(std::move(fl), settled.changed_old[k]);
     }
     all = sched;
+    all.surfaces = root.surfaces;
     all.before.insert(all.before.end(), root.before.begin(), root.before.end());
     all.after.insert(all.after.end(), root.after.begin(), root.after.end());
     // A jump or bend that moves with a parameter may need the columns in its moving frame (issues

@@ -394,7 +394,7 @@ class Planner:
     ``passed``: the crossings a kept plan passed over (:meth:`_passed_over`), for the full plan
     it is checked against: that one can start between two of them, and see the second alone.
     ``pulses``: whether it has the stops at smooth pulses, which a replan after events that move
-    none of them leaves as they are."""
+    none of them leaves as they are. ``moved``: the switches those events move, of a replan."""
 
     def __init__(
         self,
@@ -416,6 +416,7 @@ class Planner:
         turned: Mapping[int, float] | None = None,
         passed: frozenset[tuple[int, float]] = frozenset(),
         pulses: bool = True,
+        moved: frozenset[int] | None = None,
     ) -> None:
         self.eng = eng
         self.t_start, self.t_end, self.y, self.check = t_start, t_end, y, check
@@ -424,7 +425,7 @@ class Planner:
         self.at_run_start, self.from_replan = at_run_start, from_replan
         self.held_now, self.unwritten = held_now, unwritten
         self.standing, self.focus, self.turned = standing, focus, turned
-        self.passed, self.pulses = passed, pulses
+        self.passed, self.pulses, self.moved = passed, pulses, moved
         self.n_events: int = eng._n_events
         live = eng.held._live
         if moving is None:
@@ -483,6 +484,8 @@ class Planner:
         self._hold_at_crossings()
         self.check()
         self._make_instants()
+        if self.n_cols and (self.moved if self.from_replan else self.at_run_start):
+            self._add_start_jumps()
         return out
 
     # ── The schedule ──────────────────────────────────────────────────────────
@@ -555,6 +558,68 @@ class Planner:
         before = math.nextafter(self.t_start, -math.inf)
         ev = self._evaluate(before, self.t_start, switch_ids)
         return [c for c in ev.crossings if float(c.time) == self.t_start]
+
+    def _add_start_jumps(self) -> None:
+        """What crosses on the start itself, where some column moves it: a run with that parameter
+        a little larger can start there, or go on from the event there, and cross later (contract
+        D12). Of the right-hand side's slots, each with the value it has before it crosses; and in
+        a replan, the τ of each that turns an event's trigger, which at the run's start is refused
+        (:meth:`_refuse_start_crossings`)."""
+        in_rhs, rooted = self.eng._in_rhs, self.eng._tables.rooted_slots
+        found: dict[int, SlotCrossings] = {}
+        triggers = []
+        for c in self._crossings_at_start(self.moved):
+            tau = self._rate(c)
+            if self.from_replan and any(tau) and self._turned_by(c):
+                triggers.append(list(tau))
+            for k in self.eng._slots_of.get(c.switch_id, ()):
+                if in_rhs[k] and k not in rooted:
+                    slot = found.setdefault(k, SlotCrossings())
+                    slot.add(self.t_start, bool(c.touch), tau, c.kind == "jump", True)
+        self.out.start_triggers = triggers
+        taus = {k: _tau(slot.taus.get(self.t_start)) for k, slot in found.items()}
+        if not any(taus.values()):
+            return
+        before = self._before_start(found)
+        self.out.start_jumps = [
+            _core.HeldFlip(k, before[k], True, tau)
+            for k, tau in taus.items()
+            if not _same(before[k], self.branches[k]) or any(math.isnan(v) for v in tau)
+        ]
+
+    def _turned_by(self, c) -> list[int]:
+        """The events whose trigger is another just before the start than on it or just after it,
+        of those that read the switch of ``c``, a crossing on the start. The state a trigger reads
+        as well is the start's."""
+        lines, t = self.eng._lines, self.t_start
+        about = (math.nextafter(t, -math.inf), t, math.nextafter(t, math.inf))
+        return [
+            ei
+            for ei in self.eng._tables.switch_to_events.get(c.switch_id, ())
+            if len({self.probe(u, lines.probes[ei]) > 0.5 for u in about}) > 1
+        ]
+
+    def _before_start(self, slots: Iterable[int]) -> dict[int, float]:
+        """What each of ``slots`` holds just before the start: its value after its last crossing
+        before it."""
+        t, wanted = self.t_start, frozenset(slots)
+        switch_ids = frozenset(
+            sid for sid, on in self.eng._slots_of.items() if not wanted.isdisjoint(on)
+        )
+        # Any time after that crossing will do: a short stretch has few to find.
+        span = (self.t_end - t) / 1000 or 1.0
+        while True:
+            ev = self._evaluate(t - span, math.nextafter(t, -math.inf), switch_ids, columns=())
+            self.check()
+            if not ev.over_budget or not t - span / 2 < t:
+                break
+            span /= 2
+        last = dict.fromkeys(wanted, t - span)
+        for c in ev.crossings:
+            for k in self.eng._slots_of.get(c.switch_id, ()):
+                if k in wanted:
+                    last[k] = float(c.time)
+        return {k: self.probe(a + (t - a) / 2, k) for k, a in last.items()}
 
     def _rate(self, c) -> tuple[float, ...]:
         return _crossing_tau(c, self.columns, self.n_ic, self.start)
@@ -1229,31 +1294,22 @@ class Planner:
         return full if any(v != 0.0 for v in full) else []
 
     def _refuse_start_crossings(self) -> None:
-        """Refuse each column that moves a scheduled trigger's crossing at the
-        run's start itself, where the trigger turns there (`time > tau`,
-        `time >= tau`, tau = t_start). Moved later, the event fires later;
-        moved earlier, the trigger starts on the far side of its threshold,
-        where the event fires at the start or not at all, as the trigger's
+        """Refuse each column that moves a crossing at the run's start itself, where an event's
+        trigger turns there (`time > tau`, `time >= tau`, `S*(time >= tau) > 0.1`, tau = t_start).
+        Moved later, the event fires later; moved earlier, the trigger starts on the far side of
+        its threshold, where the event fires at the start or not at all, as the trigger's
         initial value says. The time it fires has no derivative there."""
-        lines, of_event = self.eng._lines, self.eng._tables.switch_to_events
-        wanted = frozenset(
-            sid for sid, eis in of_event.items() if any(lines.scheduled[ei] for ei in eis)
-        )
+        wanted = frozenset(self.eng._tables.switch_to_events)
         if not wanted:
             return
-        t = self.t_start
-        about = (math.nextafter(t, -math.inf), t, math.nextafter(t, math.inf))
         names = [*self.columns, *(f"initial value {i}" for i in range(self.n_ic))]
         refused: dict[str, set[str]] = {}
         for c in self._crossings_at_start(wanted):
             moving = [names[j] for j, v in enumerate(self._rate(c)) if v != 0.0]
-            for ei in of_event[c.switch_id] if moving else ():
-                if lines.scheduled[ei]:
-                    sides = {self.probe(u, lines.probes[ei]) > 0.5 for u in about}
-                    if len(sides) > 1:
-                        refused.setdefault(self.eng._event_label(ei), set()).update(moving)
+            for ei in self._turned_by(c) if moving else ():
+                refused.setdefault(self.eng._event_label(ei), set()).update(moving)
         if refused:
-            raise _turns_at_start(refused, t)
+            raise _turns_at_start(refused, self.t_start)
 
     # ── The entries, joined ───────────────────────────────────────────────────
 

@@ -552,6 +552,8 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     parts.integrator().finish();
 
     record_solver_stats(cvode_mem, LS_guard, result);
+    for (const Result::OneSidedSwitch &entry : parts.one_sided())
+        result.add_one_sided_switch(entry);
     ends.report(result);
     leave_held_columns_at(ended_at(end, times, t_out, result), times, opts, rows.last(), user_data,
                           sens, parts);

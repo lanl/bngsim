@@ -33,7 +33,7 @@ std::vector<crossing::Fire> differentiate(ColumnsHost &cols, double t,
 
 // The jump of each column over a ColumnsBatch with events. Members of the batch whose τ differ in a
 // column do not happen together under it: they are jumped one τ at a time, in both orders, and the
-// column has no derivative where the two differ (D12).
+// column has no derivative where the two differ, or a one-sided one (D12; see Jump).
 class EventJump {
   public:
     explicit EventJump(ColumnsBatch &batch);

@@ -105,8 +105,15 @@ void ColumnsBatch::apply_with_events() {
                               no_tau);
     if (!at_a_tie.empty() || !no_tau.empty())
         cols.refuse_columns(at.t, at_a_tie, no_tau);
+    if (!one_sided.empty())
+        cols.note_one_sided(at.t, one_sided);
 
     loop.replan_after(at.t, after.moved_events, s_after.data());
+    std::vector<std::vector<double>> of_events; // the τ of each that fired of its own
+    for (const HeldEventFireInfo &fire : records)
+        if (!fire.is_cascade)
+            of_events.push_back(tau_of_event(fire.event_idx));
+    s_after = loop.jump_late(at.t, s_after, of_events, has_lim ? &lim : nullptr, after.settled);
     host.go_on_from(at.t, integ.state());
     // The columns reach the row only through a restart, at the last output too.
     restart = restart || any_fired || s_after != at.s;

@@ -8508,7 +8508,7 @@ class Simulator:
         logger.info("Batch complete: %d results", len(results))
         if in_workers:
             for r in results:
-                _warn_one_sided(r._one_sided_sensitivities, note=False)
+                _warn_one_sided(r, note=False)
             _warn_held_roundoff_steps(results)
         if self._atol_is_default(atol):
             self._warn_atol_above_scale(results, "ODE batch", per_result=row_atols)
@@ -8820,7 +8820,7 @@ class Simulator:
 
     def _resolve_scan_sens_carry(
         self, parameter: str, reset_conc: bool, reset_to: str | None
-    ) -> tuple[np.ndarray | None, list[str]]:
+    ) -> tuple[np.ndarray | None, list[str], float]:
         """Resolve the per-point ``∂x(0)/∂θ`` seed for a sensitivity scan.
 
         A scan point's initial condition is the reset snapshot (or the previous
@@ -8831,14 +8831,14 @@ class Simulator:
         that are wrong rather than merely approximate (issue #81, and the reason
         the scan used to refuse outright).
 
-        Returns ``(seed, names)`` — the ``(n_species, n_params)`` matrix each
-        point seeds from and the parameter names labeling its columns — or
-        ``(None, [])`` when this Simulator has no sensitivity columns and the scan
-        takes the plain path. Raises when a sensitivity scan cannot be made
-        correct, rather than returning a wrong gradient.
+        Returns ``(seed, names, at)`` — the ``(n_species, n_params)`` matrix each
+        point seeds from, the parameter names labeling its columns and the time the
+        run that left it ended at — or ``(None, [], nan)`` when this Simulator has no
+        sensitivity columns and the scan takes the plain path. Raises when a sensitivity
+        scan cannot be made correct, rather than returning a wrong gradient.
         """
         if not (self._sensitivity_params or self._sensitivity_ic):
-            return None, []
+            return None, [], math.nan
 
         names = list(self._sensitivity_params)
         if self._sensitivity_ic:
@@ -8871,7 +8871,7 @@ class Simulator:
         core = self._model._core
         if reset_conc and reset_to is not None:
             seeded = self._model._named_sens_seeds.get(str(reset_to))
-            seed, seed_names = seeded if seeded is not None else (None, [])
+            seed, seed_names, at = seeded if seeded is not None else (None, [], math.nan)
             source = f"the saved state {reset_to!r}"
             fix = (
                 f"save_concentrations({reset_to!r}) while the equilibrated dx/dθ is "
@@ -8880,6 +8880,7 @@ class Simulator:
         else:
             seed = core.pending_sensitivity_seed() if core.has_pending_sensitivity_seed else None
             seed_names = list(core.pending_sensitivity_seed_param_names)
+            at = core.pending_sensitivity_seed_time
             source = "the model's live state at scan invocation"
             fix = (
                 "run the equilibration phase on this same Simulator with these "
@@ -8901,7 +8902,7 @@ class Simulator:
         # Every point starts from it, and the measurement of what an on_point
         # hook writes reads it too: a row it cannot know is refused here.
         self._refuse_unknown_carried_rows(seed, "parameter_scan / bifurcate start from a state")
-        return np.array(seed, dtype=np.float64), names
+        return np.array(seed, dtype=np.float64), names, at
 
     def _warn_if_the_scan_drops_a_dose(
         self, parameter: str, value: float, values: Sequence[float], carried: bool
@@ -9056,10 +9057,11 @@ class Simulator:
             )
         return np.array(core.pending_sensitivity_seed(), dtype=np.float64)
 
-    def _install_scan_sens_seed(self, seed: np.ndarray, names: list[str]) -> None:
-        """Make ``seed`` the pending ∂x(0)/∂θ for the next per-point run."""
+    def _install_scan_sens_seed(self, seed: np.ndarray, names: list[str], at: float) -> None:
+        """Make ``seed`` the pending ∂x(0)/∂θ for the next per-point run. The run that left it
+        ended at ``at``."""
         core = self._model._core
-        core.set_pending_sensitivity_seed(seed, names)
+        core.set_pending_sensitivity_seed(seed, names, at)
         # The point's initial condition is a θ-dependent snapshot, so fresh-start
         # seeding must stay refused: keep the carry-over arm engaged.
         core.ic_state_dirty = True
@@ -9412,7 +9414,7 @@ class Simulator:
 
     def _capture_carryover_state(
         self, core: Any = None
-    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray, Any]:
+    ) -> tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray, Any, float]:
         """Snapshot the model's carry-over state: the sensitivity seed (issue #81),
         the event state a continuing run starts from (issue #693), the model's
         clock, and the species whose initial condition an assignment superseded
@@ -9443,22 +9445,26 @@ class Simulator:
             core.ic_superseded_species,
             # ...and the side the held engine's runs left their switches on.
             self._slot_sides(),
+            # ...and the time the run that left the seed ended at.
+            core.pending_sensitivity_seed_time,
         )
 
     def _restore_carryover_state(
         self,
-        snapshot: tuple[np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray, Any],
+        snapshot: tuple[
+            np.ndarray | None, list[str], bool, Any, bool, float, np.ndarray, Any, float
+        ],
         core: Any = None,
     ) -> None:
         """Put back what :meth:`_capture_carryover_state` captured."""
-        seed, names, dirty, events, advanced, clock, superseded, sides = snapshot
+        seed, names, dirty, events, advanced, clock, superseded, sides, seed_time = snapshot
         core = self._model._core if core is None else core
         core.current_time = clock
         core.ic_superseded_species = superseded
         if seed is None:
             core.set_pending_sensitivity_seed(np.zeros((0, 0), dtype=np.float64), [])
         else:
-            core.set_pending_sensitivity_seed(seed, names)
+            core.set_pending_sensitivity_seed(seed, names, seed_time)
         core.ic_state_dirty = dirty
         core.advanced_since_baseline = advanced
         core.set_event_carry_state(events)
@@ -9742,7 +9748,9 @@ class Simulator:
         # would be wrong; ``None`` = this Simulator has no sensitivity columns and
         # the scan runs the plain path. Resolved after the reset-target validation
         # above so a bad ``reset_to`` still reports itself, not a missing seed.
-        carry_seed, carry_names = self._resolve_scan_sens_carry(parameter, reset_conc, reset_to)
+        carry_seed, carry_names, carry_at = self._resolve_scan_sens_carry(
+            parameter, reset_conc, reset_to
+        )
         # Issue #1701: a scan whose points start from the invocation state, where
         # that is the end of a run and the span sets the clock back, continues
         # that run, as a second run() does. Its points pass start="live" below,
@@ -9862,14 +9870,15 @@ class Simulator:
                 # A continuation point (reset_conc=False) starts from the previous
                 # point's end-state, whose dx/dθ that run left pending — read it
                 # now, before anything below can clear it.
-                pt_sens_seed = carry_seed
+                pt_sens_seed, seed_at = carry_seed, carry_at
                 if carry_seed is not None and not reset_conc and i > 0:
                     pt_sens_seed = self._pending_scan_sens_seed(carry_names, i)
+                    seed_at = self._model._core.pending_sensitivity_seed_time
                 if pt_sens_seed is not None:
                     # Restore it now: the per-point reset above (set_state /
                     # restore_concentrations) drops the pending seed, and the
                     # on_point hook needs to see the same state the run will.
-                    self._install_scan_sens_seed(pt_sens_seed, carry_names)
+                    self._install_scan_sens_seed(pt_sens_seed, carry_names, seed_at)
                 self._model.set_param(parameter, float(value))
                 if on_point is not None:
                     if pt_sens_seed is None:
@@ -9882,7 +9891,7 @@ class Simulator:
                         pt_sens_seed = self._run_on_point_with_ic_sens(
                             on_point, float(value), pt_sens_seed, carry_names
                         )
-                        self._install_scan_sens_seed(pt_sens_seed, carry_names)
+                        self._install_scan_sens_seed(pt_sens_seed, carry_names, seed_at)
                 if i == 0 and ask_the_start:
                     # Inside the try: under `-W error` the finally below puts the
                     # parameter, the state and the clock back.
@@ -10987,7 +10996,7 @@ class Simulator:
             if n.code not in ("sens.one_sided", "solver.roundoff_steps")
         )
         stitched._one_sided_sensitivities = _merge_one_sided(chunk_results)
-        _warn_one_sided(stitched._one_sided_sensitivities)
+        _warn_one_sided(stitched)
         # All the chunks integrate the one trajectory, so the call warns of the
         # chunk that took the most steps where t + h == t, records that one, and
         # reports its count (issue #1837).

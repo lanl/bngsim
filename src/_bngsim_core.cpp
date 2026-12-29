@@ -3029,11 +3029,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "pending_sensitivity_seed_param_names",
             &bngsim::NetworkModel::pending_sens_seed_param_names,
             "Parameter names labeling the columns of pending_sensitivity_seed() (GH #210).")
+        .def_property_readonly(
+            "pending_sensitivity_seed_time", &bngsim::NetworkModel::pending_sens_seed_time,
+            "The time at which the run that left pending_sensitivity_seed() ended, or NaN "
+            "where that is not known or no seed is pending.")
         .def(
             "set_pending_sensitivity_seed",
             [](bngsim::NetworkModel &self,
                py::array_t<double, py::array::c_style | py::array::forcecast> arr,
-               std::vector<std::string> param_names) {
+               std::vector<std::string> param_names, std::optional<double> time) {
                 if (arr.ndim() != 2)
                     throw py::value_error("set_pending_sensitivity_seed expects a 2-D "
                                           "(n_species, n_params) array");
@@ -3052,9 +3056,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
                         " param_names — the columns must be labeled 1:1");
                 const double *src = arr.data();
                 std::vector<double> seed(src, src + arr.size());
-                self.set_pending_sens_seed(std::move(seed), std::move(param_names));
+                self.set_pending_sens_seed(std::move(seed), std::move(param_names),
+                                           time.value_or(self.pending_sens_seed_time()));
             },
-            py::arg("seed"), py::arg("param_names"),
+            py::arg("seed"), py::arg("param_names"), py::arg("time") = py::none(),
             "Install a carry-over forward-sensitivity seed dx/dθ from an "
             "(n_species, n_params) ndarray whose columns are ``param_names``, as a "
             "subsequent carry_sensitivities=True run would consume. This is the "
@@ -3062,8 +3067,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "primitive restore a species state TOGETHER WITH its θ-derivative — "
             "set_state()/restore_concentrations() alone drop the derivative, which "
             "is what blocked carrying sensitivities from a pre-equilibration into "
-            "a parameter scan (GH #81). An empty array with empty param_names "
-            "clears the pending seed.")
+            "a parameter scan (GH #81). ``time`` is the time at which the run that left "
+            "the seed ended, by default that of the seed already pending. An empty array "
+            "with empty param_names clears the pending seed.")
         .def_property_readonly("has_baseline_sensitivity_seed",
                                &bngsim::NetworkModel::has_baseline_sens_seed,
                                "True iff the IC baseline itself carries a dx/dθ — i.e. "
@@ -4295,11 +4301,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("row_flips", &bngsim::HeldRescheduleResult::row_flips)
         .def_readwrite("stops", &bngsim::HeldRescheduleResult::stops)
         .def_readwrite("same_stops", &bngsim::HeldRescheduleResult::same_stops)
-        .def_readwrite("may_place_timers", &bngsim::HeldRescheduleResult::may_place_timers);
+        .def_readwrite("may_place_timers", &bngsim::HeldRescheduleResult::may_place_timers)
+        .def_readwrite("start_jumps", &bngsim::HeldRescheduleResult::start_jumps)
+        .def_readwrite("start_triggers", &bngsim::HeldRescheduleResult::start_triggers);
     py::class_<bngsim::HeldPlan>(m, "HeldPlan")
         .def(py::init<>())
         .def_readwrite("branches", &bngsim::HeldPlan::branches)
         .def_readwrite("start_row_flips", &bngsim::HeldPlan::start_row_flips)
+        .def_readwrite("start_jumps", &bngsim::HeldPlan::start_jumps)
+        .def_readwrite("start_triggers", &bngsim::HeldPlan::start_triggers)
         .def_readwrite("start_over", &bngsim::HeldPlan::start_over)
         .def_readwrite("t_end", &bngsim::HeldPlan::t_end)
         .def_readwrite("instants", &bngsim::HeldPlan::instants)

@@ -71,14 +71,16 @@ Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vecto
       has_events(host.n_events() > 0), ends(ends), sched(plan, t0),
       as_written(integ, host, plan, sched, t0), guard(integ, host, plan, t_span),
       f(static_cast<std::size_t>(n)),
-      fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), began_at(t0), t_prev_row(t0) {
-}
+      fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), began_at(t0),
+      start_jumps(plan.start_jumps), t_prev_row(t0) {}
 
 RunEnd Loop::run() {
     start();
     RunEnd at{0, t0};
     as_written.row(0, t0);
     bool done = ends != nullptr && ends->on_row(0, t0);
+    if (!done)
+        jump_at_start();
     for (std::size_t i = 1; i < t_out.size() && !done; ++i) {
         host.tick();
         const double tout = t_out[i];
