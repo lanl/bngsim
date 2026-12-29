@@ -17,6 +17,10 @@ namespace bngsim::held {
 
 namespace {
 
+// How much of itself a value moves by where the state moves by a rounding error, at most: less than
+// a run's own error. One that moves by more steps there.
+constexpr double kNoStep = 1e-10;
+
 // Each event's crossing at the instant its trigger is read at, or a rounding error after it, or
 // none.
 std::vector<const HeldEventStop *> by_event(const std::vector<HeldEventStop> &stops,
@@ -164,9 +168,8 @@ std::optional<std::size_t> Firing::last_record() const {
     return at_.records->size() - 1;
 }
 
-double Firing::delay_of(int ei) {
-    const Event &ev = m_.event(ei);
-    const double d = ev.delay_expr_idx >= 0 ? m_.eval.evaluate(ev.delay_expr_idx) : ev.delay;
+// The delay `d` of event `ei`.
+double Firing::delay_of(int ei, double d) const {
     const double tol = 1e-9 * std::max(1.0, std::fabs(t_));
     if (!std::isfinite(d) || d < -tol)
         throw std::runtime_error("event '" + m_.name(ei) + "' fired at t=" + diag_number(t_) +
@@ -185,15 +188,21 @@ Execution Firing::execution(int ei, std::optional<std::size_t> armed_by, bool is
     one.hair_past = (is_cascade && writer_hair_past_) ||
                     (stop != nullptr && (stop->moved_from_crossing || stop->past_timer));
     const Event &ev = m_.event(ei);
-    if (at_.records != nullptr) {
-        one.x_at_trigger.assign(x_, x_ + m_.ns);
-        one.read_after = last_record();
-        one.b_at_trigger = branches_to_differentiate();
-    }
-    if (ev.use_values_from_trigger_time)
-        for (const auto &assigned : ev.assignments)
-            one.values.push_back(m_.eval.evaluate(assigned.second));
-    one.delay = delay_of(ei);
+    one.values = as_it_turned(one, [&](const double *x) {
+        if (at_.records != nullptr) {
+            one.x_at_trigger.assign(x, x + m_.ns);
+            one.read_after = last_record();
+            one.b_at_trigger = branches_to_differentiate();
+        }
+        std::vector<double> values;
+        if (ev.use_values_from_trigger_time)
+            for (const auto &assigned : ev.assignments)
+                values.push_back(m_.eval.evaluate(assigned.second));
+        values.push_back(ev.delay_expr_idx >= 0 ? m_.eval.evaluate(ev.delay_expr_idx) : ev.delay);
+        return values;
+    });
+    one.delay = delay_of(ei, one.values.back());
+    one.values.pop_back();
     if (run_.jumps.any_follow() && m_.resizes(ei) && ev.use_values_from_trigger_time)
         for (const auto &assigned : ev.assignments)
             one.bases.push_back(x_[assigned.first]);
@@ -321,10 +330,69 @@ bool Firing::step() {
     return true;
 }
 
+std::vector<double>
+Firing::as_it_turned(const Execution &one,
+                     const std::function<std::vector<double>(const double *)> &read) {
+    const std::vector<double> x = where_it_turned(one);
+    std::vector<double> here = read(x_);
+    if (x.empty())
+        return here;
+    m_.at(t_, x.data());
+    const std::vector<double> there = read(x.data());
+    m_.at(t_, x_);
+    for (std::size_t k = 0; k < here.size(); ++k)
+        if (!(std::fabs(there[k] - here[k]) <=
+              kNoStep * std::max(std::fabs(there[k]), std::fabs(here[k]))))
+            here[k] = there[k];
+    return here;
+}
+
+std::vector<double> Firing::where_it_turned(const Execution &one) {
+    const auto holds = [&] { // as it is written
+        return m_.eval.evaluate(m_.event(one.event_idx).trigger_expr_idx) > 0.5;
+    };
+    if (one.is_cascade || one.from_delay || !at_.on_crossing || holds())
+        return {};
+    // How far the crossing's rounding can have left what the trigger reads, in time, and the least
+    // that moves it.
+    double least = std::numeric_limits<double>::infinity();
+    double most = 0.0;
+    std::vector<double> f = residuals_.flows();
+    m_.at(t_, x_);
+    for (std::size_t sp = 0; sp < f.size(); ++sp)
+        if (written_[sp] != Triggers::UNTOUCHED || !std::isfinite(f[sp]))
+            f[sp] = 0.0;
+    for (const int sp : triggers_.reads(one.event_idx)) {
+        const double rate = sp >= 0 && sp < m_.ns ? f[static_cast<std::size_t>(sp)] : 0.0;
+        if (rate == 0.0)
+            continue;
+        const double reach = triggers_.clock_reach(x_[sp], rate, t_);
+        const double a_double = std::fabs(x_[sp] / rate);
+        least = std::min(least, std::numeric_limits<double>::epsilon() *
+                                    (a_double > 0.0 ? a_double : reach));
+        most = std::max(most, reach);
+    }
+    std::vector<double> x(f.size());
+    bool turned = false;
+    for (double dt = least; dt <= most && !turned; dt *= 2.0) {
+        for (std::size_t sp = 0; sp < x.size(); ++sp)
+            x[sp] = x_[sp] + dt * f[sp];
+        m_.at(t_, x.data());
+        turned = holds();
+    }
+    m_.at(t_, x_);
+    return turned ? x : std::vector<double>{};
+}
+
 double Firing::priority_of(const Execution &one) {
     const Event &ev = m_.event(one.event_idx);
-    const double p = ev.priority_expr_idx >= 0 ? m_.eval.evaluate(ev.priority_expr_idx)
-                                               : static_cast<double>(ev.priority);
+    const double p = ev.priority_expr_idx >= 0
+                         ? as_it_turned(one,
+                                        [&](const double *) -> std::vector<double> {
+                                            return {m_.eval.evaluate(ev.priority_expr_idx)};
+                                        })
+                               .front()
+                         : static_cast<double>(ev.priority);
     if (std::isnan(p))
         throw std::runtime_error("event '" + ev.id + "' has a priority that is NaN at t=" +
                                  diag_number(t_) + "; an event priority must be a number");
@@ -434,15 +502,17 @@ std::vector<double> Firing::values_of(const Execution &one) {
 void Firing::execute(const Execution &one) {
     const int ei = one.event_idx;
     writer_hair_past_ = one.hair_past;
-    std::vector<double> values = values_of(one);
-    triggers_.note_those_held(t_);
-    triggers_.note_those_off_their_value(ei, t_, holds_);
     std::vector<double> x_before;
     std::vector<double> b_before;
-    if (at_.records != nullptr) {
-        x_before.assign(x_, x_ + m_.ns);
-        b_before = branches_to_differentiate();
-    }
+    std::vector<double> values = as_it_turned(one, [&](const double *x) {
+        if (at_.records != nullptr) {
+            x_before.assign(x, x + m_.ns);
+            b_before = branches_to_differentiate();
+        }
+        return values_of(one);
+    });
+    triggers_.note_those_held(t_);
+    triggers_.note_those_off_their_value(ei, t_, holds_);
     note_writes(one, values);
     write_values(m_, ei, values, t_, x_, at_.on_after_fire);
     wrote_ = true;

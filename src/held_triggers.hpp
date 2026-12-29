@@ -269,6 +269,8 @@ class Triggers {
     bool reads_a_moving_species(int ei) const {
         return reads_a_moving_species_[static_cast<std::size_t>(ei)] != 0;
     }
+    // How far, in time, a clock at `xc` moving at `rate` can stand from where the schedule has it.
+    double clock_reach(double xc, double rate, double t) const;
     // Notes the clocks' rates, of the flows `f`, where the schedule takes a crossing of trigger
     // `ei`, for a clock an event stops before the trigger is read again.
     void note_rates_at_crossing(int ei, const std::vector<double> &f);
@@ -299,7 +301,6 @@ class Triggers {
     // which this one's rounding places a little later, or ended a rounding error before it.
     bool turns_at_once(int ei, double t0) const;
     void read_supports();
-    double clock_reach(double xc, double rate, double t) const;
     std::vector<double> clock_rates(int ei, double t, const double *x);
     double least_reach(int ei, double t, const double *x, const std::vector<double> &rates) const;
     bool read_with_clocks_moved(int ei, double t, const double *x, const std::vector<double> &rates,

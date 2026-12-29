@@ -568,7 +568,14 @@ contract's terms:
   re-reads (step 4), and set back after the batch: what an event assigns,
   its priority, its delay and the column jump read the switch at the crossing,
   and the run goes on from the slots as it holds them. An event at the start
-  reads `start_row_flips` so.
+  reads `start_row_flips` so. The state at a crossing is known to a rounding
+  error, so where a trigger that has turned true does not read true as written
+  there (`q >= c` with q a double short of c), what its event assigns, its priority
+  and its delay are read a rounding error further along the flow, at the first
+  place tried where it does (`Firing::where_it_turned`, #2060), and a value that
+  steps between the two is taken from there. For a comparison of a counter clock,
+  what a row reads at its crossing is told by whether it is strict
+  (`RootTables.true_on_threshold`), and not by the clock's rounding.
 - **G5**: at an instant, the columns jump (below).
 - **D2 (a)**: two instants a double apart are two instants. The second is
   applied where the run stands, with no step, so CVODES' `CV_TOO_CLOSE` never

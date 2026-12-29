@@ -91,7 +91,7 @@ class Firing {
     // ── The queue ───────────────────────────────────────────────────────────
     std::optional<std::size_t> last_record() const;
     Execution execution(int ei, std::optional<std::size_t> armed_by = {}, bool is_cascade = false);
-    double delay_of(int ei);
+    double delay_of(int ei, double d) const;
     void queue_the_risers(const std::vector<int> &risers);
     void queue_those_due();
     bool queue_the_strict_twins();
@@ -100,6 +100,17 @@ class Firing {
 
     // ── One of them ─────────────────────────────────────────────────────────
     bool step();
+    // The values `read` gives where the trigger of `one`, if it turned at this instant by itself,
+    // reads as it turned. `at (q >= c): S = piecewise(1, q >= c, 0)` sets 1 whichever side of `c`
+    // the rounding of the crossing has left q on. Where the trigger does not read true, the model
+    // is put a little further along the flow, at the first place of those it tries where it does,
+    // and a value that is another there is taken. A species an event has set at this instant stays
+    // there. `read` is given the state, and is called last with the one the values are of.
+    std::vector<double>
+    as_it_turned(const Execution &one,
+                 const std::function<std::vector<double>(const double *)> &read);
+    // That state, or empty for the one the run is in.
+    std::vector<double> where_it_turned(const Execution &one);
     double priority_of(const Execution &one);
     std::vector<std::size_t> next_in_order(bool a_jump_is_left);
     std::size_t draw(std::vector<std::size_t> equals);

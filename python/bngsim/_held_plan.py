@@ -900,16 +900,18 @@ class Planner:
         """Slot ``k``'s row reads. The switch can hold another value at a crossing
         itself than past it: the value before it (`time <= 2`, `time > 2` at 2), or one of its
         own (`time == 2`). A row there reads it, as in today's engine, and the run takes the
-        value past it there."""
+        value past it there. The probe reads a counter clock a rounding error to either side of
+        its threshold, so what a comparison of one is there is told by whether it is strict."""
         slot, probe = self.slots[k], self.probe
         timed = k in self.eng._sides_left
+        on_it = self.eng._tables.true_on_threshold.get(self.eng.slots[k].switch)
         for j in self._read_there(slot.times):
             t = slot.times[j]
             if not slot.touch[t] and _same(values[j + 1], values[j]):
                 continue
             if timed and self._just_taken(t):
                 continue
-            at_t = probe(t, k)
+            at_t = probe(t, k) if on_it is None else float(on_it)
             if not _same(at_t, values[j + 1]):
                 self.entries.row_reads.setdefault(t, []).append((k, at_t))
 
