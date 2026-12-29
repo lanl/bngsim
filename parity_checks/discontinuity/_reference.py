@@ -186,6 +186,9 @@ class Permitted:
     #: Text the refusal's message must hold, where its class alone is too broad
     #: (a refusal that is a plain SimulationError, as #1548's rest is).
     match: str = ""
+    #: Whether the values are one-sided derivatives, for the parameter increasing, that a run
+    #: must warn of where it returns them (the contract's D20).
+    one_sided: bool = False
 
 
 #: ``permits(params, sens) -> Permitted | None``.

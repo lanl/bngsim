@@ -748,6 +748,84 @@ parameter of its own, within half that nudge of each other:
 A species near steady state whose production reads the bumped parameter can
 also be refused here, even though its reading is a true jump.
 
+### A delay of zero, and other switch times that fall together, on `switches="held"`
+
+A delay is often a fitted parameter with a lower bound of 0. At 0, the switch it
+moves falls on the switch, the event or the start of the run that it is counted
+from. The solution then has a kink: its slope for a longer delay is one number, and
+its slope for a shorter one is another.
+
+`Simulator(model, switches="held")` always returns the slope for the parameter
+*increasing*. It raises `bngsim.OneSidedSensitivityWarning` and lists the column in
+`result.one_sided_sensitivities`. That is the side a fit can use where a delay is on
+its lower bound of 0. Where a parameter is on its *upper* bound, a step can only go
+the other way, and the slope returned is not the one for that step. A column whose
+two sides are equal is an ordinary derivative, and is not listed.
+
+It does this where:
+
+- two or more switch times fall together, on `time`, on a counter species that runs
+  at a constant rate, or on the steps of a table over either one. Each may have
+  parameters of its own;
+- a switch time falls on the start of the run, as with `time >= lag` at `lag = 0` in
+  a run from 0;
+- a switch time falls on the event that sets it, as with `time >= T_dose + lag` at
+  `lag = 0`, where the event writes `T_dose = time`;
+- a switch time falls where two runs meet, with `carry_sensitivities=True`, and you
+  gave a dose or changed a parameter between the two.
+
+**Today's engine gives no warning in the last three cases.** It returns 0 in the first
+two of them, and the slope for a shorter delay in the last. If a fitted switch time can
+reach one of these places, use `switches="held"`, or keep its bound a little away from
+that value.
+
+Four things to know when you read the result:
+
+- Each run lists what it met itself. If you run a protocol in parts, with
+  `carry_sensitivities=True`, look at the list of every part.
+- A row exactly on a switch time reports the values just after the switch, and their
+  slopes.
+- Two times that are equal on paper can differ in the last digit, as `0.1 + 0.2` and
+  `0.3` do. They then count as two times, one after the other, and no column is listed.
+  Write the two times in the same way where you can. A switch on `time` beside one on a
+  counter species that runs at a rate other than 1 can differ like this too.
+- Where two runs meet on a switch time, and what you change between them moves the switch
+  away from that time, no column is listed, and the slope is the one for a shorter delay.
+  An infusion that is on while a counter is below `dur` is an example, if each run is
+  exactly `dur` long and you set the counter back to 0 between runs. Keep `dur` a little
+  away from the length of the run there.
+
+These are refused by name on `switches="held"`:
+
+- a switch time that falls on a crossing of the state, or on another event, where the
+  parameter parts the two and the order matters;
+- a parameter that moves an event off the start of the run, or off the event that
+  sets its time;
+- a time that one comparison works out from two, such as `time > max(c, e)` at
+  `c = e`;
+- where two runs meet with a dose between them, a parameter that moves one switch
+  later and another one earlier.
+
+### Crossings that nearly fall together
+
+A crossing of the state, such as `X > threshold`, is found only as closely as the run
+follows X. Where it falls very close to a switch time, an event or another crossing of
+the state, the run's own error can put the two in the wrong order. The species are not
+affected by more than that error. The sensitivities can be, where the order matters:
+the slope is then the one for the wrong order.
+
+- `switches="held"` refuses such a column where it can tell that the order is in
+  doubt, but it cannot always tell. In our tests, at `rtol` of 5e-7 or looser, some
+  crossings less than about 2e-5 time units apart were taken in the wrong order with
+  no message.
+- Today's engine repeats the run at a tighter tolerance where two crossings are that
+  close, and refuses the columns if the order is not confirmed.
+
+The remedy is a tighter tolerance. The cases we know of all come out in the right
+order at `rtol=1e-8`. If two crossings in your model may fall this close together,
+compare the sensitivities at your tolerance with those at `rtol=1e-9`. A slope that
+changes by much more than the tolerance is a sign of a wrong order.
+
 ### An event at the same time as a switch
 
 An event at the same fitted time as a switch, such as a dose at `tau` beside

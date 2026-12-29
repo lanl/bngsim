@@ -356,8 +356,8 @@ def table_step_switch_time():
 def table_kink_switch_time():
     """``Y' = r·gate·g``, with gate 0.25 before ``tau`` and 1 from it, and the step
     table g 0.5 before 3 and 1 from 3. Past tau, dY/dtau = -0.75·r·g(tau): -0.375
-    for tau < 3 and -0.75 for tau > 3. At tau = 3 the two sides differ, so the
-    column has no value there and a refusal is owed."""
+    for tau < 3 and -0.75 for tau > 3. At tau = 3 the two sides differ, and the
+    value here is the one for tau increasing (the contract's D20)."""
 
     def G(x):  # the integral of g from 0
         return 0.5 * np.minimum(x, 3.0) + np.maximum(x - 3.0, 0.0)
@@ -369,15 +369,17 @@ def table_kink_switch_time():
         g_tau = 1.0 if tau >= 3.0 else 0.5
         return {"Y()": Y}, {("Y()", "tau"): -0.75 * r * g_tau * on}
 
-    def owes(p, sens):
-        if sens and abs(p["tau"] - 3.0) <= 4 * np.spacing(3.0):
-            return Owed(
+    def permits(p, sens):
+        if sens and p["tau"] == 3.0:
+            return Permitted(
                 "tau sits on the table's breakpoint, where dY/dtau is -0.375 from below "
-                "and -0.75 from above"
+                "and -0.75 from above",
+                TIE_REFUSAL,
+                one_sided=True,
             )
         return None
 
-    return ClosedForm(fn, lambda p: (p["tau"], 3.0), owes=owes)
+    return ClosedForm(fn, lambda p: (p["tau"], 3.0), permits=permits)
 
 
 def parked_zero_window(a0: float = 10.0):
@@ -836,9 +838,10 @@ def coincident_time(interacting: bool, x0: float = 10.0):
     """``X -> Y`` at ``k0 + d1*[t>c1] + d2*[t>c2]`` (additive), or at
     ``k0 + d1*[t>c1 && t>c2]`` (interacting). At c1 = c2 the additive law's
     columns exist: each switch adds its own term, so the order of the two does
-    not matter. The interacting law's do not: dX/dc1 is 0 from below and
-    X*d1 from above, so a run owes a refusal of the c columns there, and may
-    decline them an ulp from it."""
+    not matter. The interacting law's are one-sided: dX/dc1 is 0 from below and
+    X*d1 from above. The value here is the one from above, for c1 increasing
+    (the contract's D20). A run may decline the c columns there, as today's
+    engine does, and an ulp from it."""
 
     def fn(p, t, side):
         k0, d1, c1, c2 = p["k0"], p["d1"], p["c1"], p["c2"]
@@ -850,8 +853,8 @@ def coincident_time(interacting: bool, x0: float = 10.0):
             dE = {
                 "k0": t,
                 "d1": np.where(on, t - m, 0.0),
-                "c1": np.where(on & (c1 > c2), -d1, 0.0),
-                "c2": np.where(on & (c2 > c1), -d1, 0.0),
+                "c1": np.where(on & (c1 >= c2), -d1, 0.0),
+                "c2": np.where(on & (c2 >= c1), -d1, 0.0),
             }
         else:
             d2 = p["d2"]
@@ -865,25 +868,22 @@ def coincident_time(interacting: bool, x0: float = 10.0):
             }
         return _xy_witness(p, t, E, dE, x0)
 
-    def owes(p, sens):
-        if interacting and p["d1"] != 0 and p["c1"] == p["c2"] and {"c1", "c2"} & set(sens):
-            return Owed(
-                "both switches turn the one term on at the same instant: dX/dc1 is 0 from "
-                "below and X*d1 from above, so it has no value"
-            )
-        return None
-
     def permits(p, sens):
-        if (
-            interacting
-            and p["d1"] != 0
-            and _near_tie(p["c1"], p["c2"])
-            and {"c1", "c2"} & set(sens)
-        ):
-            return Permitted("an ulp from a tie at which the c columns have no value", TIE_REFUSAL)
+        c1, c2 = p["c1"], p["c2"]
+        if not (interacting and p["d1"] != 0 and {"c1", "c2"} & set(sens)):
+            return None
+        if c1 == c2:
+            return Permitted(
+                "both switches turn the one term on at the same instant: dX/dc1 is 0 from "
+                "below and X*d1 from above",
+                TIE_REFUSAL,
+                one_sided=True,
+            )
+        if _near_tie(c1, c2):
+            return Permitted("an ulp from a tie at which the c columns are one-sided", TIE_REFUSAL)
         return None
 
-    return ClosedForm(fn, lambda p: (p["c1"], p["c2"]), owes=owes, permits=permits)
+    return ClosedForm(fn, lambda p: (p["c1"], p["c2"]), permits=permits)
 
 
 def coincident_state(x0: float = 10.0):

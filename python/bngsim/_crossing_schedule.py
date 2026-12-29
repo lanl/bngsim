@@ -5269,10 +5269,11 @@ def _evaluate_schedule_inner(
         frozenset(sens_params) if sens_params is not None else None
     )
 
-    # Evaluate IC parameter derivatives at t_start (only when t_ref == t_start
+    # Evaluate IC parameter derivatives at t_start (only when t_ref == t_start, or the
+    # double before it, where the crossings asked for are to have those on t_ref as well,
     # and the species has not been moved away from its initial baseline).
     ic_vals: dict[int, dict[str, float]] = {}
-    if sched.ic_derivs and t_ref == t_start:
+    if sched.ic_derivs and math.nextafter(t_ref, -math.inf) <= t_start <= t_ref:
         saved = bool(getattr(core, "ic_baseline_saved", False))
         if not saved:
             live = list(core.get_state()) if state is None else [float(x) for x in state]

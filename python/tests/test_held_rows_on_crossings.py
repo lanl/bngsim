@@ -23,6 +23,7 @@ import warnings
 import bngsim
 import numpy as np
 import pytest
+from bngsim._exceptions import OneSidedSensitivityWarning
 
 RTOL, ATOL = 1e-10, 1e-12
 
@@ -108,11 +109,19 @@ def test_a_row_on_a_clock_switch_reads_the_branch_it_has_there():
 @pytest.mark.parametrize("sens", [False, True], ids=["plain", "sens"])
 def test_the_first_row_reads_the_branch_a_switch_has_at_the_start(op, at_0, sens):
     """``piecewise(3, time op 0, 1)`` at t = 0: the run starts on the branch
-    past 0, and the first row read it."""
+    past 0, and the first row read it. T is on the start, and its column is
+    the one for T increasing (the live engine's is 0)."""
     text = f"species S1, X; X = 0; T = 0\nS1 := piecewise(3, time {op} T, 1)\nJ0: -> X; S1\n"
-    out = {sw: _run(text, sw, [0.0, 1.0, 2.0], ["T"] if sens else None) for sw in ("held", "live")}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", OneSidedSensitivityWarning)
+        out = {
+            sw: _run(text, sw, [0.0, 1.0, 2.0], ["T"] if sens else None) for sw in ("held", "live")
+        }
     assert out["held"].species[0, 0] == at_0
-    _assert_same(out, sens)
+    _assert_same(out)
+    if sens:
+        later = -2.0 if op == ">" else 2.0
+        assert out["held"].sensitivities[:, 1, 0].tolist() == [0.0, later, later]
 
 
 def test_a_row_that_ends_a_run_on_a_crossing_reads_the_branch_it_has_there():

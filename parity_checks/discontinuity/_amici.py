@@ -438,6 +438,11 @@ def point_out(case, p) -> str | None:
         o = owed(case.values(p.row), p.sens)
         if o is not None:
             return f"owes a refusal ({o.refusal}): AMICI has none to give"
+    permitted = getattr(case.reference, "permitted", None)
+    if permitted is not None:
+        o = permitted(case.values(p.row), p.sens)
+        if o is not None and o.one_sided:
+            return "one-sided columns: AMICI does not say which side it gives"
     return None
 
 

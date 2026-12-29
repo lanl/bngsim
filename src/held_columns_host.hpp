@@ -52,6 +52,10 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
 
     [[noreturn]] void refuse_columns(double t, const std::vector<int> &at_a_tie,
                                      const std::vector<int> &no_tau) override;
+    void note_one_sided(double t, const std::vector<int> &columns) override {
+        one_sided_.push_back({t, columns, std::vector<int>(columns.size(), 1)});
+    }
+    const std::vector<Result::OneSidedSwitch> &one_sided() const { return one_sided_; }
 
     // ── Rooted surfaces ─────────────────────────────────────────────────────
 
@@ -142,8 +146,9 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     const std::vector<std::string> names_;
     HeldRootRuntime *roots_;
     int n_;
-    std::optional<bool> events_move_triggers_; // once asked
-    std::map<int, Flags> flags_;               // of the events asked of
+    std::vector<Result::OneSidedSwitch> one_sided_; // in the order of their times
+    std::optional<bool> events_move_triggers_;      // once asked
+    std::map<int, Flags> flags_;                    // of the events asked of
     Flags find_flags(int event) const;
 };
 

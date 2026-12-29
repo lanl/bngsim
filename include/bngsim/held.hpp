@@ -289,6 +289,9 @@ struct HeldRescheduleResult {
     std::vector<HeldFlip> row_flips;
     // Whether the run may place the plan's timers itself at the fires after this one (HeldTimer).
     bool may_place_timers = false;
+    // HeldPlan::start_jumps and start_triggers at t_now, of the switches the events moved.
+    std::vector<HeldFlip> start_jumps;
+    std::vector<std::vector<double>> start_triggers;
 };
 
 // `placed`: the events after whose fires the run has placed the timers itself, since the last
@@ -315,6 +318,15 @@ struct HeldPlan {
     // at the start differs from `branches`, the side after it (`time > 0` at
     // 0).
     std::vector<HeldFlip> start_row_flips;
+    // In a run with columns that begins on a crossing of its switches that some column moves: each
+    // slot that crosses there, with the value it has before it does and its τ. `branches` has the
+    // value after it.
+    std::vector<HeldFlip> start_jumps;
+    // In a replan's: the τ of each crossing at its start that turns an event's trigger.
+    std::vector<std::vector<double>> start_triggers;
+    // Whether the run goes on from the one that left its columns, which has taken what crosses at
+    // the start already. It takes start_jumps again only where they are not what they were then.
+    bool goes_on = false;
     // Where the run goes on from another, a time by which the crossings that run ended on are over,
     // as a counter clock's rounding has them here again.
     double start_over = -std::numeric_limits<double>::infinity();

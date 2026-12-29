@@ -52,12 +52,29 @@ bool moves_columns(const Integrator &integ, double t, const std::vector<HeldFlip
     return false;
 }
 
+std::vector<double> flows_with(Integrator &integ, Host &host, double t, const double *x,
+                               const std::vector<HeldFlip> &flips,
+                               const std::vector<HeldFlip> &back) {
+    const auto set = [&](const std::vector<HeldFlip> &to) {
+        host.flip(to);
+        bool dep_rhs = false;
+        host.update_dependents(t, x, dep_rhs);
+        integ.parameters_changed();
+    };
+    set(flips);
+    std::vector<double> f(static_cast<std::size_t>(integ.size()), 0.0);
+    integ.flows(t, x, f.data());
+    set(back);
+    return f;
+}
+
 std::vector<double> Jump::after(double t, const double *x, const std::vector<double> &f_after,
                                 const std::vector<int> &extra_at_a_tie,
                                 const std::vector<int> &extra_no_tau) {
     std::vector<double> s = s_before_;
     std::vector<int> at_a_tie;
     std::vector<int> no_tau;
+    std::vector<int> one_sided;
     for (int j = 0; j < nc_; ++j) {
         if (contains(extra_no_tau, j)) {
             no_tau.push_back(j);
@@ -67,7 +84,7 @@ std::vector<double> Jump::after(double t, const double *x, const std::vector<dou
             at_a_tie.push_back(j);
             continue;
         }
-        std::map<double, std::vector<std::size_t>> groups;
+        Groups groups;
         bool finite = true;
         bool moved = false;
         for (std::size_t k = 0; k < flips_.after.size(); ++k) {
@@ -88,16 +105,23 @@ std::vector<double> Jump::after(double t, const double *x, const std::vector<dou
             continue;
         const double *sj = s_before_.data() + static_cast<std::size_t>(j) * n_;
         std::vector<double> got;
-        if (groups.size() == 1) {
+        if (groups.size() == 1 && place_ != FlipsAt::kStart) {
             got = step(sj, f_before_, f_after, groups.begin()->first);
-        } else if (!both_orders(t, x, sj, groups, f_after, got)) {
-            at_a_tie.push_back(j);
-            continue;
+        } else {
+            const Sides sides = both_orders(t, x, sj, groups, f_after, got);
+            if (sides == Sides::kRefused) {
+                at_a_tie.push_back(j);
+                continue;
+            }
+            if (sides == Sides::kApart)
+                one_sided.push_back(j);
         }
         std::copy(got.begin(), got.end(), s.begin() + static_cast<std::ptrdiff_t>(j * n_));
     }
     if (!at_a_tie.empty() || !no_tau.empty())
         host_.columns().refuse_columns(t, at_a_tie, no_tau);
+    if (!one_sided.empty() && place_ != FlipsAt::kGoneOver)
+        host_.columns().note_one_sided(t, one_sided);
     return s;
 }
 
@@ -120,30 +144,21 @@ bool Jump::flows_on(double t, const double *x, const std::vector<std::size_t> &o
         std::vector<HeldFlip> set = flips_.before;
         for (std::size_t k : on)
             set[k].value = flips_.after[k].value;
-        host_.flip(set);
-        bool dep_rhs = false;
-        host_.update_dependents(t, x, dep_rhs);
-        integ_.parameters_changed();
-        std::vector<double> got(n_, 0.0);
-        integ_.flows(t, x, got.data());
-        host_.flip(flips_.after);
-        host_.update_dependents(t, x, dep_rhs);
-        integ_.parameters_changed();
-        hit = partial_.emplace(on, std::move(got)).first;
+        hit = partial_.emplace(on, flows_with(integ_, host_, t, x, set, flips_.after)).first;
     }
     f = hit->second;
-    return std::all_of(f.begin(), f.end(), [](double v) { return std::isfinite(v); });
+    return all_finite(f);
 }
 
-bool Jump::both_orders(double t, const double *x, const double *s,
-                       const std::map<double, std::vector<std::size_t>> &groups,
-                       const std::vector<double> &f_after, std::vector<double> &got) {
+std::vector<double> Jump::in_order(double t, const double *x, const double *s, const Groups &groups,
+                                   const std::vector<double> &f_after, bool increasing,
+                                   std::vector<double> &scale, std::vector<std::size_t> &terms) {
     std::vector<std::pair<double, const std::vector<std::size_t> *>> order;
     for (const auto &[tau, members] : groups)
         order.emplace_back(tau, &members);
-    std::vector<double> scale(n_, 0.0);
-    std::vector<std::size_t> terms(n_, 0);
-    auto count = [&](const std::vector<double> &f, double tau) {
+    if (!increasing)
+        std::reverse(order.begin(), order.end());
+    const auto count = [&](const std::vector<double> &f, double tau) {
         for (std::size_t i = 0; i < n_; ++i) {
             const double term = std::fabs(f[i] * tau);
             if (term != 0.0) {
@@ -152,42 +167,48 @@ bool Jump::both_orders(double t, const double *x, const double *s,
             }
         }
     };
-    auto compose = [&](bool ascending, std::vector<double> &out) {
-        out.assign(s, s + n_);
-        std::vector<double> f_prev = f_before_;
-        std::vector<std::size_t> on;
-        const std::size_t m = order.size();
-        for (std::size_t g = 0; g < m; ++g) {
-            const auto &[tau, members] = order[ascending ? g : m - 1 - g];
-            on.insert(on.end(), members->begin(), members->end());
-            std::sort(on.begin(), on.end());
-            std::vector<double> f_next;
-            if (g + 1 == m) {
-                f_next = f_after;
-            } else if (!flows_on(t, x, on, f_next)) {
-                return false;
-            }
+    std::vector<double> out(s, s + n_);
+    std::vector<double> f_prev = f_before_;
+    std::vector<std::size_t> on;
+    for (std::size_t g = 0; g < order.size(); ++g) {
+        double tau = order[g].first;
+        if (place_ == FlipsAt::kStart)
+            tau = increasing ? std::max(tau, 0.0) : std::min(tau, 0.0);
+        on.insert(on.end(), order[g].second->begin(), order[g].second->end());
+        std::sort(on.begin(), on.end());
+        std::vector<double> f_next;
+        if (g + 1 == order.size())
+            f_next = f_after;
+        else if (!flows_on(t, x, on, f_next))
+            return {};
+        if (tau != 0.0) {
             count(f_prev, tau);
             count(f_next, tau);
             out = step(out.data(), f_prev, f_next, tau);
-            f_prev = std::move(f_next);
         }
-        return true;
-    };
-    std::vector<double> up;
-    std::vector<double> down;
-    if (!compose(true, up) || !compose(false, down))
-        return false;
-    for (std::size_t i = 0; i < n_; ++i) {
+        f_prev = std::move(f_next);
+    }
+    return out;
+}
+
+Jump::Sides Jump::both_orders(double t, const double *x, const double *s, const Groups &groups,
+                              const std::vector<double> &f_after, std::vector<double> &got) {
+    std::vector<double> scale(n_, 0.0);
+    std::vector<std::size_t> terms(n_, 0);
+    std::vector<double> up = in_order(t, x, s, groups, f_after, true, scale, terms);
+    const std::vector<double> down = in_order(t, x, s, groups, f_after, false, scale, terms);
+    bool same = !up.empty() && !down.empty();
+    for (std::size_t i = 0; same && i < n_; ++i) {
         crossing::Sum diff;
         diff.value = up[i] - down[i];
         diff.scale = scale[i] + 2.0 * std::fabs(s[i]);
         diff.terms = terms[i] + (s[i] != 0.0 ? 2 : 0);
-        if (!crossing::zero_to_within_rounding(diff))
-            return false;
+        same = crossing::zero_to_within_rounding(diff);
     }
+    if (!same && (up.empty() || !flips_.surfaces.empty()))
+        return Sides::kRefused;
     got = std::move(up);
-    return true;
+    return same ? Sides::kSame : Sides::kApart;
 }
 
 namespace {

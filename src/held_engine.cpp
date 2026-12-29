@@ -59,26 +59,27 @@
 namespace bngsim::held {
 
 RunEnd run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out,
-           Ends *ends) {
-    return t_out.empty() ? RunEnd{} : Loop(integ, host, plan, t_out, ends).run();
+           Ends *ends, const std::vector<double> *before_jump) {
+    return t_out.empty() ? RunEnd{} : Loop(integ, host, plan, t_out, ends, before_jump).run();
 }
 
 Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out,
-           Ends *ends)
+           Ends *ends, const std::vector<double> *before_jump)
     : integ(integ), host(host), plan(plan), t_out(t_out), t0(t_out.front()), t_last(t_out.back()),
       t_plan(std::max(t_last, plan.t_end)), t_span((t_last > t0) ? (t_last - t0) : 1.0),
       n(integ.size()), nc(integ.columns()), has_roots(host.n_roots() > 0),
       has_events(host.n_events() > 0), ends(ends), sched(plan, t0),
       as_written(integ, host, plan, sched, t0), guard(integ, host, plan, t_span),
       f(static_cast<std::size_t>(n)),
-      fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), began_at(t0), t_prev_row(t0) {
-}
+      fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), began_at(t0),
+      start_jumps(plan.start_jumps), before_last_jump(before_jump), t_prev_row(t0) {}
 
 RunEnd Loop::run() {
     start();
     RunEnd at{0, t0};
     as_written.row(0, t0);
     bool done = ends != nullptr && ends->on_row(0, t0);
+    jump_at_start(); // where the run ends on that row too: a run may go on from it
     for (std::size_t i = 1; i < t_out.size() && !done; ++i) {
         host.tick();
         const double tout = t_out[i];
@@ -86,11 +87,34 @@ RunEnd Loop::run() {
             go_by_crossings(tout);
         else
             go_by_stops(tout);
-        at = RunEnd{static_cast<int>(i), ended_at.value_or(tout)};
+        at.row = static_cast<int>(i);
+        at.t = ended_at.value_or(tout);
         as_written.row(at.row, at.t);
         done = (ends != nullptr && ends->on_row(at.row, at.t)) || ended_at;
     }
+    if (nc > 0)
+        say_last_jump(at);
     return at;
+}
+
+void Loop::note_jump(double t, bool alone, const std::vector<double> &before) {
+    const bool another = host.one_instant(last_jump.t, t); // one instant, and two jumps
+    last_jump.alone = alone && !another;
+    last_jump.t = t;
+    last_jump.before = last_jump.alone ? before : std::vector<double>{};
+}
+
+void Loop::say_last_jump(RunEnd &at) const {
+    if (host.one_instant(last_jump.t, at.t)) {
+        at.knows_jump = last_jump.alone;
+        at.before_jump = last_jump.before;
+    } else if (plan.goes_on && at.t == t0) { // still where the last run ended
+        at.knows_jump = before_last_jump != nullptr;
+        if (at.knows_jump)
+            at.before_jump = *before_last_jump;
+    } else {
+        at.knows_jump = true;
+    }
 }
 
 bool Loop::ends_at(double t, double tout) {

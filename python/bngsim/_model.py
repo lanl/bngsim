@@ -519,7 +519,7 @@ class Model:
         # puts back the state AND its θ-derivative; a state restored without it
         # would be re-seeded as a fresh start (∂x(0)/∂θ = 0), which is wrong
         # rather than approximate. Labels with no seed are simply absent.
-        self._named_sens_seeds: dict[str, tuple[np.ndarray, list[str]]] = {}
+        self._named_sens_seeds: dict[str, tuple[np.ndarray, list[str], Any]] = {}
         # Issue #1463: the labels whose snapshot is a state an SSA/PSA run left,
         # whose concentration species in a moving compartment hold counts over
         # the load-time size (NetworkModel::ssa_counts_stored), so a restore
@@ -2061,7 +2061,8 @@ class Model:
         # Issue #81: and each snapshot's dx/dθ, so the clone's restore is as
         # faithful as the parent's (the live/baseline seeds ride the C++ clone).
         m._named_sens_seeds = {
-            k: (s.copy(), list(names)) for k, (s, names) in self._named_sens_seeds.items()
+            k: (s.copy(), list(names), end)
+            for k, (s, names, end) in self._named_sens_seeds.items()
         }
         m._named_ssa_counts = set(self._named_ssa_counts)  # issue #1463
         m._named_advanced = set(self._named_advanced)  # issue #1528
@@ -2640,6 +2641,7 @@ class Model:
             self._named_sens_seeds[key] = (
                 np.array(core.pending_sensitivity_seed(), dtype=np.float64),
                 list(core.pending_sensitivity_seed_param_names),
+                core.pending_sensitivity_seed_end,
             )
         else:
             self._named_sens_seeds.pop(key, None)
@@ -2729,8 +2731,8 @@ class Model:
             self._ic_write_log.add("*")
         seeded = self._named_sens_seeds.get(key)
         if seeded is not None:
-            seed, names = seeded
-            self._core.set_pending_sensitivity_seed(seed, names)
+            seed, names, end = seeded
+            self._core.set_pending_sensitivity_seed(seed, names, end)
             # The restored state is a θ-dependent initial condition: fresh-start
             # seeding would be wrong, so keep the "needs carry_sensitivities" arm.
             self._core.ic_state_dirty = True

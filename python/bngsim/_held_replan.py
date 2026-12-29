@@ -703,6 +703,8 @@ def compare(t_now: float, kept, instants, full) -> None:
         ("immediate flips", lambda r: tuple(map(_flip, r.immediate_flips))),
         ("row flips", lambda r: tuple(map(_flip, r.row_flips))),
         ("clocks", lambda r: _clocks(r.clocks)),
+        ("jumps at its start", lambda r: tuple(map(_flip, r.start_jumps))),
+        ("triggers at its start", lambda r: r.start_triggers),
     )
     for name, read in parts:
         a, b = read(kept), read(full)

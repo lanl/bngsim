@@ -25,14 +25,26 @@ namespace bngsim::held {
 // comoving frame moves with.
 bool moves_columns(const Integrator &integ, double t, const std::vector<HeldFlip> &flips);
 
-// The columns' jump where switches flip and no event fires (G5, G7 step 6, D12).
+// Where switches flip. Of a crossing on the run's start, a run sees only the parameter values that
+// move it past the start: with the others it is over before the run begins, and changes nothing. A
+// crossing at the time of the event that sets its switch's time is the same. Gone over: as on the
+// way, where the caller notes which columns are one-sided.
+enum class FlipsAt { kOnTheWay, kStart, kGoneOver };
+
+// The columns' jump where switches flip and no event fires (G5, G7 step 6, D12, D20).
+//
+// A column that moves the crossings of an instant apart puts them in one order where its parameter
+// increases, and in the other where it decreases. Where the two leave it different, its slope has
+// two sides. Where all are crossings of the time or of a counter clock, whose times are known on
+// each side, it takes the side of its parameter increasing, and is noted as one-sided. The time
+// the state crosses at can itself turn on the order, and that column is refused.
 class Jump {
   public:
     // `s_before` and `f_before` are the columns and the flows on the branches before `flips`.
     Jump(Integrator &integ, Host &host, const Flips &flips, const std::vector<double> &s_before,
-         const std::vector<double> &f_before)
+         const std::vector<double> &f_before, FlipsAt place = FlipsAt::kOnTheWay)
         : integ_(integ), host_(host), flips_(flips), n_(static_cast<std::size_t>(integ.size())),
-          nc_(integ.columns()), s_before_(s_before), f_before_(f_before) {}
+          nc_(integ.columns()), s_before_(s_before), f_before_(f_before), place_(place) {}
 
     // The columns after, `f_after` the flows there. Refuses those with no derivative, the ones
     // listed among them.
@@ -45,9 +57,18 @@ class Jump {
                              const std::vector<double> &f_b, double tau) const;
     bool flows_on(double t, const double *x, const std::vector<std::size_t> &on,
                   std::vector<double> &f);
-    bool both_orders(double t, const double *x, const double *s,
-                     const std::map<double, std::vector<std::size_t>> &groups,
-                     const std::vector<double> &f_after, std::vector<double> &got);
+    // The flips a column moves alike, by their τ in it.
+    using Groups = std::map<double, std::vector<std::size_t>>;
+    // The column `s` after `groups`, taken in the order they cross where its parameter increases,
+    // or decreases. Empty where a flow between them is not finite. Each term it is summed from is
+    // counted in `scale` and `terms`.
+    std::vector<double> in_order(double t, const double *x, const double *s, const Groups &groups,
+                                 const std::vector<double> &f_after, bool increasing,
+                                 std::vector<double> &scale, std::vector<std::size_t> &terms);
+    // How a column comes out of the two orders. Refused: neither gives it a value to take.
+    enum class Sides { kSame, kApart, kRefused };
+    Sides both_orders(double t, const double *x, const double *s, const Groups &groups,
+                      const std::vector<double> &f_after, std::vector<double> &got);
     Integrator &integ_;
     Host &host_;
     const Flips &flips_;
@@ -55,8 +76,15 @@ class Jump {
     int nc_;
     const std::vector<double> &s_before_;
     const std::vector<double> &f_before_;
+    const FlipsAt place_;
     std::map<std::vector<std::size_t>, std::vector<double>> partial_;
 };
+
+// The flows at (t, x) with the slots of `flips` at the values given, and every slot that follows
+// from them. They are then set as `back` has them.
+std::vector<double> flows_with(Integrator &integ, Host &host, double t, const double *x,
+                               const std::vector<HeldFlip> &flips,
+                               const std::vector<HeldFlip> &back);
 
 // Issue #2377 (D8's owed case): at a restart (t, x) whose flows `f` are
 // finite, a column whose right-hand side is not finite there while the column

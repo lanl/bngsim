@@ -162,7 +162,8 @@ def _psa_diagnostics_from_core(ssa_diag: Any) -> dict[str, Any]:
 
 
 def _one_sided_from_core(core: Any, columns: list[str]) -> list[tuple[float, dict[str, str]]]:
-    """The core's one-sided switch records, by parameter name (issue #1822)."""
+    """The core's one-sided switch records, by the name of the column's parameter, or of the
+    species whose initial value it is for (issue #1822)."""
     out: list[tuple[float, dict[str, str]]] = []
     for t, cols, directions in getattr(core, "one_sided_switches", ()):
         named = {
@@ -207,28 +208,36 @@ def _merge_one_sided(results: Iterable[Any]) -> list[tuple[float, dict[str, str]
     return sorted(by_t.items())
 
 
-def _warn_one_sided(entries: list[tuple[float, dict[str, str]]], *, note: bool = True) -> None:
-    """Warn of each one-sided entry, and record it with the run (issue #1703)
+def _warn_one_sided(result: Any, *, note: bool = True) -> None:
+    """Warn of each one-sided entry of *result*, and record it with the run (issue #1703)
     unless *note* is False: a batch row held its warning and recorded it on
     its own thread, and the caller's thread gives the warning alone."""
+    entries = result._one_sided_sensitivities
     if not entries:
         return
     held = getattr(_HELD, "on", False)
     from bngsim._exceptions import OneSidedSensitivityWarning
 
+    start = float(result._time[0]) if len(result._time) else None
     for t, named in entries:
         which = ", ".join(f"'{p}' {direction}" for p, direction in named.items())
+        why = (
+            f"the run starts on a switch time, t={t:.6g}. A step of a parameter that moves the "
+            "switch later leaves it for this run to take, and a step that moves it before the "
+            "start does not"
+            if t == start
+            else f"two or more switch times, or a switch time and the event that sets it, fall "
+            f"together at t={t:.6g}. A step of a parameter that moves them apart puts them in "
+            "one order, and a step the other way in the other order, and here the order matters"
+        )
         _notices.warn(
-            f"Forward sensitivity: the switch time at t={t:.6g} shares its instant with "
-            "another that no requested parameter moves alone, and a rate law composes the "
-            "two, so the run sits on a kink in the parameters that move this switch apart "
-            "from the other. Their columns are one-sided derivatives, each for a step in the "
-            f"direction that delays this switch past the other: {which}. With sigma = t0 + "
-            "t_delta on a bound t_delta >= 0 that is the feasible side; bngsim cannot see "
-            "the bound, so check the direction against it. In the other direction the "
-            "derivative is another number, which bngsim does not compute. "
-            "Every other column is an ordinary derivative. "
-            "Result.one_sided_sensitivities lists these.",
+            f"Forward sensitivity: {why}. So the slope has one value for the parameter "
+            "increasing and another for it decreasing. These columns are one-sided "
+            f"derivatives, each for a step in the direction given: {which}. bngsim does not "
+            "compute the other side. Where the parameter is on a bound of a fit, check that "
+            "the bound lets it move this way: for a delay on its lower bound of 0, "
+            "'increasing' is the side a fit can use. Every other column is an ordinary "
+            "derivative. Result.one_sided_sensitivities lists these.",
             OneSidedSensitivityWarning,
             code="sens.one_sided",
             stacklevel=_notices.OUTSIDE,
@@ -496,8 +505,6 @@ class Result:
             else:
                 self._sensitivities = np.empty((0, 0, 0))
                 self._sensitivity_params = []
-            self._one_sided_sensitivities = _one_sided_from_core(core, self._sensitivity_params)
-            _warn_one_sided(self._one_sided_sensitivities)
 
             # IC sensitivity data
             if hasattr(core, "n_sens_ic_species") and core.n_sens_ic_species > 0:
@@ -506,6 +513,10 @@ class Result:
             else:
                 self._sensitivities_ic = np.empty((0, 0, 0))
                 self._sensitivity_ic_species = []
+            self._one_sided_sensitivities = _one_sided_from_core(
+                core, [*self._sensitivity_params, *self._sensitivity_ic_species]
+            )
+            _warn_one_sided(self)
 
             # GH #196 — observable/expression output sensitivities, filled on an
             # ODE run with sensitivities and empty (0, 0, 0) otherwise. The
@@ -2620,21 +2631,25 @@ class Result:
     def one_sided_sensitivities(self) -> list[tuple[float, dict[str, str]]]:
         """The sensitivity columns that are one-sided derivatives (GH #1822).
 
-        One ``(t, {parameter: direction})`` entry for each switch time at
-        which the run sits on a kink: two rate-law switches share the instant
-        ``t``, a rate law composes them, and no requested parameter moves one
-        of them alone. ``direction`` is ``"increasing"`` or ``"decreasing"``:
-        the column of that parameter in :attr:`sensitivities` is the derivative
-        for a step of the parameter in that direction, the one that delays its
-        switch past the other. In the other direction the derivative is another
-        number. Every parameter not listed has an ordinary derivative.
+        One ``(t, {parameter: direction})`` entry for each instant at which the
+        run sits on a kink: two or more switch times fall together there, as
+        ``t0`` and ``t0 + delay`` do at ``delay = 0``, and their order matters;
+        or, on ``switches="held"``, the run starts on a switch time, or a switch
+        time falls on the event that sets it.
+        ``direction`` is ``"increasing"`` or ``"decreasing"``: the column of
+        that parameter in :attr:`sensitivities` is the derivative for a step of
+        the parameter in that direction. In the other direction the derivative
+        is another number. A column of :attr:`sensitivities_ic` is listed by
+        its species. Every column not listed is an ordinary derivative.
 
         Empty for a run that sits on no such kink, which is nearly every run,
         and for a result that did not come from one (loaded from a file, sliced
         or stacked). A result cut short by a stop condition, or stitched from
         :meth:`Simulator.compute_all_sensitivities`' chunks, keeps the entries
-        of the runs it was made from. A :class:`bngsim.OneSidedSensitivityWarning` is raised for
-        each entry when the run returns.
+        of the runs it was made from. A run with ``carry_sensitivities=True`` lists
+        its own instants, not those of the runs before it. A
+        :class:`bngsim.OneSidedSensitivityWarning` is raised for each entry when
+        the run returns.
         """
         return [(t, dict(columns)) for t, columns in self._one_sided_sensitivities]
 

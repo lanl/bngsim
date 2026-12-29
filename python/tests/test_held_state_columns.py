@@ -1181,10 +1181,11 @@ def test_d15_multi_flip_scheduled_and_observable_only_root(tmp_path):
     """Multi-flip scheduled stops inspect every in-RHS flip for D15 separation,
     and observable-only state switches do not trigger false D15 refusals."""
     # Multi-flip scheduled stop at t = 1: flip 0 (t >= 1) has tau=0, flip 1 (t >= p) has tau=1.
+    # X = 1 - exp(-t) comes to th there, as the solver has it.
     multi_net = """\
 begin parameters
     1 p 1.0
-    2 th 1.0
+    2 th 1-exp(-1)
     3 one 1.0
 end parameters
 begin functions
@@ -1200,6 +1201,7 @@ begin reactions
     1 0 1 one
     2 0 2 fu
     3 0 3 fv
+    4 1 0 one
 end reactions
 begin groups
     1 Xobs 1

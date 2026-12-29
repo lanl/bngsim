@@ -133,8 +133,8 @@ CODES: dict[str, str] = {
         "need is not available."
     ),
     "sens.one_sided": (
-        "Sensitivity columns are one-sided derivatives at a switch that shares its "
-        "instant with another."
+        "Sensitivity columns are one-sided derivatives at a switch time that shares its "
+        "instant with another or with the event that sets it, or that the run starts on."
     ),
     "sens.output_budget": (
         "Deriving expression output sensitivities ran past its time budget; the "

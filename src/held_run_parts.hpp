@@ -28,12 +28,14 @@ class CvodeSimulator::Impl::HeldRunParts {
                  WallClockBudget &budget, HeldRows &rows, const NetworkModel::EventCarry *before,
                  SensitivityState *sens = nullptr, std::vector<std::string> names = {});
 
-    // Where the run ended: its last row, or where `ends` ended it before that.
-    held::RunEnd run(const std::vector<double> &t_out, HeldEnds &ends) {
+    // Where the run ended: its last row, or where `ends` ended it before that. `before_jump` as
+    // held::run has it.
+    held::RunEnd run(const std::vector<double> &t_out, HeldEnds &ends,
+                     const std::vector<double> *before_jump = nullptr) {
         if (!ends.any())
-            return held::run(*integ_, *host_, plan_, t_out);
+            return held::run(*integ_, *host_, plan_, t_out, nullptr, before_jump);
         ends.attach(*integ_);
-        return held::run(*integ_, *host_, plan_, t_out, &ends);
+        return held::run(*integ_, *host_, plan_, t_out, &ends, before_jump);
     }
     CvodesIntegrator &integrator() { return *integ_; }
     double time() const { return integ_->time(); }
@@ -42,6 +44,8 @@ class CvodeSimulator::Impl::HeldRunParts {
     // (parameters_changed).
     std::vector<double> &branches() { return branches_; }
     const std::vector<double> &branches() const { return branches_; }
+    // The columns of the run that are one-sided from some instant on.
+    const std::vector<Result::OneSidedSwitch> &one_sided() const { return columns_->one_sided(); }
     HeldSlides *slides() { return slides_.has_value() ? &*slides_ : nullptr; }
     // Leaves the events' state for a run that goes on from `t`. False: there are no events.
     bool publish_event_carry(double t) {

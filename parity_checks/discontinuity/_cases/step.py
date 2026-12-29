@@ -414,7 +414,8 @@ CASES = (
         note=(
             "#1797, case 2: Y is made at r*if(time()>=tau,1,0.25)*g() with a step table g "
             "that doubles at 3. At tau = 3, dY/dtau is -0.375 from below and -0.75 from "
-            "above, so the run owes a refusal; it returns -0.875. At tau = 3.3 it is right."
+            "above. A run gives the second, for tau increasing, with a warning, or refuses; today's "
+            "engine returns -0.875. At tau = 3.3 it is right."
         ),
     ),
     Case(

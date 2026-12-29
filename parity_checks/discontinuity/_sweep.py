@@ -373,7 +373,8 @@ def run_point(
 
     A point the reference says owes a refusal (``Owed``) passes when the run
     raises it, and is DIFF when the run returns: there is no number to judge.
-    A steady state must also report ``converged=True``."""
+    One whose columns are one-sided (``Permitted.one_sided``) is DIFF when the
+    run returns them with no warning. A steady state must also report ``converged=True``."""
     ref = case.reference
     values = case.values(p.row)
     window = case.window(values)
@@ -440,6 +441,8 @@ def run_point(
     if owed is not None:
         named = f"{refusal.__name__} ({owed.code})" if owed.code else refusal.__name__
         return _set(row, "DIFF", f"returned where {named} was expected: {owed.reason}")
+    if permit is not None and permit.one_sided and "OneSidedSensitivityWarning" not in seen:
+        return _set(row, "DIFF", f"returned with no OneSidedSensitivityWarning: {permit.reason}")
     if not isinstance(p.grid, SteadyState):
         moved = grid_mismatch(request, res.times, window)
         if moved:

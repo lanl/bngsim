@@ -270,12 +270,10 @@ def test_an_unowed_refusal_is_unsupported_and_strict_raises_its_type():
 
 
 def test_the_event_closed_forms_owe_a_refusal_only_at_their_tie():
-    tie, kink = CF.event_touch_tie(), CF.table_kink_switch_time()
+    tie = CF.event_touch_tie()
     assert tie.owed({"k": 0.1, "tau": 2.5}, ("tau",)) is not None
     assert tie.owed({"k": 0.1, "tau": 2.5}, ()) is None
     assert tie.owed({"k": 0.1, "tau": 2.5 + 1e-9}, ("tau",)) is None
-    assert kink.owed({"r": 1.0, "tau": 3.0}, ("tau",)) is not None
-    assert kink.owed({"r": 1.0, "tau": 3.3}, ("tau",)) is None
 
 
 # ── Steady states ───────────────────────────────────────────────────────────

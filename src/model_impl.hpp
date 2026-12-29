@@ -330,8 +330,8 @@ struct NetworkModel::Impl {
     // load/reset ICs (or a snapshot of such a state was restored).
     // set_concentration/set_state leave it as it is. pending_sens_seed: the prior
     // phase's final dx/dθ (row-major [species*np + param]) plus its column
-    // parameter names, threaded into the next phase's yS(0) seed when
-    // carry_sensitivities is set. clone() copies these (a clone is a faithful
+    // parameter names and how it ended, threaded into the next phase's yS(0)
+    // seed when carry_sensitivities is set. clone() copies these (a clone is a faithful
     // snapshot of live state, like `species`/`current_time`); reset() sets them
     // back to the baseline's own (baseline_dirty, baseline_sens_seed below),
     // set_concentration zeroes its species' row (issue #1950), and the other
@@ -339,6 +339,7 @@ struct NetworkModel::Impl {
     bool ic_state_dirty = false;
     std::vector<double> pending_sens_seed;
     std::vector<std::string> pending_sens_seed_param_names;
+    NetworkModel::SensSeedEnd pending_sens_seed_end;
     // The states recent sensitivity runs ended at and which of their slots an
     // assignment had put below 0, oldest first, for the sensitivity RHS of a
     // run that carries a seed on (issue #1298; NetworkModel::carried_marks_for).
@@ -377,6 +378,7 @@ struct NetworkModel::Impl {
     // carried derivative. clone() copies these with the baseline they describe.
     std::vector<double> baseline_sens_seed;
     std::vector<std::string> baseline_sens_seed_param_names;
+    NetworkModel::SensSeedEnd baseline_sens_seed_end;
     // Whether the baseline is a state a run advanced (issue #1528): the
     // ic_state_dirty of the state save_concentrations() captured. With no seed
     // above, such a baseline is x(θ) with no known dx/dθ, not literal ICs, and
