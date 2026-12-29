@@ -1238,6 +1238,17 @@ only where both sides give the same, and is refused with
 `sens.refused_for_parameters` where they do not (contract G5, G9). On a slide, they
 are refused with `sens.refused_during_run` (D4).
 
+**Whether it is stable (#2060).** `root_stability` is read off the Jacobian, which on a
+surface is one side's. An empty pool under `if(S > 0, 2*S/(1 + S), 0) - S` is at rest on
+the branch on which `S` does not grow, and any `S` at all grows. So where a root is on
+the surface of a switch that the right-hand side reads, the Jacobian of each side a
+state can be on is read (`ss_certify_on_surfaces`), and the root is unstable where
+either is, with that side's eigenvalues. A species at 0 can only be above it. A side
+whose rates are not 0 at the root takes the state away, and the root is unstable, or
+brings it back, and then says nothing. Where a state can be on either side of two or
+three surfaces, there is a verdict only if all their corners agree, and of more
+surfaces none is asked for.
+
 ## A state at rest on a surface
 
 A state can come to rest on the surface of a switch with no slide: `if(r > 0, r, 0)`

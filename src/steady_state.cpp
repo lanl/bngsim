@@ -4329,6 +4329,186 @@ static constexpr double kStabilityRelTol = 1e-6;
 // exactly as before #78 — the limit is visible on the result rather than silent.
 static constexpr int kStabilitySpectrumMaxN = 512;
 
+// How far apart an entry of the columns solved with the matrices from the two
+// sides of a law's change of branch (issue #1330) may be, as a part of itself,
+// and the least it is held to, as a part of its column's largest. Both are
+// exact matrices: where the side does not matter, the two answers differ by
+// what solving a different matrix rounds, and where it does, by the kink.
+static constexpr double kDualSidesAgree = 1e-8;
+static constexpr double kDualEntryFloor = 1e-10;
+
+// The surfaces of the held engine's switches a root is on, as the hyperplanes the
+// states beside it are divided by (issue #2060).
+struct SsRootSurfaces {
+    struct Plane {
+        std::vector<double> gradient; // by the species of the solve; 0 for the others
+        // Each surface that is this plane at the root, and whether it rises with it.
+        std::vector<std::pair<int, bool>> surfaces;
+    };
+    // The planes a state can be on either side of, and those it can be on one side
+    // of, with that side: a species at 0 has nowhere below it to go.
+    std::vector<Plane> crossed;
+    std::vector<std::pair<Plane, bool>> beside;
+};
+
+static SsRootSurfaces ss_root_surfaces(SteadyMarchEngine &engine, const ResidualSubspace &sub,
+                                       const std::vector<double> &y) {
+    std::vector<SsRootSurfaces::Plane> planes;
+    for (const int r : engine.surfaces_at(y.data(), /*in_rhs=*/true)) {
+        std::vector<double> g;
+        engine.surface(r, y.data(), &g);
+        double size = 0.0;
+        for (std::size_t i = 0; i < g.size(); ++i) {
+            if (!sub.includes(static_cast<int>(i)))
+                g[i] = 0.0;
+            size = std::max(size, std::abs(g[i]));
+        }
+        if (!(size > 0.0) || !std::isfinite(size))
+            continue;
+        const auto first = std::find_if(g.begin(), g.end(), [](double v) { return v != 0.0; });
+        const bool rises = *first > 0.0;
+        for (double &v : g)
+            v /= rises ? size : -size;
+        const auto same = [&](const SsRootSurfaces::Plane &plane) {
+            for (std::size_t i = 0; i < g.size(); ++i)
+                if (std::abs(plane.gradient[i] - g[i]) > kDualSidesAgree)
+                    return false;
+            return true;
+        };
+        auto at = std::find_if(planes.begin(), planes.end(), same);
+        if (at == planes.end())
+            at = planes.insert(planes.end(), SsRootSurfaces::Plane{g, {}});
+        at->surfaces.emplace_back(r, rises);
+    }
+    SsRootSurfaces out;
+    for (SsRootSurfaces::Plane &plane : planes) {
+        bool above = false, below = false;
+        for (std::size_t i = 0; i < y.size(); ++i) {
+            const bool either = plane.gradient[i] != 0.0 && y[i] != 0.0;
+            above = above || either || plane.gradient[i] > 0.0;
+            below = below || either || plane.gradient[i] < 0.0;
+        }
+        if (above && below)
+            out.crossed.push_back(std::move(plane));
+        else
+            out.beside.emplace_back(std::move(plane), above);
+    }
+    return out;
+}
+
+// The matrix at a state on the branches the engine stands on: on the unknowns, with
+// its rates and the size of what each was summed from.
+struct SsSideOfRoot {
+    std::vector<double> matrix, rates, terms;
+};
+
+// Which way the rates of a side of a surface the root is on take a state: 0 where they
+// are 0 on it as the root's are, 1 where they take it on away from the surface, and -1
+// where they bring it back.
+static int ss_way_off_the_surface(const SsRootSurfaces::Plane &plane, bool above,
+                                  const SsSideOfRoot &root, const SsSideOfRoot &side) {
+    double way = 0.0;
+    for (std::size_t i = 0; i < plane.gradient.size(); ++i) {
+        const double jump = side.rates[i] - root.rates[i];
+        if (std::abs(jump) > kDualSidesAgree * std::max(root.terms[i], side.terms[i]))
+            way += plane.gradient[i] * jump;
+    }
+    return way == 0.0 ? 0 : ((way > 0.0) == above ? 1 : -1);
+}
+
+// The verdict on a root that is on the surface of a switch, on the held engine
+// (issue #2060). The engine reads the rates on one side of it, and the matrix there
+// says nothing of the other: S = 0 is at rest on the branch S does not grow on, in
+// `if(S > 0, 2*S/(1 + S), 0) - S`, and any S at all grows. So the matrix of each side
+// a state can be on is read, and the root is unstable where any is, with that
+// side's spectrum. A side whose rates are not 0 at the root takes the state away
+// from it, and the root is unstable, or brings it back, as `if(X > 0, -k, 0)` does at
+// X = 0, and then the matrix is the other side's. On more than one surface a state
+// can cross, each side of one is read with each of the others, and a verdict is given
+// only where all agree: an unstable matrix may be that of a corner its own runs leave
+// at once.
+//
+// `read_side(y)` gives an SsSideOfRoot, and `read_spectrum(M)` a matrix's certificate.
+// False where the root is on no surface.
+template <class ReadSide, class ReadSpectrum>
+static bool ss_certify_on_surfaces(SteadyStateRhs &rhs, const SteadyStateOptions &opts,
+                                   const ResidualSubspace &sub, std::vector<double> y,
+                                   const ReadSide &read_side, const ReadSpectrum &read_spectrum,
+                                   RootCertificate &cert) {
+    if (rhs.engine() == nullptr)
+        return false;
+    SteadyMarchEngine &engine = *rhs.engine();
+    // A species rounding left below 0 is at 0.
+    const double depth = ss_negative_depth(y, ss_negative_slack(opts));
+    for (double &v : y)
+        if (v < 0.0 && v >= -depth)
+            v = 0.0;
+    const SsRootSurfaces on = ss_root_surfaces(engine, sub, y);
+    if (on.crossed.empty() && on.beside.empty())
+        return false;
+    // Each side of one is read with each of the others: 8 matrices at the most.
+    constexpr std::size_t kMostSurfacesRead = 3;
+    if (on.crossed.size() > kMostSurfacesRead)
+        return true;
+    const SsStandsBack back(rhs);
+    const auto stand = [&](const SsRootSurfaces::Plane &plane, bool above) {
+        for (const auto &[r, rises] : plane.surfaces)
+            engine.stand_beside(r, y.data(), above == rises);
+    };
+    const auto runs_away = [&](SsSideOfRoot &side) {
+        cert = read_spectrum(side.matrix);
+        cert.verdict = RootStability::Unstable;
+        return true;
+    };
+    SsSideOfRoot root = read_side(y);
+    for (const auto &[plane, above] : on.beside) {
+        stand(plane, above);
+        SsSideOfRoot side = read_side(y);
+        const int way = ss_way_off_the_surface(plane, above, root, side);
+        if (way > 0)
+            return runs_away(side);
+        if (way < 0)
+            stand(plane, !above);
+    }
+    std::vector<std::vector<double>> matrices;
+    std::vector<RootCertificate> sides;
+    const std::size_t n_sides = std::size_t{1} << on.crossed.size();
+    for (std::size_t k = 0; k < n_sides; ++k) {
+        for (std::size_t c = 0; c < on.crossed.size(); ++c)
+            stand(on.crossed[c], ((k >> c) & 1U) != 0);
+        SsSideOfRoot side = read_side(y);
+        int way = 0;
+        for (std::size_t c = 0; c < on.crossed.size() && way == 0; ++c)
+            way = ss_way_off_the_surface(on.crossed[c], ((k >> c) & 1U) != 0, root, side);
+        if (way != 0 && on.crossed.size() > 1)
+            return true;
+        if (way > 0)
+            return runs_away(side);
+        // (Where it brings the state back, the other side of the one surface is read.)
+        if (way == 0 &&
+            std::find(matrices.begin(), matrices.end(), side.matrix) == matrices.end()) {
+            matrices.push_back(side.matrix);
+            sides.push_back(read_spectrum(side.matrix));
+        }
+    }
+    const auto is = [](RootStability verdict) {
+        return [verdict](const RootCertificate &side) { return side.verdict == verdict; };
+    };
+    if (sides.empty())
+        return true;
+    const auto unstable = std::find_if(sides.begin(), sides.end(), is(RootStability::Unstable));
+    const bool one_verdict = std::all_of(sides.begin(), sides.end(), is(sides.front().verdict));
+    if (unstable != sides.end() && (on.crossed.size() <= 1 || one_verdict)) {
+        cert = *unstable;
+    } else if (one_verdict && !sides.front().eigenvalues.empty()) {
+        // The spectrum with the largest real part.
+        cert = *std::max_element(sides.begin(), sides.end(), [](const auto &a, const auto &b) {
+            return a.eigenvalues[0].real() < b.eigenvalues[0].real();
+        });
+    }
+    return true;
+}
+
 static RootCertificate certify_root_stability(NetworkModel &model, SteadyStateRhs &rhs,
                                               const SteadyStateOptions &opts,
                                               const ResidualSubspace &sub,
@@ -4415,6 +4595,25 @@ static RootCertificate certify_root_stability(NetworkModel &model, SteadyStateRh
             (max_re > kStabilityRelTol * radius) ? RootStability::Unstable : RootStability::Stable;
         return out;
     };
+    const auto read_side = [&](const std::vector<double> &at) {
+        SsSideOfRoot side;
+        side.rates.resize(static_cast<size_t>(ns));
+        rhs.eval(0.0, at.data(), side.rates.data());
+        std::vector<double> full(static_cast<size_t>(ns) * ns, 0.0);
+        ss_fill_state_jacobian(rhs, at.data(), ns, sub, ss_want_analytical_jacobian(opts.jacobian),
+                               full.data());
+        // The derivative of `2/(1 + 1/S)` is a number at every S > 0 and none at 0.
+        if (!std::all_of(full.begin(), full.end(), [](double v) { return std::isfinite(v); }))
+            ss_fill_state_jacobian(rhs, at.data(), ns, sub, /*want_analytical=*/false, full.data(),
+                                   nullptr, /*exact=*/false);
+        rhs_term_scale(full.data(), at.data(), ns, side.terms);
+        side.matrix = restrict_to_unknowns(full);
+        return side;
+    };
+    if (ss_certify_on_surfaces(rhs, opts, sub, y, read_side, read_spectrum, cert)) {
+        model.set_state_from(saved.data());
+        return cert;
+    }
     // A root where a law changes branch (dual.hpp: abs(S), or sqrt(S·S) = |S|,
     // at S = 0) has a Jacobian from each side, and the one at the state is
     // neither: abs'(0) reads 0, where from above the slope is 1 and from below
@@ -5919,14 +6118,6 @@ struct SsColumnSystem {
     bool hold_failed = false;
     double horizon = 0.0; // the time the solve was given to settle in (max_time)
 };
-
-// How far apart an entry of the columns solved with the matrices from the two
-// sides of a law's change of branch (issue #1330) may be, as a part of itself,
-// and the least it is held to, as a part of its column's largest. Both are
-// exact matrices: where the side does not matter, the two answers differ by
-// what solving a different matrix rounds, and where it does, by the kink.
-static constexpr double kDualSidesAgree = 1e-8;
-static constexpr double kDualEntryFloor = 1e-10;
 
 // Whether a parameter moves species i on the branch the state is on: its entry
 // of dY_ss/dp is more than kDualSidesAgree of the species' own scale per unit
