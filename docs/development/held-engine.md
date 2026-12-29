@@ -1068,6 +1068,16 @@ setting X to 1 makes `X >= 1` true, whatever X does next.
 A comparison whose derivatives the plan does not know, such as one of `rateOf(X)`,
 keeps no side: once the run has gone on from its crossing it is read as it stands.
 
+**An equality of the time (#2060).** `at (time == 2)` holds at one double, and the schedule
+gives the time at which its two sides meet by their formulas. Each side is worked out with
+its own roundings, so the double the trigger holds at can be a few away: it is looked for
+among the 8 on either side (`_double_beside`), and the stop is put on it. Where there is none,
+as for `time - 1 == 1.3`, and the equality is the whole trigger, the stop is marked
+(`HeldEventStop::never_holds`), and the run is refused when it comes there. It is not refused
+before, since another event may move the instant first. An equality with no formula
+(`sqrt(time) == 2`) is refused when the engine is made: the root finder finds crossings, and
+at an equality the trigger does not cross.
+
 ## Conditions on the time (#2057)
 
 A condition such as `sin(time()^2) > 0` reads no state, and the planner cannot

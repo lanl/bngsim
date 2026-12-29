@@ -90,6 +90,7 @@ class Firing {
     void take_sides_of_the_hits();
     std::vector<int> read_triggers();
     bool read_at_its_stop(int ei, const HeldEventStop &stop);
+    [[noreturn]] void refuse_an_equality_no_double_meets(int ei) const;
     bool read(int ei, bool held, bool hit);
 
     // ── The queue ───────────────────────────────────────────────────────────

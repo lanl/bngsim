@@ -183,6 +183,7 @@ class HeldEventRoot:
 class HeldEventStop:
     fires_after: bool
     moved_from_crossing: bool
+    never_holds: bool
     on_timer: bool
     past_timer: bool
     reads_state: bool

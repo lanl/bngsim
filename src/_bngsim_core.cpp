@@ -4136,7 +4136,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("moved_from_crossing", &bngsim::HeldEventStop::moved_from_crossing)
         .def_readwrite("stays", &bngsim::HeldEventStop::stays)
         .def_readwrite("on_timer", &bngsim::HeldEventStop::on_timer)
-        .def_readwrite("past_timer", &bngsim::HeldEventStop::past_timer);
+        .def_readwrite("past_timer", &bngsim::HeldEventStop::past_timer)
+        .def_readwrite("never_holds", &bngsim::HeldEventStop::never_holds);
     py::class_<bngsim::HeldClocks>(m, "HeldClocks")
         .def(py::init<>())
         .def(py::init([](double t_start, std::vector<int> species, std::vector<double> start,

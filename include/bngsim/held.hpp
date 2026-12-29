@@ -72,6 +72,9 @@ struct HeldEventStop {
     // row (Loop::take_timers_at_the_row, Loop::leave_timers_past_the_row).
     bool on_timer = false;
     bool past_timer = false;
+    // The trigger is an equality of the time alone, which no double near here satisfies
+    // (`time - 1 == 1.3`): the event could never fire, and the run is refused (#2060).
+    bool never_holds = false;
     bool to_come = false; // set by the run, where it reads the trigger a rounding error before
 };
 

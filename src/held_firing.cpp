@@ -151,11 +151,26 @@ std::vector<int> Firing::read_triggers() {
     return risers;
 }
 
+void Firing::refuse_an_equality_no_double_meets(int ei) const {
+    throw std::runtime_error(
+        "The trigger of event '" + m_.name(ei) +
+        "' is an equality whose two sides are never equal in double arithmetic near t=" +
+        diag_number(t_) +
+        ": where they pass each other there, they differ by a rounding on every double, so the "
+        "trigger does not turn true and the event does not fire. Write the instant itself on one "
+        "side (time == 2.3 rather than time - 1 == 1.3), or use an ordering (>=).");
+}
+
 // Trigger `ei` at its own `stop`, which the schedule has whole.
 bool Firing::read_at_its_stop(int ei, const HeldEventStop &stop) {
-    if (stop.touch)
-        return triggers_.on_the_same_touch(ei, t_) ? triggers_.holds(ei)
-                                                   : stop.fires_after || triggers_.read(ei, t_);
+    if (stop.touch) {
+        if (triggers_.on_the_same_touch(ei, t_))
+            return triggers_.holds(ei);
+        const bool holds = stop.fires_after || triggers_.read(ei, t_);
+        if (stop.never_holds && !holds)
+            refuse_an_equality_no_double_meets(ei);
+        return holds;
+    }
     if (triggers_.reads_a_moving_species(ei))
         triggers_.note_rates_at_crossing(ei, residuals_.flows());
     if (stop.stays)

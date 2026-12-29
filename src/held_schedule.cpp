@@ -61,7 +61,8 @@ bool same(const std::vector<HeldEventStop> &a, const std::vector<HeldEventStop> 
             return x.event_idx == y.event_idx && x.touch == y.touch && x.strict == y.strict &&
                    x.reads_state == y.reads_state && x.fires_after == y.fires_after &&
                    x.stays == y.stays && x.moved_from_crossing == y.moved_from_crossing &&
-                   x.on_timer == y.on_timer && x.past_timer == y.past_timer;
+                   x.on_timer == y.on_timer && x.past_timer == y.past_timer &&
+                   x.never_holds == y.never_holds;
         });
 }
 

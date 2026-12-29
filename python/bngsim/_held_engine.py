@@ -307,6 +307,7 @@ class HeldEngine:
             i for i, e in enumerate(core.events_as_written()) if e["delay"] or e["delay_expr"]
         )
         self._read_schedule()
+        self._refuse_equalities_not_placed()
         #: Whether an event may fire at any crossing: one with a delay, or one the run locates,
         #: whose trigger may read the switch that crosses.
         self._fires_anywhere = bool(self._delayed) or not all(self._lines.scheduled)
@@ -870,7 +871,33 @@ class HeldEngine:
             tuple(meta.is_scheduled for meta in tables.event_meta) + (True,) * len(slots),
             (*self.held.event_probes, *slots),
             at_crossing,
+            frozenset(
+                ei
+                for s in self._equalities_of_time()
+                if not s.path
+                for ei in tables.switch_to_events.get(s.id, ())
+            ),
         )
+
+    def _equalities_of_time(self):
+        """The equalities of the time, or of a counter clock, in the triggers."""
+        for s in self.held.table:
+            if s.where == "event trigger" and s.reads in ("time", "clock") and s.holds == "==":
+                yield s
+
+    def _refuse_equalities_not_placed(self) -> None:
+        """Refuses an equality of the time whose instants the schedule has no formula for, as
+        `sqrt(time) == 10`. The run would find a crossing, and an equality has none: it holds at
+        one double, or at none (#2060)."""
+        for ei, s in self._tables.equalities_not_placed:
+            raise _refuse(
+                "held.not_supported",
+                "switches='held' cannot place the instants at which an equality in the trigger of "
+                f"event {self._event_label(ei)!r} holds. Write the instant itself on one side "
+                "(time == 100 rather than sqrt(time) == 10), or use an ordering (>=).",
+                switch=s.id,
+                owner=s.owner,
+            )
 
     def _refresh_schedule(self) -> None:
         """Work the schedule out again where a derived parameter has been set
