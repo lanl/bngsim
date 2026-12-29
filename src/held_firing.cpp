@@ -87,7 +87,9 @@ bool Firing::fire() {
 // reads. One the schedule places by a clock is one only where that is its threshold again: each
 // other crossing of it is a stop of the run.
 void Firing::note_those_that_turned_off() {
-    if (!turned_off_.empty())
+    // Where one has fired alone, its trigger still reads what execute() found.
+    const bool alone = at_.fired.size() == 1;
+    if (!alone && !turned_off_.empty())
         m_.at(t_, x_);
     for (const int ei : at_.fired) {
         std::vector<std::pair<int, double>> set;
@@ -95,7 +97,7 @@ void Firing::note_those_that_turned_off() {
         if (off &&
             (!triggers_.scheduled(ei) || triggers_.put_back_by_itself(ei) ||
              !triggers_.reads_a_moving_species(ei)) &&
-            !m_.trigger_as_written(ei))
+            (alone || !m_.trigger_as_written(ei)))
             for (const int sp : triggers_.reads_of_its_own(ei))
                 set.emplace_back(sp, x_[static_cast<std::size_t>(sp)]);
         run_.repeats.turned_itself_off(ei, t_, std::move(set));
@@ -383,13 +385,16 @@ Firing::as_it_turned(const std::vector<double> &x,
     return here;
 }
 
-bool Firing::turned_itself_off(const Execution &one, std::vector<double> x) {
-    if (one.from_delay || triggers_.reads_of_its_own(one.event_idx).empty())
-        return false;
-    if (x.empty())
-        return !m_.trigger_as_written(one.event_idx);
-    for (const auto &assigned : m_.event(one.event_idx).assignments)
-        x[static_cast<std::size_t>(assigned.first)] = x_[assigned.first];
+bool Firing::turns_itself_off_at(std::vector<double> x, const Execution &one) {
+    const auto &assigned = m_.event(one.event_idx).assignments;
+    const std::mt19937_64 draws = run_.draws;
+    m_.at(t_, x.data());
+    std::vector<double> values;
+    for (const auto &a : assigned)
+        values.push_back(m_.eval.evaluate(a.second));
+    run_.draws = draws;
+    for (std::size_t a = 0; a < values.size(); ++a)
+        x[static_cast<std::size_t>(assigned[a].first)] = values[a];
     m_.at(t_, x.data());
     const bool off = !m_.trigger_as_written(one.event_idx);
     m_.at(t_, x_);
@@ -551,7 +556,7 @@ void Firing::execute(const Execution &one) {
     writer_hair_past_ = one.hair_past;
     std::vector<double> x_before;
     std::vector<double> b_before;
-    std::vector<double> turned = where_it_turned(one);
+    const std::vector<double> turned = where_it_turned(one);
     std::vector<double> values = as_it_turned(turned, [&](const double *x) {
         if (at_.records != nullptr) {
             x_before.assign(x, x + m_.ns);
@@ -559,6 +564,13 @@ void Firing::execute(const Execution &one) {
         }
         return values_of(one);
     });
+    // Whether it turns its own trigger false. The first to fire, where its trigger reads true,
+    // writes what it sets there: the trigger is only read again after it.
+    const bool first = at_.fired.empty();
+    const bool off =
+        !one.from_delay && !triggers_.reads_of_its_own(ei).empty() &&
+        ((first && turned.empty()) ||
+         turns_itself_off_at(turned.empty() ? std::vector<double>(x_, x_ + m_.ns) : turned, one));
     triggers_.note_those_held(t_);
     triggers_.note_those_off_their_value(ei, t_, holds_);
     note_writes(one, values);
@@ -574,7 +586,7 @@ void Firing::execute(const Execution &one) {
         at_.on_after_fire(ei);
         m_.at(t_, x_);
     }
-    if (turned_itself_off(one, std::move(turned)))
+    if (off && !(first && m_.trigger_as_written(ei)))
         turned_off_.push_back(ei);
     read_again_after(one);
 }

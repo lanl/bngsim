@@ -116,9 +116,10 @@ class Firing {
     std::vector<double>
     as_it_turned(const std::vector<double> &x,
                  const std::function<std::vector<double>(const double *)> &read);
-    // Whether `one`, whose trigger turned at `x` and which has been written, has turned that
-    // false by what it set. The model is at the state, before and after.
-    bool turned_itself_off(const Execution &one, std::vector<double> x);
+    // Whether `one`, executed at `x`, where its trigger turned true, turns that false by what it
+    // sets. Where that is a rounding off where the run is, the values it sets there are not the
+    // ones it writes, which would leave `at (N > K): N = K` a rounding off K.
+    bool turns_itself_off_at(std::vector<double> x, const Execution &one);
     double priority_of(const Execution &one);
     std::vector<std::size_t> next_in_order(bool a_jump_is_left);
     std::size_t draw(std::vector<std::size_t> equals);
@@ -154,7 +155,7 @@ class Firing {
     StrictTwins twins_;
     std::vector<char> written_;    // by species: a Triggers::Write
     std::vector<double> moved_by_; // by species: how far the largest single write moved it
-    std::vector<int> turned_off_;  // the events that turned_itself_off() was true of
+    std::vector<int> turned_off_;  // the events that have turned their own trigger false
     double priority_ = 0.0;        // of the last one taken from the queue
     int taken_ = 0;
     bool wrote_ = false;
