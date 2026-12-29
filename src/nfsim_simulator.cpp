@@ -614,7 +614,6 @@ matching_molecules(const ResolvedSingleMoleculePattern &pattern) {
 // updateSystemWithNewParameters() cascades them through global / composite /
 // local functions and reaction base rates. Shared with the RuleMonkey backend.
 using bngsim::paramxml::evaluate_param_table_with_overrides;
-using bngsim::paramxml::extract_xml_attr;
 using bngsim::paramxml::write_param_overridden_xml;
 using bngsim::paramxml::XmlParamTable;
 
@@ -638,33 +637,19 @@ using bngsim::paramxml::XmlParamTable;
 // skipped.
 
 // Extract the function ids declared in the XML's <ListOfFunctions> block.
-// BNG2.pl emits one <Function id="..." .../> opening tag per line.
+// Each <Function id="..." ...> start tag, wherever the file's line breaks fall.
 static std::vector<std::string> extract_function_names(const std::string &xml_path) {
     std::vector<std::string> names;
-    std::ifstream in(xml_path);
-    if (!in) {
+    const auto text = bngsim::xmltags::read_file(xml_path);
+    if (!text) {
         return names;
     }
-    std::string line;
-    bool in_list = false;
-    while (std::getline(in, line)) {
-        if (!in_list) {
-            if (line.find("<ListOfFunctions>") != std::string::npos) {
-                in_list = true;
-            }
-            continue;
-        }
-        if (line.find("</ListOfFunctions>") != std::string::npos) {
-            break;
-        }
-        auto trimmed = trim_ascii(line);
-        if (trimmed.rfind("<Function", 0) != 0) {
-            continue;
-        }
-        if (auto id = extract_xml_attr(trimmed, "id")) {
-            names.push_back(*id);
-        }
-    }
+    bngsim::xmltags::for_each_in_list(*text, "ListOfFunctions", "Function",
+                                      [&](const bngsim::xmltags::StartTag &tag) {
+                                          if (auto id = tag.value(*text, "id")) {
+                                              names.push_back(*id);
+                                          }
+                                      });
     return names;
 }
 
@@ -1217,14 +1202,36 @@ struct NfsimSimulator::Impl {
         return true;
     }
 
+    // Refuses an overridden parameter that NFsim read from the XML and bngsim's
+    // own reading of the file does not hold: its expression is unknown here,
+    // and so is what reads it, so a flat write would leave every dependent at
+    // its old value. (An id written with a character reference is one: NFsim's
+    // reader decodes it.) A name neither holds is NFsim's to ignore, as before.
+    void refuse_unread_parameters(const ::NFcore::System *system) const {
+        for (const auto &override_ : param_overrides) {
+            const std::string &name = override_.first;
+            if (param_table.index.find(name) == param_table.index.end() &&
+                system->getParameterMap().count(name) != 0) {
+                throw std::runtime_error(
+                    "NfsimSimulator: cannot set parameter '" + name + "': NFsim reads it from " +
+                    xml_path +
+                    ", and bngsim does not find a <Parameter> of that id in the file's "
+                    "<ListOfParameters> as it reads the file, so it cannot tell which "
+                    "parameters depend on this one and they would keep their old values. "
+                    "Write the file as BNG2.pl writes it (writeXML).");
+            }
+        }
+    }
+
     // `resolved` is resolved_overrides(), worked out before the caller took
     // NFsim's stream lock.
     void push_overrides_to_system(
         ::NFcore::System *system,
         const std::optional<std::unordered_map<std::string, double>> &resolved) {
+        refuse_unread_parameters(system);
         if (!resolved) {
-            // No XML parameters parsed; fall back to the legacy flat write so
-            // we still respect explicit user overrides on names NFsim knows.
+            // The XML declares no parameter; a name NFsim does not hold is
+            // ignored by it.
             for (const auto &[name, value] : param_overrides) {
                 system->setParameter(name, value);
             }
@@ -1236,9 +1243,7 @@ struct NfsimSimulator::Impl {
         for (const auto &[name, value] : values) {
             system->setParameter(name, value);
         }
-        // Forward any user override whose name is not in the XML param table
-        // (defensive: shouldn't happen for well-formed BNG XML, but preserves
-        // pre-fix behavior for edge cases).
+        // An override whose name is in neither: NFsim ignores it.
         for (const auto &[name, value] : param_overrides) {
             if (param_table.index.find(name) == param_table.index.end()) {
                 system->setParameter(name, value);
@@ -1297,6 +1302,7 @@ void NfsimSimulator::set_param(const std::string &name, double value) {
         std::optional<std::unordered_map<std::string, double>> resolved;
         try {
             resolved = impl_->resolved_overrides();
+            impl_->refuse_unread_parameters(impl_->session_system);
         } catch (...) {
             // The system still has the values from before, so the override goes.
             if (before) {

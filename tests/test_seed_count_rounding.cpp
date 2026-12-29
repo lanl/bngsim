@@ -16,6 +16,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 static int tests_run = 0;
 static int tests_passed = 0;
@@ -232,6 +233,71 @@ static int test_rounded_seeds_are_reported() {
     return 0;
 }
 
+// The tags are read as the engines' XML readers read them, not by line: a file
+// with other line breaks than BNG2.pl's had no seed rounded and no caller's
+// amount written (the caller then failed with "could not seed species").
+static int test_tags_are_found_wherever_the_line_breaks_fall() {
+    const std::string param = "<Parameter id=\"n_init\" value=\"1.9\"/>";
+    const std::string species = "<Species id=\"S1\" concentration=\"n_init\" name=\"X()\"/>";
+    const std::string layouts[] = {
+        // on one line
+        "<sbml><model id=\"m\"><ListOfParameters>" + param + "</ListOfParameters><ListOfSpecies>" +
+            species + "</ListOfSpecies></model></sbml>",
+        // a tag over several lines, spaces round the equals signs, single quotes
+        std::string(XML_HEAD) + "    <Parameter id = 'n_init'\n       value = '1.9'/>\n" + XML_MID +
+            "    <Species id=\"S1\"\n      concentration = 'n_init'\n      name=\"X()\"/>\n" +
+            XML_TAIL,
+        // the amount first; a commented-out species and parameter ahead of the real ones
+        std::string(XML_HEAD) + "    <!-- <Parameter id=\"n_init\" value=\"7\"/> -->" + param +
+            "\n" + XML_MID +
+            "    <!-- <Species id=\"S1\" concentration=\"3.5\"/> -->\n"
+            "    <Species concentration=\"n_init\" name=\"a>b\" id=\"S1\"/>\n" +
+            XML_TAIL,
+    };
+    for (const auto &xml : layouts) {
+        auto in = write_temp(xml);
+        std::vector<seedround::RoundedSeed> rounded;
+        auto out = seedround::write_seed_rounded_xml(in.string(), {}, {}, nullptr, &rounded);
+        CHECK(out.has_value());
+        const std::string body = read_file(*out);
+        CHECK(body.find("concentration=\"2\"") != std::string::npos ||
+              body.find("concentration = '2'") != std::string::npos);
+        // Nothing else moved: the copy is the source but for that value.
+        CHECK(body.size() == xml.size() - std::string("n_init").size() + 1);
+        CHECK(rounded.size() == 1 && rounded[0].id == "S1" && rounded[0].count == 2);
+        std::filesystem::remove(*out);
+
+        // The caller's own amount is written, and reported as written.
+        std::vector<std::string> applied;
+        auto pinned = seedround::write_seed_rounded_xml(in.string(), {}, {{"S1", 41.0}}, &applied);
+        CHECK(pinned.has_value());
+        CHECK(applied.size() == 1 && applied[0] == "S1");
+        const std::string held = read_file(*pinned);
+        CHECK(held.find("concentration=\"41\"") != std::string::npos ||
+              held.find("concentration = '41'") != std::string::npos);
+        std::filesystem::remove(in);
+        std::filesystem::remove(*pinned);
+    }
+    return 0;
+}
+
+// An unquoted value is written back in quotes, and a species outside
+// <ListOfSpecies> (or in a comment) is not a seed.
+static int test_an_unquoted_amount_and_a_species_elsewhere() {
+    std::string xml = std::string(XML_HEAD) + XML_MID +
+                      "    <Species id=S1 concentration=5.7 name=X/>\n" + XML_TAIL +
+                      "<Other><Species id=\"S9\" concentration=\"0.5\"/></Other>\n";
+    auto in = write_temp(xml);
+    auto out = seedround::write_seed_rounded_xml(in.string(), {});
+    CHECK(out.has_value());
+    const std::string body = read_file(*out);
+    CHECK(body.find("concentration=\"6\" name=X/>") != std::string::npos);
+    CHECK(body.find("concentration=\"0.5\"") != std::string::npos);
+    std::filesystem::remove(in);
+    std::filesystem::remove(*out);
+    return 0;
+}
+
 int main() {
     std::cout << "Running seed-count rounding tests (GH #51)\n";
     RUN_TEST(test_round_half_up_count_matrix);
@@ -242,6 +308,8 @@ int main() {
     RUN_TEST(test_unresolvable_token_left_verbatim);
     RUN_TEST(test_missing_source_is_fail_safe);
     RUN_TEST(test_rounded_seeds_are_reported);
+    RUN_TEST(test_tags_are_found_wherever_the_line_breaks_fall);
+    RUN_TEST(test_an_unquoted_amount_and_a_species_elsewhere);
     std::cout << "\n" << tests_passed << "/" << tests_run << " tests passed\n";
     return (tests_passed == tests_run) ? 0 : 1;
 }

@@ -1,0 +1,25 @@
+begin model
+begin parameters
+  k     0.1
+  kd    2*k
+  n     1000
+  A0    2*n
+end parameters
+begin molecule types
+  A(s~0~1)
+end molecule types
+begin seed species
+  A(s~0) A0
+end seed species
+begin observables
+  Molecules A_left A(s~0)
+end observables
+begin functions
+  f() = 3*A_left
+end functions
+begin reaction rules
+  A(s~0) -> A(s~1) kd
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

@@ -12,6 +12,7 @@
 #pragma once
 
 #include "seed_count_rounding.hpp" // detail::trim, make_temp_xml_path
+#include "xml_start_tags.hpp"
 
 #include <cctype>
 #include <filesystem>
@@ -26,182 +27,14 @@ namespace bngsim::tfunpath {
 
 namespace detail {
 
-// `s` as XML attribute text: what TinyXML decodes back to `s`.
-inline std::string xml_escape(const std::string &s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-        case '&':
-            out += "&amp;";
-            break;
-        case '<':
-            out += "&lt;";
-            break;
-        case '>':
-            out += "&gt;";
-            break;
-        case '"':
-            out += "&quot;";
-            break;
-        case '\'':
-            out += "&apos;";
-            break;
-        default:
-            out += c;
-        }
-    }
-    return out;
-}
-
-// The text that `text`, an attribute's value or character data as the XML holds
-// it, stands for. nullopt where it holds a `&` that starts neither one of XML's
-// five entities nor a reference to an ASCII character by number.
-inline std::optional<std::string> xml_unescape(const std::string &text) {
-    std::string out;
-    out.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] != '&') {
-            out += text[i];
-            continue;
-        }
-        const std::size_t end = text.find(';', i);
-        if (end == std::string::npos) {
-            return std::nullopt;
-        }
-        const std::string name = text.substr(i + 1, end - i - 1);
-        if (name == "lt") {
-            out += '<';
-        } else if (name == "gt") {
-            out += '>';
-        } else if (name == "amp") {
-            out += '&';
-        } else if (name == "quot") {
-            out += '"';
-        } else if (name == "apos") {
-            out += '\'';
-        } else if (name.size() > 1 && name[0] == '#') {
-            const bool hex = name[1] == 'x';
-            const std::string digits = name.substr(hex ? 2 : 1);
-            if (digits.empty() || digits.size() > 7 ||
-                digits.find_first_not_of(hex ? "0123456789abcdefABCDEF" : "0123456789") !=
-                    std::string::npos) {
-                return std::nullopt;
-            }
-            const unsigned long code = std::stoul(digits, nullptr, hex ? 16 : 10);
-            if (code == 0 || code > 127) {
-                return std::nullopt;
-            }
-            out += static_cast<char>(code);
-        } else {
-            return std::nullopt;
-        }
-        i = end;
-    }
-    return out;
-}
-
-} // namespace detail
-
-namespace detail {
-
-inline bool is_xml_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
-
-// A character of an XML name, as TinyXML's ReadName takes one.
-inline bool is_xml_name_char(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.' ||
-           c == ':';
-}
-
-// Whether the tag `<name` (or `</name` with `closing`) starts at `pos`, the name
-// ending there rather than running on into a longer one.
-inline bool tag_named_at(const std::string &text, std::size_t pos, const std::string &name,
-                         bool closing = false) {
-    const std::string open = closing ? "</" + name : "<" + name;
-    if (text.compare(pos, open.size(), open) != 0) {
-        return false;
-    }
-    const std::size_t after = pos + open.size();
-    return after < text.size() && !is_xml_name_char(text[after]);
-}
-
-// An attribute of a start tag: its name, and the [begin, end) span of its value
-// in the text, between the quotes, with `quote` 0 for an unquoted value.
-struct Attribute {
-    std::string name;
-    std::size_t begin = 0;
-    std::size_t end = 0;
-    char quote = 0;
-};
-
-// The attributes of the start tag whose name ends at `pos`, read as TinyXML's
-// TiXmlAttribute::Parse reads them: whitespace round the `=`, a value in single
-// or double quotes, or unquoted up to whitespace, `/` or `>`. `*tag_end` is the
-// index of the `>` that closes the tag (text.size() if none), `*self_closing`
-// whether it is `/>`.
-inline std::vector<Attribute> read_attributes(const std::string &text, std::size_t pos,
-                                              std::size_t *tag_end, bool *self_closing) {
-    std::vector<Attribute> attrs;
-    std::size_t i = pos;
-    *self_closing = false;
-    while (i < text.size()) {
-        while (i < text.size() && is_xml_space(text[i])) {
-            ++i;
-        }
-        if (i >= text.size()) {
-            break;
-        }
-        if (text[i] == '>') {
-            *tag_end = i;
-            return attrs;
-        }
-        if (text[i] == '/') {
-            if (i + 1 < text.size() && text[i + 1] == '>') {
-                *self_closing = true;
-                *tag_end = i + 1;
-                return attrs;
-            }
-            ++i;
-            continue;
-        }
-        const std::size_t name_begin = i;
-        while (i < text.size() && is_xml_name_char(text[i])) {
-            ++i;
-        }
-        if (i == name_begin) {
-            ++i; // not a name: step over it, as no attribute starts here
-            continue;
-        }
-        Attribute a;
-        a.name = text.substr(name_begin, i - name_begin);
-        while (i < text.size() && is_xml_space(text[i])) {
-            ++i;
-        }
-        if (i >= text.size() || text[i] != '=') {
-            continue; // a name with no value: TinyXML refuses the document
-        }
-        ++i;
-        while (i < text.size() && is_xml_space(text[i])) {
-            ++i;
-        }
-        if (i < text.size() && (text[i] == '"' || text[i] == '\'')) {
-            a.quote = text[i];
-            a.begin = i + 1;
-            const std::size_t close = text.find(a.quote, a.begin);
-            a.end = close == std::string::npos ? text.size() : close;
-            i = close == std::string::npos ? text.size() : close + 1;
-        } else {
-            a.begin = i;
-            while (i < text.size() && !is_xml_space(text[i]) && text[i] != '/' && text[i] != '>') {
-                ++i;
-            }
-            a.end = i;
-        }
-        attrs.push_back(std::move(a));
-    }
-    *tag_end = text.size();
-    return attrs;
-}
+// The start-tag scan, shared with the parameter and seed readers.
+using xmltags::Attribute;
+using xmltags::is_xml_name_char;
+using xmltags::is_xml_space;
+using xmltags::read_attributes;
+using xmltags::tag_named_at;
+using xmltags::xml_escape;
+using xmltags::xml_unescape;
 
 } // namespace detail
 

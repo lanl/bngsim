@@ -28,6 +28,7 @@
 #include "bngsim/expression.hpp"
 #include "bngsim/platform_compat.hpp" // POSIX getpid() shim for Windows (GH #150)
 #include "tfun_paths.hpp"             // detail::xml_unescape
+#include "xml_start_tags.hpp"
 
 #include <atomic>
 #include <cctype>
@@ -47,59 +48,6 @@
 #include <vector>
 
 namespace bngsim::paramxml {
-
-inline std::string trim_ascii(std::string s) {
-    size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
-        ++start;
-    }
-    if (start == s.size())
-        return "";
-    size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
-        --end;
-    }
-    return s.substr(start, end - start);
-}
-
-// Extract a quoted attribute value: name="..." (or name='...'). BNG2.pl uses
-// double quotes throughout; supporting both keeps this resilient to any future
-// XML-emitter tweaks. Matches `attr` as a whole token, not as the suffix of some
-// other attribute. Returns the inner string and (out-params) the
-// [open_quote_index, close_quote_index] span so callers can splice replacement
-// text into the original line without re-scanning.
-inline std::optional<std::string> extract_xml_attr(const std::string &line, const std::string &attr,
-                                                   std::size_t *out_value_begin = nullptr,
-                                                   std::size_t *out_value_end = nullptr) {
-    const std::string needle = attr + "=";
-    size_t pos = 0;
-    while ((pos = line.find(needle, pos)) != std::string::npos) {
-        if (pos > 0) {
-            char prev = line[pos - 1];
-            if (std::isalnum(static_cast<unsigned char>(prev)) || prev == '_') {
-                pos += needle.size();
-                continue;
-            }
-        }
-        size_t q = pos + needle.size();
-        if (q >= line.size() || (line[q] != '"' && line[q] != '\'')) {
-            return std::nullopt;
-        }
-        char quote = line[q];
-        size_t end = line.find(quote, q + 1);
-        if (end == std::string::npos) {
-            return std::nullopt;
-        }
-        if (out_value_begin) {
-            *out_value_begin = q + 1;
-        }
-        if (out_value_end) {
-            *out_value_end = end;
-        }
-        return line.substr(q + 1, end - q - 1);
-    }
-    return std::nullopt;
-}
 
 // Parse a whole `value=` payload as a double. False when it is not one number,
 // so the caller can refuse rather than invent a value (issue #580). strtod rather
@@ -139,55 +87,43 @@ class XmlParamTable {
         if (loaded) {
             return;
         }
-        std::ifstream in(xml_path);
-        if (!in) {
+        const auto text = xmltags::read_file(xml_path);
+        if (!text) {
             throw std::runtime_error("XmlParamTable: cannot open XML file '" + xml_path + "'");
         }
-        std::string line;
-        // BNG2.pl emits one <Parameter id="..." [type="..."] value="..." [expr="..."]/> per line
-        // inside <ListOfParameters>...</ListOfParameters>. We scan linewise and stop at the
-        // closing tag — anything later in the XML (functions, observables, reactions) does
-        // not concern this table.
-        bool in_list = false;
-        while (std::getline(in, line)) {
-            if (!in_list) {
-                if (line.find("<ListOfParameters>") != std::string::npos) {
-                    in_list = true;
+        // Each <Parameter id="..." [type="..."] value="..." [expr="..."]/> inside
+        // <ListOfParameters>...</ListOfParameters>, read as NFsim's XML reader
+        // reads them and not by line: a file with other line breaks than
+        // BNG2.pl's gave an empty table, or one with parameters missing, and a
+        // set_param() then left what depends on the parameter at its old value.
+        // The scan stops at the closing tag; nothing later in the XML concerns
+        // this table.
+        xmltags::for_each_in_list(
+            *text, "ListOfParameters", "Parameter", [&](const xmltags::StartTag &tag) {
+                auto id = tag.value(*text, "id");
+                if (!id) {
+                    return;
                 }
-                continue;
-            }
-            if (line.find("</ListOfParameters>") != std::string::npos) {
-                break;
-            }
-            auto trimmed = trim_ascii(line);
-            if (trimmed.rfind("<Parameter", 0) != 0) {
-                continue;
-            }
-            auto id = extract_xml_attr(trimmed, "id");
-            if (!id) {
-                continue;
-            }
-            XmlParam p;
-            p.name = *id;
-            if (auto e = extract_xml_attr(trimmed, "expr")) {
-                // BNG2.pl writes `k>1` as `k&gt;1`.
-                p.expr = tfunpath::detail::xml_unescape(*e).value_or(*e);
-            }
-            // With an `expr=`, `value=` counts only where the expression gives
-            // another number. Without one it IS the value, and gets baked into
-            // the override XML the engine reads, so an unreadable one used to
-            // become a 0.0 the file never said (issue #580): refuse it instead.
-            auto v = extract_xml_attr(trimmed, "value");
-            p.has_value = v && parse_xml_number(*v, p.xml_value);
-            if (!p.has_value && p.expr.empty()) {
-                throw std::runtime_error(
-                    "XmlParamTable: parameter '" + p.name + "' has no expr= and " +
-                    (v ? "its value= ('" + *v + "') is not a number" : "no value=") +
-                    ", so it has no value to propagate parameter overrides from");
-            }
-            index[p.name] = params.size();
-            params.push_back(std::move(p));
-        }
+                XmlParam p;
+                p.name = *id;
+                if (auto e = tag.value(*text, "expr")) {
+                    p.expr = *e; // decoded: BNG2.pl writes `k>1` as `k&gt;1`
+                }
+                // With an `expr=`, `value=` counts only where the expression gives
+                // another number. Without one it IS the value, and gets baked into
+                // the override XML the engine reads, so an unreadable one used to
+                // become a 0.0 the file never said (issue #580): refuse it instead.
+                auto v = tag.value(*text, "value");
+                p.has_value = v && parse_xml_number(*v, p.xml_value);
+                if (!p.has_value && p.expr.empty()) {
+                    throw std::runtime_error(
+                        "XmlParamTable: parameter '" + p.name + "' has no expr= and " +
+                        (v ? "its value= ('" + *v + "') is not a number" : "no value=") +
+                        ", so it has no value to propagate parameter overrides from");
+                }
+                index[p.name] = params.size();
+                params.push_back(std::move(p));
+            });
         loaded = true;
     }
 };
@@ -199,48 +135,17 @@ class XmlParamTable {
 // is zero at the load only when its rate parameter is one of them, and
 // set_param() rewrites any parameter, dependents such as _rateLawN included.
 inline std::set<std::string> xml_parameter_names(const std::string &xml_path) {
-    std::ifstream in(xml_path, std::ios::binary);
-    if (!in) {
+    const auto text = xmltags::read_file(xml_path);
+    if (!text) {
         throw std::runtime_error("xml_parameter_names: cannot open XML file '" + xml_path + "'");
     }
-    // The list, from its opening tag to its closing one.
-    std::string list;
-    std::string line;
-    bool in_list = false;
-    while (std::getline(in, line)) {
-        if (!in_list) {
-            const std::size_t open = line.find("<ListOfParameters>");
-            if (open == std::string::npos) {
-                continue;
-            }
-            in_list = true;
-            line.erase(0, open);
-        }
-        const std::size_t close = line.find("</ListOfParameters>");
-        list += line.substr(0, close);
-        list += '\n';
-        if (close != std::string::npos) {
-            break;
-        }
-    }
     std::set<std::string> names;
-    const std::string tag_open = "<Parameter";
-    std::size_t pos = 0;
-    while ((pos = list.find(tag_open, pos)) != std::string::npos) {
-        const std::size_t after = pos + tag_open.size();
-        pos = after;
-        // <Parameter followed by a space, '/' or '>', not by more of a longer name.
-        if (after < list.size() && !std::isspace(static_cast<unsigned char>(list[after])) &&
-            list[after] != '/' && list[after] != '>') {
-            continue;
-        }
-        const std::size_t tag_end = list.find('>', after);
-        const std::string tag =
-            list.substr(after, (tag_end == std::string::npos ? list.size() : tag_end) - after);
-        if (auto id = extract_xml_attr(tag, "id")) {
-            names.insert(*id);
-        }
-    }
+    xmltags::for_each_in_list(*text, "ListOfParameters", "Parameter",
+                              [&](const xmltags::StartTag &tag) {
+                                  if (auto id = tag.value(*text, "id")) {
+                                      names.insert(*id);
+                                  }
+                              });
     return names;
 }
 
@@ -388,25 +293,16 @@ inline std::string format_override_value(double v) {
     return std::string(buf);
 }
 
-// Splice a new `value="..."` attribute payload into a `<Parameter ...>` line,
-// leaving everything else (including any `expr="..."` attribute) untouched.
-// Returns the line unchanged if `value=` is missing or malformed.
-inline std::string rewrite_parameter_value_attr(const std::string &line, double new_value) {
-    std::size_t value_begin = 0;
-    std::size_t value_end = 0;
-    auto current = extract_xml_attr(line, "value", &value_begin, &value_end);
-    if (!current) {
-        return line;
-    }
-    return line.substr(0, value_begin) + format_override_value(new_value) + line.substr(value_end);
-}
-
 // Write a copy of `src_xml_path` to a fresh temp file, replacing the
-// `value="..."` attribute on every `<Parameter id="X" .../>` line whose id
-// appears in `values`. All other content (including `<Species
-// concentration="X">` references and `<RateConstant value="_rateLawN"/>`
-// pointers) is preserved verbatim — the loaders resolve those through the
-// parameter map, so rewriting `<Parameter value=>` cascades automatically.
+// `value="..."` attribute of every `<Parameter id="X" .../>` in
+// `<ListOfParameters>` whose id appears in `values`. All other content
+// (including `<Species concentration="X">` references and
+// `<RateConstant value="_rateLawN"/>` pointers) is kept byte for byte: the
+// loaders resolve those through the parameter map, so rewriting
+// `<Parameter value=>` cascades automatically. A tag with no `value=` is left
+// as it is, and NFsim refuses the file.
+//
+// The tags are found as XmlParamTable finds them, wherever the line breaks fall.
 //
 // Throws std::runtime_error on I/O failure. Caller must remove the
 // returned path when done.
@@ -414,38 +310,33 @@ inline std::filesystem::path
 write_param_overridden_xml(const std::string &src_xml_path,
                            const std::unordered_map<std::string, double> &values) {
     namespace fs = std::filesystem;
-    std::ifstream in(src_xml_path);
-    if (!in) {
+    const auto text = xmltags::read_file(src_xml_path);
+    if (!text) {
         throw std::runtime_error("write_param_overridden_xml: cannot open source XML '" +
                                  src_xml_path + "'");
     }
-
+    std::vector<xmltags::Edit> edits;
+    xmltags::for_each_in_list(
+        *text, "ListOfParameters", "Parameter", [&](const xmltags::StartTag &tag) {
+            const auto id = tag.value(*text, "id");
+            const xmltags::Attribute *value = tag.find("value");
+            if (!id || value == nullptr) {
+                return;
+            }
+            const auto it = values.find(*id);
+            if (it != values.end()) {
+                edits.push_back(xmltags::set_value(*value, format_override_value(it->second)));
+            }
+        });
+    // In the order of the text: a tag's attributes come in any order, its tags
+    // do not.
     fs::path tmp_path = make_unique_tmp_xml_path();
-    std::ofstream out(tmp_path);
+    std::ofstream out(tmp_path, std::ios::binary);
     if (!out) {
         throw std::runtime_error("write_param_overridden_xml: cannot open temp XML '" +
                                  tmp_path.string() + "'");
     }
-
-    bool in_param_list = false;
-    std::string line;
-    while (std::getline(in, line)) {
-        if (!in_param_list) {
-            if (line.find("<ListOfParameters>") != std::string::npos) {
-                in_param_list = true;
-            }
-        } else if (line.find("</ListOfParameters>") != std::string::npos) {
-            in_param_list = false;
-        } else if (trim_ascii(line).rfind("<Parameter", 0) == 0) {
-            if (auto id = extract_xml_attr(line, "id")) {
-                auto it = values.find(*id);
-                if (it != values.end()) {
-                    line = rewrite_parameter_value_attr(line, it->second);
-                }
-            }
-        }
-        out << line << '\n';
-    }
+    out << xmltags::spliced(*text, edits);
     out.close();
     if (!out) {
         std::error_code ec;

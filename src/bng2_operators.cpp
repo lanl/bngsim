@@ -714,6 +714,19 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
             if (!self_closing && end != std::string::npos &&
                 xml::tag_named_at(text, end, "Expression", /*closing=*/true)) {
                 respell_at(i, end, "function '" + function + "'");
+            } else if (!self_closing && reader == XmlReader::kRuleMonkey) {
+                // A comment or a CDATA section in the text, which RuleMonkey's
+                // reader joins to it or reads as it: the expression RuleMonkey
+                // would run is not the text up to here, so it has had no check
+                // for BNG2.pl's operators, and `-2^k` ran at the engine's
+                // reading with no error. NFsim refuses such a function itself.
+                throw OperatorError(OperatorError::Kind::kTwoReadings,
+                                    "function '" + function +
+                                        "': its <Expression> holds something other than "
+                                        "text (a comment or a CDATA section), so it "
+                                        "cannot be checked for the operators BNG2.pl and "
+                                        "the engine read differently. Write the "
+                                        "expression as plain text, as BNG2.pl does.");
             }
             continue;
         }
