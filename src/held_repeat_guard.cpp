@@ -8,11 +8,23 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace bngsim::held {
 
-RepeatGuard::RepeatGuard(const EventModel &model, const SolverSteps &solver, const Tolerances &tol,
+namespace {
+
+// How many tolerances from where its event had put it, or would put it now, a species goes with the
+// trigger true before the run is refused, the tolerance at the largest size it had till then. A
+// species that has decayed to 0 is below 0 by the solver's error alone, and `at (V < 0): V = 0` is
+// written for that: the run goes on. In MODEL2202230002 V has been at 2e5, and is up to 160 of
+// them below 0.
+constexpr double kLeftBehind = 1024.0;
+
+} // namespace
+
+RepeatGuard::RepeatGuard(EventModel &model, const SolverSteps &solver, const Tolerances &tol,
                          double t_start, double t_end)
     : m_(model), solver_(solver), tol_(tol), horizon_(t_end - t_start) {
     const auto n = static_cast<std::size_t>(m_.n_events);
@@ -20,6 +32,7 @@ RepeatGuard::RepeatGuard(const EventModel &model, const SolverSteps &solver, con
     last_fired_at_.assign(n, -std::numeric_limits<double>::infinity());
     count_.assign(n, 0);
     in_batches_.assign(n, 0);
+    off_.assign(n, {});
 }
 
 bool RepeatGuard::wake(const double *x) {
@@ -83,6 +96,101 @@ void RepeatGuard::note(double t, const std::vector<double> &before, const double
         else if (++count_[ui] >= CHATTER_LIMIT)
             asleep_[ui] = 1;
     }
+}
+
+void RepeatGuard::watch(int sp) {
+    if (std::none_of(watched_.begin(), watched_.end(),
+                     [&](const auto &one) { return one.first == sp; }))
+        watched_.emplace_back(sp, 0.0);
+}
+
+void RepeatGuard::carry_on(const std::vector<std::pair<int, double>> &largest,
+                           const std::vector<Off> &off, const std::vector<double> &left,
+                           const double *x) {
+    if (largest.size() != watched_.size() || off.size() != off_.size())
+        return;
+    watched_ = largest;
+    for (std::size_t ei = 0; ei < off.size(); ++ei) {
+        const auto &[t, set] = off[ei];
+        if (std::all_of(set.begin(), set.end(), [&](const auto &one) {
+                return left[static_cast<std::size_t>(one.first)] == x[one.first];
+            }))
+            turned_itself_off(static_cast<int>(ei), t, set);
+    }
+}
+
+double RepeatGuard::largest_of(int sp) const {
+    for (const auto &[watched, size] : watched_)
+        if (watched == sp)
+            return size;
+    return 0.0;
+}
+
+void RepeatGuard::turned_itself_off(int ei, double t, std::vector<std::pair<int, double>> set) {
+    if (std::fabs(t) < std::numeric_limits<double>::min())
+        t = 0.0; // a double past the start at 0, as a message has it
+    Off &off = off_[static_cast<std::size_t>(ei)];
+    n_off_ += static_cast<int>(!set.empty()) - static_cast<int>(!off.second.empty());
+    off = {t, std::move(set)};
+}
+
+void RepeatGuard::refuse_one_left_behind(double t, const double *x, std::mt19937_64 &draws) {
+    std::vector<int> left; // species with an event's trigger true and the event not fired for it
+    if (n_off_ != 0)
+        m_.at(t, x);
+    for (int ei = 0; n_off_ != 0 && ei < m_.n_events; ++ei) {
+        const Off &off = off_[static_cast<std::size_t>(ei)];
+        if (off.second.empty())
+            continue;
+        if (!m_.trigger_as_written(ei)) {
+            // It is seen when it turns true again, but where it sleeps.
+            if (!asleep(ei))
+                turned_itself_off(ei, t, {});
+            continue;
+        }
+        const std::mt19937_64 as_they_were = draws;
+        for (const auto &[sp, put] : off.second) {
+            if (is_far(sp, x, put) || is_far(sp, x, would_set(ei, sp)))
+                throw_left_behind(ei, sp, off);
+            left.push_back(sp);
+        }
+        draws = as_they_were; // no event has fired
+    }
+    // One left behind keeps the size it had till then: its tolerance would grow as it does, and
+    // from an rtol of 1e-3 on it would never be far.
+    for (auto &[sp, size] : watched_)
+        if (std::find(left.begin(), left.end(), sp) == left.end())
+            size = std::max(size, std::fabs(x[sp]));
+}
+
+bool RepeatGuard::is_far(int sp, const double *x, double from) const {
+    const double noise = tol_.atol_of(static_cast<std::size_t>(sp)) +
+                         tol_.rtol * std::max(largest_of(sp), std::fabs(from));
+    return !(std::fabs(x[sp] - from) <= kLeftBehind * noise);
+}
+
+// What event `ei` would set species `sp` to where the model is.
+double RepeatGuard::would_set(int ei, int sp) const {
+    double value = 0.0;
+    for (const auto &assigned : m_.event(ei).assignments)
+        if (assigned.first == sp)
+            value = m_.eval.evaluate(assigned.second);
+    return value;
+}
+
+void RepeatGuard::throw_left_behind(int ei, int sp, const Off &off) const {
+    std::string put;
+    for (const auto &one : off.second)
+        if (one.first == sp)
+            put = diag_number(one.second);
+    throw std::runtime_error(
+        "Event '" + m_.name(ei) + "' fired at t=" + diag_number(off.first) + " and set '" +
+        m_.model.species()[static_cast<std::size_t>(sp)].name + "' to " + put +
+        ", which turns its own trigger false, and there the trigger turns true again at once, so "
+        "the event fires infinitely often at one instant (Zeno behaviour) and the run has no "
+        "continuation past it. To hold a species at a limit, write the limit into its rates (for "
+        "example if(N < 3, rate, 0)), or have the event move it past the threshold rather than "
+        "onto it.");
 }
 
 void RepeatGuard::throw_without_end(double t) const {

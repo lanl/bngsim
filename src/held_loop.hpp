@@ -7,6 +7,7 @@
 #include "crossing_record.hpp"
 #include "held_as_written.hpp"
 #include "held_engine.hpp"
+#include "held_first_flows.hpp"
 #include "held_guard.hpp"
 #include "held_order.hpp"
 #include "held_schedule.hpp"
@@ -148,10 +149,19 @@ class Loop {
     // Has `to` take the stops of the triggers those events moved from the run itself, where it can
     // place them all (HeldTimer, #2477).
     bool place_timers(double t, const std::vector<int> &moved_events, StopSchedule &to);
-    // Checks the right-hand side on the branches just set, the columns' with it where the
-    // integrator gives theirs, before the integrator is handed them (D8); `lim`, the flows by
-    // their one-sided limit, in place of the right-hand side.
-    void check_flows(double t, const double *s, const std::vector<double> *lim = nullptr);
+    // Reads the right-hand side on the branches just set into `f`, the columns' with it where the
+    // integrator gives theirs, and checks it before the integrator is handed them (D8); `lim`, the
+    // flows by their one-sided limit, in place of the right-hand side. Where the flows have no
+    // value there it puts in `first_steps` how the run begins (read_first_flows). Whether the
+    // integrator, once it has restarted, is to be given what this found (give_first_flows).
+    bool check_flows(double t, const double *s, const std::vector<double> *lim = nullptr);
+    void give_first_flows(double t);
+    // Puts in `flows`, read at `t` where the state is, the limit just after of each entry that has
+    // no value there or, by `lim`, another than the flows next to it. With `to_start`, one that
+    // grows with a finite integral is 0. `of_s`, where given, are the columns', read at `s`.
+    std::vector<FirstStep> take_limits(double t, const std::vector<double> *lim, bool to_start,
+                                       std::vector<double> &flows, const double *s = nullptr,
+                                       std::vector<double> *of_s = nullptr);
 
     Integrator &integ;
     Host &host;
@@ -176,6 +186,8 @@ class Loop {
     long crossings_ = 0;
     std::vector<double> f;
     std::vector<double> fs;
+    std::vector<FirstStep> first_steps;
+    double began_at; // where the instant the run is at began: its batches can be a rounding apart
     std::vector<double> start_lim; // the flows at the start by their one-sided limit
     bool has_start_lim = false;
     double t_prev_row;

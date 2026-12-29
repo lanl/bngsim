@@ -1574,6 +1574,9 @@ struct CvodeSimulator::Impl {
         long int steps = 0;
         std::vector<std::vector<double>> rate_at_crossing;
         std::vector<double> state;
+        // Of its guard on events that turn their own triggers false (held_repeat_guard.hpp).
+        std::vector<std::pair<int, double>> largest;
+        std::vector<std::pair<double, std::vector<std::pair<int, double>>>> off;
     } held_clocks_carried;
     // bngsim's own Jacobian quotients' f calls this run (CvodeUserData::
     // jac_rhs_evals points here), reset with closed_segments (issue #1333).

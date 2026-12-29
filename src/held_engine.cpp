@@ -71,7 +71,8 @@ Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vecto
       has_events(host.n_events() > 0), ends(ends), sched(plan, t0),
       as_written(integ, host, plan, sched, t0), guard(integ, host, plan, t_span),
       f(static_cast<std::size_t>(n)),
-      fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), t_prev_row(t0) {}
+      fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), began_at(t0), t_prev_row(t0) {
+}
 
 RunEnd Loop::run() {
     start();
@@ -128,8 +129,10 @@ void Loop::go_by_crossings(double tout) {
         }
     } while (!ended_at && take_timers_at_the_row(tout));
     const double t = ended_at.value_or(tout);
-    if (has_events)
+    if (has_events) {
+        host.on_event_step(t, integ.state());
         host.on_event_advance(t, integ.state(), /*at_output=*/true);
+    }
     unless_closing_in(t, [&] {
         host.check_rest(t, t_prev_row, ended_at.value_or(t_last), integ.state(),
                         /*from_root=*/false);
@@ -153,8 +156,11 @@ bool Loop::go_on(double tout) {
             host.in_band(integ.time(), target, integ.state());
     } else {
         found = integ.advance(tout, next_stop);
-        if (found.outcome == AdvanceOutcome::Step)
+        if (found.outcome == AdvanceOutcome::Step) {
+            if (has_events)
+                host.on_event_step(integ.time(), integ.state());
             return false;
+        }
         if (found.outcome == AdvanceOutcome::Stopped) {
             ended_at = integ.time();
             return true;
@@ -256,6 +262,8 @@ void Loop::apply(double t, const std::vector<RootHit> &hits, double root_tol) {
 
 void Loop::apply_at(double t, const Stop *stop, const std::vector<RootHit> &hits, double root_tol) {
     guard.stopped_at(t, hits);
+    if (!host.one_instant(began_at, t))
+        began_at = t;
     unless_closing_in(t, [&] {
         if (nc > 0)
             ColumnsBatch(*this, t, stop, hits, root_tol, sched.peek()).apply();

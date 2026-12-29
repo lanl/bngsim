@@ -1,0 +1,20 @@
+# Created by BioNetGen 2.9.6
+begin parameters
+    1 k       0.1  # Constant
+    2 kd      2*k  # ConstantExpression
+    3 n       1000  # Constant
+    4 A0      2*n  # ConstantExpression
+end parameters
+begin functions
+    1 f() 3*A_left
+end functions
+begin species
+    1 A(s~0) A0
+    2 A(s~1) 0
+end species
+begin reactions
+    1 1 2 kd #_R1
+end reactions
+begin groups
+    1 A_left               1
+end groups

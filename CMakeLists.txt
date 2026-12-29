@@ -883,6 +883,7 @@ set(BNGSIM_SOURCES
     src/cvode_simulator.cpp
     src/held_engine.cpp
     src/held_start.cpp
+    src/held_first_flows.cpp
     src/held_batch.cpp
     src/held_clock.cpp
     src/held_clock_search.cpp

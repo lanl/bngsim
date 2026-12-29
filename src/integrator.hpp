@@ -36,9 +36,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <utility>
 #include <vector>
 
 namespace bngsim {
+
+namespace held {
+
+// A first step from an instant: its length, and the state and the columns at its end
+// (read_first_flows).
+struct FirstStep {
+    double h = 0.0;
+    std::vector<double> x;
+    std::vector<double> s;
+};
+
+} // namespace held
 
 enum class AdvanceOutcome : std::uint8_t {
     Reached, // reached min(tout, stop) with no root
@@ -174,6 +187,11 @@ class Integrator {
         (void)x;
         (void)f_limit;
     }
+
+    // First steps from here, where the flows have no value at the instant itself
+    // (held::read_first_flows). The next advance() begins with the first of them that ends short of
+    // where it is to go. Dropped by restart().
+    virtual void set_first_steps(std::vector<held::FirstStep> steps) { (void)steps; }
 
     // The columns' right-hand side `fs` to start a restart at `(t, x)` with
     // columns `s` from, where on `(t, x)` it is not finite while the columns

@@ -33,6 +33,9 @@ struct SettledRoots {
     // The rates by their one-sided limits, where a rate is not to be read on a surface itself.
     bool has_limit = false;
     std::vector<double> limit;
+    // Species that come to 0 and stop there, for the caller to set to 0. Left where the crossing
+    // was found, a rounding off it, one would go on at the next event, `X == 0` being false.
+    std::vector<int> emptied;
 };
 
 // Re-evaluates all rooted surfaces after a flip (or at the start of the run):

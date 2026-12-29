@@ -465,17 +465,17 @@ def test_a_row_a_double_after_a_restart_or_the_start_is_owed(tmp_path, where):
 
 
 def test_a_right_hand_side_not_finite_on_the_branch_just_set_is_refused_by_name(tmp_path):
-    """The comment from PR #2302 on #2052: log(time() − c) is −inf on the
-    branch set at c. The run is refused there, naming the switch, and never
-    handed to the integrator."""
-    model = _load(tmp_path, _net("if(time()>c,log(time()-c),0)"))
+    """The comment from PR #2302 on #2052: 1/(time() − c) is infinite on the
+    branch set at c, and so is its integral. The run is refused there, naming
+    the switch, and never handed to the integrator."""
+    model = _load(tmp_path, _net("if(time()>c,1/(time()-c),0)"))
     with pytest.raises(SimulationError) as e:
         _held(model).run(t_span=(0.0, 3.0), n_points=4)
     assert e.value.code == "solver.branch_not_finite"
     text = str(e.value)
     assert "at t = 1.5 on the branches set there" in text
     assert "switch 0, compare in function 'f', = 1" in text
-    assert "d[Z()]/dt = -inf" in text
+    assert "d[Z()]/dt = inf" in text
 
 
 def test_a_model_written_only_up_to_the_run_end_runs_to_it():
@@ -499,7 +499,7 @@ def test_a_model_written_only_up_to_the_run_end_runs_to_it():
 def test_a_right_hand_side_not_finite_at_the_start_is_refused_by_name(tmp_path):
     """The same at the start, naming the branches the run starts on: the
     first eight of them, and how many more."""
-    laws = [f"if(time()>=c{i},log(time()),0)" for i in range(9)]
+    laws = [f"if(time()>=c{i},1/time(),0)" for i in range(9)]
     params = "".join(f"    {4 + i} c{i} 0\n" for i in range(9))
     model = _load(tmp_path, _net("+".join(laws), params=params))
     with pytest.raises(SimulationError) as e:

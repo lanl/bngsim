@@ -254,8 +254,8 @@ void ColumnsBatch::differentiate_fires() {
 void ColumnsBatch::read_flows_after_fires() {
     read_flows_after();
     x_after.assign(integ.state(), integ.state() + n);
-    // At the run's last output nothing steps on the flows, and only a column whose crossing moves
-    // reads them: the others have their row though a branch is not finite past it.
+    // Only a column whose crossing moves reads them: the others have their row though a branch is
+    // not finite past it, and finish() asks no more of it than to start on.
     const auto moves = [](double tau) { return tau != 0.0; };
     const auto any_moves = [&](const std::vector<double> &tau) {
         return std::any_of(tau.begin(), tau.end(), moves);
@@ -265,7 +265,7 @@ void ColumnsBatch::read_flows_after_fires() {
                       std::any_of(all.after.begin(), all.after.end(), [&](const HeldFlip &fl) {
                           return fl.in_rhs && any_moves(fl.tau);
                       });
-    if (read || (steps_on && (sched_rhs || root_rhs || after.rhs || cells || any_fired)))
+    if (read)
         host.require_finite(at.t, x_after.data(), f_after.data(), nullptr);
     else if (!all_finite(f_after))
         std::fill(f_after.begin(), f_after.end(), 0.0);

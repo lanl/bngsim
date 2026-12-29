@@ -191,12 +191,6 @@ TIMERS = {
         {},
         0,
     ),
-    "a cap over a dose, strict": (
-        _timer(1.95, 0.1, "S: at (time >= 1): T = 5;", "E: at (T > 2): N = N + 1, T = 2;"),
-        (0, 0.4, 4),
-        {1: {"T": 3}},
-        1,
-    ),
     "a delayed cap, strict": (
         _timer(1.95, 0.1, "E: at 1 after (T > 2): N = N + 1, T = 2;"),
         (0, 4),

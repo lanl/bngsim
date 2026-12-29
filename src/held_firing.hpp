@@ -33,7 +33,11 @@ struct EventRun {
           triggers(model, plan, solver, t_start, columns), roots(plan, model.n_events),
           sides(model), unsettled(static_cast<std::size_t>(model.n_events), 1), jumps(model),
           repeats(model, solver, tol, t_start, t_end), with_columns(columns), draws(seed),
-          draw_binding(model.model, draws) {}
+          draw_binding(model.model, draws) {
+        for (int ei = 0; ei < model.n_events; ++ei)
+            for (const int sp : triggers.reads_of_its_own(ei))
+                repeats.watch(sp);
+    }
     EventRun(const EventRun &) = delete;
     EventRun &operator=(const EventRun &) = delete;
 
@@ -86,12 +90,13 @@ class Firing {
     void take_sides_of_the_hits();
     std::vector<int> read_triggers();
     bool read_at_its_stop(int ei, const HeldEventStop &stop);
+    [[noreturn]] void refuse_an_equality_no_double_meets(int ei) const;
     bool read(int ei, bool held, bool hit);
 
     // ── The queue ───────────────────────────────────────────────────────────
     std::optional<std::size_t> last_record() const;
     Execution execution(int ei, std::optional<std::size_t> armed_by = {}, bool is_cascade = false);
-    double delay_of(int ei);
+    double delay_of(int ei, double d) const;
     void queue_the_risers(const std::vector<int> &risers);
     void queue_those_due();
     bool queue_the_strict_twins();
@@ -100,6 +105,21 @@ class Firing {
 
     // ── One of them ─────────────────────────────────────────────────────────
     bool step();
+    // Where the trigger of `one`, if it turned at this instant by itself, reads as it turned, or
+    // empty for the state the run is in. `at (q >= c): S = piecewise(1, q >= c, 0)` sets 1
+    // whichever side of `c` the rounding of the crossing has left q on. Where the trigger does not
+    // read true, it is a little further along the flow, at the first place of those tried where it
+    // does. A species an event has set at this instant stays there.
+    std::vector<double> where_it_turned(const Execution &one);
+    // The values `read` gives there, at `x`: one that is another there is taken. `read` is given
+    // the state, and is called last with the one the values are of.
+    std::vector<double>
+    as_it_turned(const std::vector<double> &x,
+                 const std::function<std::vector<double>(const double *)> &read);
+    // Whether `one`, executed at `x`, where its trigger turned true, turns that false by what it
+    // sets. Where that is a rounding off where the run is, the values it sets there are not the
+    // ones it writes, which would leave `at (N > K): N = K` a rounding off K.
+    bool turns_itself_off_at(std::vector<double> x, const Execution &one);
     double priority_of(const Execution &one);
     std::vector<std::size_t> next_in_order(bool a_jump_is_left);
     std::size_t draw(std::vector<std::size_t> equals);
@@ -118,6 +138,7 @@ class Firing {
     void arm(int ei, bool awaits_jumps);
     void disarm(int ei);
     void settle_the_triggers();
+    void note_those_that_turned_off();
 
     EventRun &run_;
     EventModel &m_;
@@ -134,6 +155,7 @@ class Firing {
     StrictTwins twins_;
     std::vector<char> written_;    // by species: a Triggers::Write
     std::vector<double> moved_by_; // by species: how far the largest single write moved it
+    std::vector<int> turned_off_;  // the events that have turned their own trigger false
     double priority_ = 0.0;        // of the last one taken from the queue
     int taken_ = 0;
     bool wrote_ = false;

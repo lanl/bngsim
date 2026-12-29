@@ -1526,10 +1526,11 @@ end groups
     assert err.value.code == "solver.branch_not_finite"
 
 
-def test_scaled_log_pole_does_not_bypass_d8_via_flows_on_side(tmp_path):
-    """C++ review blocking #8b: 1e5 + 1e-7*log(Xobs) at X=0 is a logarithmic
-    pole and must still be refused as solver.branch_not_finite, not replaced
-    by a fake one-sided limit."""
+def test_scaled_pole_does_not_bypass_d8_via_flows_on_side(tmp_path):
+    """C++ review blocking #8b: 1e5 + 1e-7/Xobs at X=0 is a pole and must
+    still be refused as solver.branch_not_finite, not replaced by a fake
+    one-sided limit. (With log(Xobs) for 1/Xobs the integral is finite, and
+    test_held_first_flows.py has the run.)"""
     model = _load_net(
         tmp_path,
         """\
@@ -1537,7 +1538,7 @@ begin parameters
     1 k 1.0
 end parameters
 begin functions
-    1 fy() if(Xobs > 0, 1e5 + 1e-7 * log(Xobs), 0.0)
+    1 fy() if(Xobs > 0, 1e5 + 1e-7 / Xobs, 0.0)
 end functions
 begin species
     1 X() 0.0

@@ -129,6 +129,9 @@ void ColumnsBatch::settle() {
     SettledRoots got =
         settle_roots(integ, host, plan, at.t, integ.state(), switch_hits, /*second_order=*/true,
                      &settled, u_arrived.empty() ? nullptr : &u_arrived);
+    for (const int j : got.emptied)
+        integ.state()[j] = 0.0;
+    emptied = std::move(got.emptied);
     root_rhs = got.rhs;
     cells = got.roots;
     has_lim = got.has_limit;
@@ -464,10 +467,8 @@ void ColumnsBatch::check_order_nearby() {
 }
 
 void ColumnsBatch::read_flows_after() {
-    if (has_lim)
-        f_after = lim;
-    else
-        land_flows_after();
+    land_flows_after();
+    loop.take_limits(at.t, has_lim ? &lim : nullptr, /*to_start=*/false, f_after);
 }
 
 void ColumnsBatch::land_flows_after() {
@@ -486,7 +487,8 @@ void ColumnsBatch::jump_over_flips() {
         host.require_finite_before(at.t, integ.state(), at.f.data(), all.before);
     if (jumps || (steps_on && (sched_rhs || root_rhs || cells))) {
         read_flows_after();
-        host.require_finite(at.t, integ.state(), f_after.data(), nullptr);
+        if (jumps) // of the others, finish() asks no more than to start on them
+            host.require_finite(at.t, integ.state(), f_after.data(), nullptr);
         restart = true;
     } else if (scheduled && sched_rhs && stop->clocks != nullptr) {
         land_flows_after(); // for the clocks alone: a row here reads them
@@ -500,8 +502,14 @@ void ColumnsBatch::jump_over_flips() {
 }
 
 void ColumnsBatch::finish(bool changed) {
+    bool given = false; // whether the loop's flows are to be given to the integrator
+    // One that has emptied is 0 whatever the parameters are, and not a rounding off it, which
+    // `X*Y == 0` would take for a move off its surface.
+    for (std::size_t i = 0; !any_fired && i < s_after.size(); ++i)
+        if (std::find(emptied.begin(), emptied.end(), static_cast<int>(i) % n) != emptied.end())
+            s_after[i] = 0.0;
     if (steps_on && changed) {
-        loop.check_flows(at.t, s_after.data(), has_lim ? &lim : nullptr);
+        given = loop.check_flows(at.t, s_after.data(), has_lim ? &lim : nullptr);
         watch_columns_past_surfaces(integ, host, plan, at.t, integ.state(), s_after.data(),
                                     settled.surfaces);
         restart = true;
@@ -509,7 +517,9 @@ void ColumnsBatch::finish(bool changed) {
     if (!restart)
         return;
     integ.restart(at.t, integ.state(), s_after.data());
-    if (has_lim)
+    if (given)
+        loop.give_first_flows(at.t);
+    else if (has_lim)
         integ.set_restart_limit(at.t, integ.state(), lim.data());
 }
 

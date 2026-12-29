@@ -406,6 +406,9 @@ class Host {
         return 0.0;
     }
 
+    // Whether species `i` cannot go below 0: a concentration, and not a variable with a sign.
+    virtual bool stays_at_0(int) const { return true; }
+
     // Whether surfaces `r` and `other` are one at (t, x) (`X > 1`, `2*X < 2`), and whether their
     // residuals rise together (`way` 1) or not (-1).
     virtual bool same_surface(double, const double *, int, int, int &) { return false; }
@@ -441,6 +444,9 @@ class Host {
     // Tells the events that the run has come to (t, x): a trigger true at one time only falls once
     // it is past, and at an output row an event that sleeps may wake (GH #95).
     virtual void on_event_advance(double t, const double *x, bool at_output) = 0;
+    // The same at the end of a step and at an output row, with every event up to there fired:
+    // refuses an event that has left the state behind (RepeatGuard::refuse_one_left_behind).
+    virtual void on_event_step(double t, const double *x) = 0;
 
     // Whether event `ei`'s trigger turns at the time `row`, to the rounding of the counter clocks
     // it reads, which run on from (t, x) until then.

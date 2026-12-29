@@ -1360,10 +1360,11 @@ def test_d6_zeno_cascade_is_refused():
 
 def test_d6_clamp_event_chatter_goes_dormant_and_runs_to_completion():
     """D6 / GH #95: a clamp event driven into chatter goes dormant instead of hanging."""
-    text = "species X; X = 1e-12\nJ0: X -> ; 10*X + 1e-11\nE_clamp: at (X < 0): X = 0\n"
+    text = "species X; X = 1\nJ0: X -> ; 10*X + 1e-11\nE_clamp: at (X < 0): X = 0\n"
     m = bngsim.Model.from_antimony_string(text)
-    res = _held(m).run(sample_times=[0.0, 0.5, 1.0], rtol=1e-8, atol=1e-10)
-    assert np.all(np.isfinite(res.species["X"]))
+    res = _held(m).run(sample_times=[0.0, 2.0, 5.0], rtol=1e-8, atol=1e-10)
+    # It would go to -1e-12, far below the tolerances.
+    np.testing.assert_allclose(res.species["X"], [1.0, math.exp(-20), 0.0], rtol=1e-3, atol=1e-10)
 
 
 # ── D14: interior trigger screening ─────────────────────────────────────────

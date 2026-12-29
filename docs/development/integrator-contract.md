@@ -192,7 +192,9 @@ smooth function, no error test sees a branch change, and the Jacobian is the
 Jacobian of the branch in force. Which branch a step uses never depends on which
 side of the surface a floating-point state sits. The branch in force is
 evaluated a little past its own surface (G3). Where it is not finite there, it
-is evaluated at the surface while the state is past it (D8).
+is evaluated at the surface while the state is past it (D8). Where it is not
+finite on the surface a run leaves, it is read a little later along the run's
+own path (D8).
 
 What G1 retires (from #1781): the restart placed δt past the surface (#82,
 #187), the kept time and its column terms (#1455, #1776), the stall carries and
@@ -738,8 +740,13 @@ branch, and no band, zero hold or landing ladder decides which. It leaves when
 something takes it off (a time switch, an event, its own flow turning), and its
 leaving is a crossing like any other (G3). An equality, `B == 0`, holds exactly
 while the state sits on it, and flips where the state leaves. A state that comes
-near a threshold and never reaches it never takes the far branch (#1451), and a
-slow approach is not a rest (#1991).
+to an equality's value from off it, where the rates there would hold it but those
+on both sides take it on the same way, passes: `if(I == 4, 0, b·I)` is 0 for one
+instant (*added 2026-12-29, #2060*). It stays only where going on would take an
+empty species below 0, as in `if(X == 0, 0, k)`, written for X to stop at 0. What a
+rate rule moves can be below 0, and passes there too. A state that comes near a
+threshold and never reaches it never takes the far branch (#1451), and a slow approach
+is not a rest (#1991).
 
 Refusals permitted, as the suite permits them today: a stretch parked on a
 surface whose exit lies inside the run may refuse the columns that move its exit
@@ -800,6 +807,12 @@ table](tolerance-table.md#the-new-engines-constants), #2057). The
 guard must never trip on crossings that are many but spread out:
 `event_state_reset`'s 16 firings and `periodic_window`'s periods. Events keep
 their own guards (D6).
+
+An event that sets what its own trigger reads back onto the threshold, where the
+flow makes the trigger true again at once, fires without end at one instant, and the
+run is refused (*added 2026-12-29, #2060*): `at (N > 3): N = 3` where N grows. A
+species that has decayed to 0 is below 0 by the solver's error alone, and a run
+goes on with `at (V < 0): V = 0`, as long as V stays within the errors of the run.
 
 **Today.** A rate-law switch has no count of its crossings: G1's holds and the
 slide band are the only defence, and a slide they miss chatters until the run's
@@ -978,9 +991,10 @@ the narrower classes below (D12).
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with the code `solver.slide_not_unique`, naming the switches, the instant and what reads them; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns are refused today; its plain runs chatter: #1634) |
 | the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
+| an event whose whole trigger is an equality of the time that no double near its instant satisfies: `at (time - 1 == 1.3)`, since 2.3 - 1 is 1.2999999999999998 (*added 2026-12-29, #2060*) | owed | `SimulationError` (`run.failed`) at the instant, naming the event and what to write instead, as on today's engine | G7 | none; `python/tests/test_held_equality_of_time.py` |
 | chattering or Zeno behavior | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface, or at rtol 1e-12 a's and b's columns refused by parameters: #2057) |
 | two switches located together whose joint classification has more than one solution | owed (D16) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (today it chatters to its budget, or returns one answer with no warning: #2055) |
-| a branch that is not finite on its own surface, so that evaluating it there cannot help (a log, or a division by what vanishes there) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
+| a branch that is not finite on its own surface, where a run arrives at it (a log, or a division by what vanishes there), or that has no finite integral from it, where a run leaves it (`1/X`) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
 | a column that is not finite, because a crossing sets a branch whose derivative in the parameter is infinite: `if(time() > c, k1·sqrt(p), 0)` at p = 0, whose column of p is infinite from c on | owed | a `SimulationError` with the code `solver.branch_not_finite`, naming the column, the switch and the species | G1 | none yet in the suite; the held engine's tests hold it (#2052). Today's engine fails with `solver.failed` |
 | a column whose crossing time's derivative evaluates to a value that is not finite, though the derivative exists: `t0 + d·x^hh` at x = 0, whose derivative in hh, `x^hh·ln(x)`, evaluates to NaN where the true one is 0 | permitted | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`) | G5 | none; one network in the local corpus (#2052). Today's engine returns the right 0 |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | `diffrax_state` (the JAX path's `UsageError`, `usage.method_unsupported`, which it gives today) |
@@ -1324,6 +1338,19 @@ helped this way, and is refused by name, a `SimulationError` with the code
 `solver.branch_not_finite`. A mark the pass misses fails as a
 non-finite value, which the engine reports by name, never as a silent wrong.
 
+*Added 2026-12-29 (#2060):* where a run leaves such a surface, on the branch it
+takes there, the branch is finite a moment later, and today's engine, which
+starts again a little past the surface, runs. `if(A + B > 0, A/(A + B), 0)` is
+0/0 where two empty pools begin to fill, and `if(time > on, (time - on)^(b-1), 0)`
+with b < 1, the usual law of drug release, is infinite at `on` with a finite
+integral. There the engine reads the branch a little later along the run's own
+path, closer and closer. It takes the number the branch tends to; where the
+branch grows and its integral is finite, the engine makes the first tiny step
+itself and the solver goes on from there. The columns are read so too. A branch
+with no finite integral, and one a run arrives at, is refused by name as above. So is
+one that is too steep for what it adds up to to be worked out closely: for that law of
+drug release, a shape b under about 0.1, or under 0.2 to 0.3 in a run with columns.
+
 Phase 3.4 (#2051) builds this in the held copy, `bngsim._held`
 ([held branches](held-branches.md)). A projection moves each quantity the
 residual reads by its share of the residual's gradient, and needs the residual
@@ -1661,6 +1688,8 @@ the step, on the branches before the crossing and on those after it. The run goe
 where no flow differs, at either place, by more than 1e-10 of its species' tolerance
 over the length of the step. The middle is read because a state that turns back to
 the surface by the end of the step has no difference there.
+*Added 2026-12-29 (#2060):* the flows are read at the crossing as well, since a burst
+that begins there can be over by the middle.
 
 The bar is far below the tolerance because the solver's history keeps the bend. Where
 the steps grow in the few steps after it, they enlarge what the bend put in, until the

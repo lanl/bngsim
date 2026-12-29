@@ -133,6 +133,7 @@ class SlotsHost : public Host {
     void finish_events_at_start(double, const double *, bool) override { not_asked(); }
     double next_pending_event_time() const override { not_asked(); }
     void on_event_advance(double, const double *, bool) override { not_asked(); }
+    void on_event_step(double, const double *) override { not_asked(); }
     bool trigger_turns_on(int, double, const double *, double) override { not_asked(); }
     std::vector<char> read_triggers(double, const double *) override { not_asked(); }
     std::vector<char> triggers_held() const override { not_asked(); }

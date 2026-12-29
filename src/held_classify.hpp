@@ -54,6 +54,8 @@ struct SettledBranches {
     // The rates by their one-sided limits, where a rate is not to be read on the surface itself.
     bool has_limit = false;
     std::vector<double> limit;
+    // Species that empty and stop there, off 0 by where the crossing was found: they are 0 now.
+    std::vector<int> emptied;
 };
 
 // Classifies the surfaces of `tasks` at `(t, x)` (contract G9, D13, D16), sets their slots on

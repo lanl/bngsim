@@ -505,23 +505,21 @@ def test_an_event_fires_again_where_another_resets_its_strict_trigger(text, fire
 
 
 @pytest.mark.parametrize(
-    "text, fires",
+    "text",
     [
-        ("S = 0; J0: -> S; 1\nE1: at (S > 1): S = 1, N = N + 1\n", [1]),
-        ("S = 0; var from = 1\nE1: at (time > from): from = time, N = N + 1\n", [1]),
-        (
-            "S = 0; J0: -> S; 1\nE1: at (S >= 1.2): S = 0\nE2: at (S > 0): S = 0, N = N + 1\n",
-            [0, 1.2, 2.4, 3.6, 4.8],
-        ),
+        "S = 0; J0: -> S; 1\nE1: at (S > 1): S = 1, N = N + 1\n",
+        "S = 0; var from = 1\nE1: at (time > from): from = time, N = N + 1\n",
+        "S = 0; J0: -> S; 1\nE1: at (S >= 1.2): S = 0\nE2: at (S > 0): S = 0, N = N + 1\n",
     ],
     ids=["clock", "time", "clock, after another"],
 )
-def test_an_event_that_resets_its_own_strict_trigger_fires_once_there(text, fires):
+def test_an_event_that_resets_its_own_strict_trigger_is_refused(text):
     """An event that sets S back onto its own threshold, where ``S > 1`` turns true a double later,
-    without end. The held engine fires it once; today's engine reports an error."""
+    without end. Both engines report it (the held engine fired it once and went on until #2060)."""
     st = [0.0, 0.4, 0.6, 1.1, 1.3, 1.8, 2.5, 3.3, 4.0, 5.0]
-    got = _run("species S, N; N = 0; " + text, "held", st).species[:, 1]
-    assert list(got) == [sum(at < t for at in fires) for t in st]
+    for switches in ("held", "live"):
+        with pytest.raises(bngsim.SimulationError, match="Zeno behaviour"):
+            _run("species S, N; N = 0; " + text, switches, st)
 
 
 def test_a_column_through_a_fire_that_another_events_reset_brings_on():

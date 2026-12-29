@@ -315,10 +315,29 @@ sets nothing. After a delay it gives S back the value S had at the event's
 trigger, unless the event reads its values as it executes. Where that one is strict, S is a hair past the threshold, and a
 trigger with the same threshold holds on: the event of `at 2 after (S > 1.5): S
 = S` fires once, as with `>=`. An event that fires as its own trigger
-turns true, and sets the clock back onto the threshold, fires once: `at (T >
-2): T = 2` would fire without end. After a delay it has no such trouble, and
-counts as any other event does. Two events that each set the other's clock back
-onto a strict threshold do fire without end, and the run is refused.
+turns true, and sets the clock back onto the threshold, fires without end: `at (T
+> 2): T = 2`. After a delay it has no such trouble, and counts as any other event
+does. Two events that each set the other's clock back onto a strict threshold fire
+without end too. Both runs are refused, the second once 100,000 batches have fired
+at one instant, and the first by the rule below.
+
+An event of any trigger can do this: `at (N > 3): N = 3`, where N grows. Its trigger
+is false at 3, the state leaves the surface on the side where it is true, and no
+crossing is found for the event to fire at. So `Firing::execute` asks, where
+the trigger turned true, whether what an event sets turns that false.
+`RepeatGuard` then looks at the end of each step and at each row whether the trigger
+is true again with the event not fired for it, and what it set more than
+`kLeftBehind` tolerances from where it was put, or from what the event would set it
+to now (`at (N > K): N = K`, where K falls). The run is refused there. The
+tolerance is that of the largest size the species had had till then, as a virus load
+that has decayed from 1e5 is below 0 by an error of that size. An event that sleeps
+(GH #95) is watched the same way, so a cap a hair below its threshold is refused as well.
+
+A timer that an event stops at its limit is another matter: `at (T > 1): T = 1, on = 0`,
+where T runs at the rate `on`. It stands on the threshold, with the trigger false, until
+another event sets `on = 1`, and then T is past its limit at once and the event fires
+again. So `read_after_write` takes the trigger to be true still only where the clock would
+turn it back at once at the rate it has now (`Triggers::turns_back_at_once`).
 
 A write can also land where the clock already is: `at (time >= 12): T = 1.2`,
 where T comes to 1.2 at 12 by itself. The clock stood a rounding short of 1.2,
@@ -570,7 +589,14 @@ contract's terms:
   re-reads (step 4), and set back after the batch: what an event assigns,
   its priority, its delay and the column jump read the switch at the crossing,
   and the run goes on from the slots as it holds them. An event at the start
-  reads `start_row_flips` so.
+  reads `start_row_flips` so. The state at a crossing is known to a rounding
+  error, so where a trigger that has turned true does not read true as written
+  there (`q >= c` with q a double short of c), what its event assigns, its priority
+  and its delay are read a rounding error further along the flow, at the first
+  place tried where it does (`Firing::where_it_turned`, #2060), and a value that
+  steps between the two is taken from there. For a comparison of a counter clock,
+  what a row reads at its crossing is told by whether it is strict
+  (`RootTables.true_on_threshold`), and not by the clock's rounding.
 - **G5**: at an instant, the columns jump (below).
 - **D2 (a)**: two instants a double apart are two instants. The second is
   applied where the run stands, with no step, so CVODES' `CV_TOO_CLOSE` never
@@ -583,8 +609,8 @@ contract's terms:
   replan: `x_i(t_start) + r_i·(t − t_start)`) to that value, and reads the
   flows again. This first reading takes every amount as it stands, below 0 too: a
   clock can count up to 0 (`Integrator::flows_as_they_stand`). If they are still not
-  finite, the run is refused with
-  `solver.branch_not_finite`, as before. The integrated clock can stand a
+  finite, they are read a little later along the run's own path (below), and where
+  that does not help either the run is refused with `solver.branch_not_finite`. The integrated clock can stand a
   double short of a crossing, and the side inside a pulse that opens there as
   a power of the clock's distance past it, `((t − t*)/D)^0.2`, is NaN a double
   before t\*: 496.99999999999994 for 497 in SIR_v4's shape, at some tolerances
@@ -764,6 +790,47 @@ to the solver as well. Where an event gives a dose, resets a timer or counts,
 the result depends on when the state crossed, or on whether it did, and the
 column is refused.
 
+**Flows with no value at an instant (D8).** `if(A + B > 0, A/(A + B), 0)` is 0/0
+where two empty pools begin to fill, and `if(time > on, (time - on)^(b - 1), 0)`
+with b < 1 is infinite at `on`. `read_first_flows` (`src/held_first_flows.cpp`)
+reads such flows later on the run's own path: at 2^-12 of what is left of the run
+or less, and then at a sixteenth of that, seven times, and closer still while a flow
+does not tend to a number yet. Each look is one step of the three-stage Radau IIA
+method from the instant, whose stages it takes again from the flows they lead to until
+they stay the same (`StepAhead`), so that a pool that fills through another that is
+filling has its own amount there. An entry whose last limits, each worked out from
+three looks, agree takes the last of them. One that grows by less than 1 over the time
+past the instant is taken as 0 there, and what it adds up to is worked out as below.
+Any other refuses the run. The columns' right-hand sides are read the same way, and one
+whose species has no value at the instant is read even where it is a number itself: the
+generated derivative of a power is written to give 0 where the power has none.
+
+CVODES cannot step from there either: its first guess leaves an empty pool that
+fills through another where it is, and it would read the rate at the instant
+again. So the restart is given the state at the end of one of those looks
+(`Integrator::set_first_steps`), and goes on from there.
+
+- Where every entry tends to a number, that is the longest look of at most 2^-18 of
+  what is left of the run, since close by a flow that is the difference of two is lost
+  in their rounding. Its state and its columns must agree with the same stretch taken
+  in two steps to 1e-10, or a closer look is taken.
+- Where an entry grows, six looks of their own are read, the first at 2^-28 of the time
+  or less (from t = 0, of a 2^-12 of the run). Such a rate is a sum of powers of the time since the instant, `u^(b-1)`,
+  `u^(2b-1)` and so on for a drug whose shape is b, and each falls from look to look by a
+  factor of its own. So the looks alone say what it has added up to (`added_up`), and how
+  closely. Where that is not close enough the run is refused by name: the amounts at a
+  shape under about 0.1, and the columns at one under 0.2 to 0.3.
+
+No root is looked for within that step. So of the looks there are, the longest is taken
+that has every root on the side the closest has it on, and the closest itself where the
+run has a stop condition. Where the next stop or row comes sooner than all of them, the
+solver starts at the instant.
+
+An event of `at (time > on)` fires a double past `on`, and the solver is started again
+there, where the rate of a drug release is a number, and too steep to go on from. So where
+the first batch of the instant was at another double (`Loop::began_at`), the flows are
+read there as well, and are taken from there if one has no value (`Loop::check_flows`).
+
 **D8 for the columns.** Where the integrator can evaluate the columns' right-hand
 side outside a step (a generated sensitivity right-hand side), it is checked on
 the branches the run starts on and on those just set, and a column not finite
@@ -790,7 +857,7 @@ gets none. Where no window's two results agree, the run is refused by name, as o
 the surface; so is one where two powers of different exponents open at one
 crossing. At p of about 0.2 and less the columns can stay 1e-6 to 2e-5 of
 themselves off, however tight `rtol` is. Where the state's own right-hand side is
-infinite at an edge (a < 1), the run is refused (D8). So is a jump of the columns whose
+infinite at an edge the run comes to (a < 1), the run is refused (D8). So is a jump of the columns whose
 flows before the instant are not finite, as where the stop rounds a double past
 the edge of a power's domain and the branch it leaves reads
 `(1 − s)^0.2` at 1 − s = −2.2e-16: the refusal names the switches and the
@@ -920,6 +987,16 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    surface the run slides along it (below);
    multiple valid leaving branches where the written condition holds on none
    refuse with `SimulationError` (`solver.branch_not_unique`, D16).
+   A state that comes to an equality's value (`if(I == 4, 0, b*I)`) goes through where
+   the flows on both sides take it one way (`way_through`), and stays where that would
+   take an empty species below 0 (`if(X == 0, 0, -k)`). The species is then set to 0
+   (`SettledRoots::emptied`): a rounding off it, `X == 0` would read false at the next
+   event, and it would go on below 0. So is one that stops under `if(X > 0, k, 0)`. Of
+   `X*Y == 0` it is the one that is as close to 0 as the crossing was found in time
+   (`emptied_on`); the other goes on, unless its own law stops it. The surfaces that come
+   after it are read with that species at 0, and `RootSettler::put_at_0` reads all of them
+   again. What a rate rule moves can be below 0, so it goes through there as well
+   (`HeldHost::stays_at_0`).
 2. **One-sided surface limit (D8)**: when a branch leaves a surface where its
    exact value has a removable singularity (`atan(1/X)` at `X = 0` leaving into
    `X < 0`), `flows_on_side` evaluates the one-sided limit by stepping a few
@@ -943,9 +1020,10 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 4. **No needless restart**: when a grazing touch or 1-ulp bounce changes no
    branch slot, the integrator does not restart CVODES and steps smoothly past
    the touch. Nor does it where the crossing changes the flows by next to nothing
-   (contract D19): `flows_ahead` reads them at the middle and at the end of what is
-   left of the step, before the branches change, and `goes_on_over` reads them again
-   after and compares. The run goes on where the difference over the length of the
+   (contract D19): `flows_ahead` reads them at the crossing, and at the middle and the end
+   of what is left of the step, before the branches change, and `goes_on_over` reads them
+   again after and compares. (Without the reading at the crossing, a burst that begins there
+   and is over by the middle was lost whole, #2060.) The run goes on where the difference over the length of the
    step is within `kHeldNoRestart` (1e-10) of every species' tolerance. The bar is that
    low because CVODES keeps the bend in its history, and enlarges it where its steps
    grow in the few steps after. It restarts anyway where an event fired, where there
@@ -1021,6 +1099,27 @@ setting X to 1 makes `X >= 1` true, whatever X does next.
 
 A comparison whose derivatives the plan does not know, such as one of `rateOf(X)`,
 keeps no side: once the run has gone on from its crossing it is read as it stands.
+
+**An equality of the time (#2060).** `at (time == 2)` holds at one double, and the schedule
+gives the time at which its two sides meet by their formulas. Each side is worked out with
+its own roundings, so the double the trigger holds at can be a few away: it is looked for
+among the 8 on either side (`_double_beside`), and the stop is put on it. Where there is none,
+as for `time - 1 == 1.3`, and the equality is the whole trigger, the stop is marked
+(`HeldEventStop::never_holds`), and the run is refused when it comes there. It is not refused
+before, since another event may move the instant first. An equality with no formula
+(`sqrt(time) == 2`) is refused when the engine is made: the root finder finds crossings, and
+at an equality the trigger does not cross.
+
+## A pole inside a branch (#2060)
+
+A run that steps across a zero of a rate law's denominator is refused
+(`solver.pole_crossed`, #1339). Python lists the quotients to watch
+(`bngsim._pole_guards`), each under the conditions of the `if`s it is in, and reads the held
+copy's texts, where a condition is a branch slot's name. `HeldModel` says what each slot
+stands for (`_stands_for`), so a slot that holds 1 or 0 is a condition there, and a refusal
+names the model's own condition in its place. Every flip of a slot that a rate reads starts
+the solver again, and the watch reads the parameters again with it. A denominator that has an
+`if` or a `max` in it does not jump between two crossings, so it is watched too.
 
 ## Conditions on the time (#2057)
 
@@ -1191,6 +1290,19 @@ surface has that derivative too. One that takes it off the surface has a derivat
 only where both sides give the same, and is refused with
 `sens.refused_for_parameters` where they do not (contract G5, G9). On a slide, they
 are refused with `sens.refused_during_run` (D4).
+
+**Whether it is stable (#2060).** `root_stability` is read off the Jacobian, which on a
+surface is one side's. An empty pool under `if(S > 0, 2*S/(1 + S), 0) - S` is at rest on
+the branch on which `S` does not grow, and any `S` at all grows. So where a root is on
+the surface of a switch that the right-hand side reads, the Jacobian of each side a
+state can be on is read (`ss_certify_on_surfaces`), and the root is unstable where
+either is, with that side's eigenvalues. A species at 0 can only be above it, and what a
+rate rule moves can be on either side of 0. A side whose rates are not 0 at the root
+does one of three things. It takes the state away, and the root is unstable. It brings
+the state back, and then says nothing. Or it takes the state along the surface, as
+`B' = if(S > 0, 1, 0) - B` does for as long as any S is left, and there is no verdict.
+Where a state can be on either side of two or three surfaces, there is a verdict only if
+all their corners agree, and of more surfaces none is asked for.
 
 ## A state at rest on a surface
 
@@ -1460,6 +1572,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_turn_search.hpp`, `held_turn_search.cpp` | how the time a trigger turns moves, where the trigger's gradient does not show it; the default engine looks here too |
 | `src/held_turns.hpp`, `held_turns.cpp` | the switches that turn at one instant, whose times can be a rounding error apart |
 | `src/held_as_written.hpp`, `held_as_written.cpp` | the switches as a row, or the events of an instant, read them |
+| `src/held_first_flows.hpp`, `held_first_flows.cpp` | the flows a run leaves an instant with, and its first step, where the branches set there have no value at the instant |
 | `src/held_settle.hpp`, `held_settle.cpp` | which side of its surface each state switch is on (G9) |
 | `src/held_column_jump.hpp`, `held_column_jump.cpp` | how fast a crossing moves in each column, and the columns' jump where no event fires |
 | `src/held_followers.hpp`, `held_followers.cpp` | an event, or a switch, that turns because another switch flipped, and how fast the columns move it |
