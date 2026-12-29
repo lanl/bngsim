@@ -341,6 +341,18 @@ def test_a_run_that_starts_on_a_switch(law, clock):
     assert np.asarray(r.sensitivities)[0].tolist() == np.zeros((2, 3)).tolist()
 
 
+def test_one_condition_with_two_parts_that_cross_on_the_start_and_move_alike():
+    """T starts at -p, so both parts of the condition cross at p: a counter's crossing moves with
+    where the counter starts. Taken without that, p would part the two, and be refused."""
+    m = bngsim.Model.from_antimony_string(
+        "species T, Y; T = -p; Y = 0; p = 0; a = 2\nJ0: -> T; 1\n"
+        "J1: -> Y; piecewise(a, max(T, 0) + (time - p) > 0, 0)\n"
+    )
+    r = _run(m, ["p", "a"], (0.0, 6.0), warned=True)
+    assert _column(r, 1) == pytest.approx([-2.0, 6.0], rel=1e-8)
+    assert r.one_sided_sensitivities == [(0.0, {"p": "increasing"})]
+
+
 @pytest.mark.parametrize("law", LAWS)
 def test_a_run_that_starts_on_a_tie(law):
     text, of_gates = LAWS[law]
@@ -603,6 +615,17 @@ def test_a_change_between_two_phases_that_meet_on_the_switch(switch, change, dru
     assert _column(r) == pytest.approx(up, rel=1e-8, abs=1e-9)
     sided = _two_sided(up, down, ["lag", "c"])
     assert r.one_sided_sensitivities == ([(3.0, sided)] if sided else [])
+
+
+def test_a_response_set_between_the_phases_forgets_the_first():
+    """lag had moved A, by a switch at 1, before A was set."""
+    m, sim = _phases("piecewise(1, time >= 1 + lag, 0) + piecewise(1, time >= c + lag, 0)", 4)
+    CHANGES["a dose"](m)
+    CHANGES["the response is set"](m)
+    with pytest.warns(OneSidedSensitivityWarning):
+        r = sim.run((3.0, END), 2, carry_sensitivities=True, **TOL)
+    switch = -14 * math.exp(-G * (END - 3))
+    assert _column(r) == pytest.approx([switch, switch], rel=1e-8)
 
 
 def _dosed(m, sim):

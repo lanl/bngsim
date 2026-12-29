@@ -779,7 +779,7 @@ two of them, and the slope for a shorter delay in the last. If a fitted switch t
 reach one of these places, use `switches="held"`, or keep its bound a little away from
 that value.
 
-Two things to know when you read the result:
+Three things to know when you read the result:
 
 - A row exactly on a switch time reports the values just after the switch, and their
   slopes.
@@ -787,6 +787,11 @@ Two things to know when you read the result:
   `0.3` do. They then count as two times, one after the other, and no column is listed.
   Write the two times in the same way where you can. A switch on `time` beside one on a
   counter species that runs at a rate other than 1 can differ like this too.
+- Where two runs meet on a switch time, and what you change between them moves the switch
+  away from that time, no column is listed, and the slope is the one for a shorter delay.
+  An infusion that is on while a counter is below `dur` is an example, if each run is
+  exactly `dur` long and you set the counter back to 0 between runs. Keep `dur` a little
+  away from the length of the run there.
 
 These are refused by name on `switches="held"`:
 

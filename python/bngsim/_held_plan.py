@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -449,8 +449,10 @@ class Planner:
         self._line_times: np.ndarray | None = None
         #: The τ of a slot's crossing on the start itself.
         self.start_taus: dict[int, list[float]] = {}
-        #: What a replan's one pass over the crossings found on the start itself.
-        self.on_start: list | None = None
+        #: The crossings on the start itself that the one pass found, and of which switches it
+        #: looked for them (:meth:`_crossings_at_start`).
+        self.on_start: list = []
+        self.on_start_of: Set[int] = frozenset()
         #: The slots it takes no crossing of.
         self.left_out = eng._outputs_of_time if eng._stops is OF_A_MARCH else frozenset()
 
@@ -468,29 +470,28 @@ class Planner:
         turns = eng.has_turns
         if not turns and not eng.schedule.has_pulse_stops:
             return out
-        t, moved, by_switch = self.t_start, self.moved, eng.schedule.by_switch
-        # One pass over the switches a replan moved finds what crosses on its start as well
-        # (`_add_start_jumps`). A bracket that starts elsewhere can find another last digit.
-        with_start = bool(
-            self.n_cols
-            and self.from_replan
-            and moved
-            and not any(by_switch[sid].numerical for sid in moved)
-        )
+        # Those `_add_start_jumps` asks of: all, but of a replan the ones its events moved.
+        t, asked = self.t_start, self.moved if self.from_replan else eng.schedule.by_switch.keys()
+        start_jumps = bool(self.n_cols and (asked if self.from_replan else self.start_jumps))
+        # One pass finds them on the start as well. One that starts elsewhere can find another
+        # last digit where it brackets a crossing, and other stops at a pulse.
+        pulses = self.pulses and eng.schedule.has_pulse_stops
+        with_start = start_jumps and not pulses and eng._numerical.isdisjoint(asked)
         ev = self._evaluate(
             math.nextafter(t, -math.inf) if with_start else t,
             self.t_end,
             focus.switch_ids if focus else None,
-            pulses=self.pulses,
+            pulses=pulses,
         )
         self.check()
         _refuse_over_budget(ev, t, self.t_end, eng._stops)
-        out.stops = [float(p) for p in ev.pulses if not with_start or p != t]
+        out.stops = [float(p) for p in ev.pulses]
         if not turns:
             return out
         crossings = ev.crossings
         if with_start:
-            self.on_start = [c for c in crossings if c.time == t and c.switch_id in moved]
+            self.on_start = [c for c in crossings if c.time == t]
+            self.on_start_of = asked
             crossings = [c for c in crossings if c.time != t]
         self._collect(crossings)
         self._plan_slots()
@@ -506,7 +507,7 @@ class Planner:
         self.check()
         self._make_instants()
         out.goes_on = not (self.at_run_start or self.from_replan)
-        if self.n_cols and (self.moved if self.from_replan else self.start_jumps):
+        if start_jumps:
             self._add_start_jumps()
         return out
 
@@ -577,6 +578,9 @@ class Planner:
 
     def _crossings_at_start(self, switch_ids=None) -> list:
         """The crossings on the start itself, which a plan does not list."""
+        wanted = self.eng.schedule.by_switch.keys() if switch_ids is None else switch_ids
+        if wanted <= self.on_start_of:
+            return [c for c in self.on_start if c.switch_id in wanted]
         before = math.nextafter(self.t_start, -math.inf)
         ev = self._evaluate(before, self.t_start, switch_ids)
         return [c for c in ev.crossings if float(c.time) == self.t_start]
@@ -590,7 +594,7 @@ class Planner:
         in_rhs, rooted = self.eng._in_rhs, self.eng._tables.rooted_slots
         found: dict[int, SlotCrossings] = {}
         triggers = []
-        for c in self._crossings_at_start(self.moved) if self.on_start is None else self.on_start:
+        for c in self._crossings_at_start(self.moved):
             tau = self._rate(c)
             if self.from_replan and any(tau) and self._turned_by(c):
                 triggers.append(list(tau))

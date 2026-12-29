@@ -857,6 +857,9 @@ class HeldEngine:
         self._lines = self._trigger_lines()
         self._timers = _held_timers.timers(self)
         self._plan_reads = _plan_reads(core, table, self.schedule)
+        self._numerical = frozenset(
+            s.switch_id for s in self.schedule.switches if s.numerical
+        )  # whose crossings are found by bracketing
         self._plans: dict[tuple, Any] = {}
 
     @property

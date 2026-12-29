@@ -782,8 +782,12 @@ there finds the crossing on its own start, for the switches the event moves
 (`Planner._add_start_jumps`), and the columns jump at it after the event's own jump
 (`Loop::jump_late`). There a τ is counted from the event's: a column that moves the
 event moves the switch with it, by the same τ, and has nothing to jump, while lag's
-moves the switch alone and is one-sided. A replan with columns looks for its crossings
-from a double before its start, so that one pass finds these as well.
+moves the switch alone and is one-sided.
+
+A plan with columns looks for its crossings from a double before its start, so that one
+pass finds those on the start as well. It makes a second pass for them where a switch it
+asks of is found by bracketing, or where the model has smooth pulses: a pass that starts
+elsewhere can find another last digit of the one, and other stops for the other.
 
 A column that moves an *event* off either place is refused: a trigger that turns on the
 run's start (`Planner._refuse_start_crossings`), or on the event that sets its time

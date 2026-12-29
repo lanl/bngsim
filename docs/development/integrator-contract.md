@@ -1780,9 +1780,11 @@ Three limits:
 - Two times that are equal on paper but a rounding apart are two instants (D2), and no
   column is listed there. `0.1 + 0.2` beside `0.3` is an example. So is a switch on
   `time` beside one on a counter that runs at a rate other than 1, at some times.
-- Where two runs meet on a switch time, and an event or a crossing of the state falls on
-  that last row of the first run too, the second run keeps the first run's jump. After a
-  dose between the runs that is the slope for a shorter delay, and it is not listed.
+- Where two runs meet on a switch time, the second run keeps the first run's jump, and
+  does not list the column, in two cases. One is where an event or a crossing of the state
+  falls on that last row of the first run too, and a dose is given between the runs. The
+  other is where the change between the runs takes the switch away from that time, as
+  setting a counter back to 0 does. The slope is then the one for a shorter delay.
 
 Today's engine keeps (b) for the ties it can read and refuses the rest. At a switch time
 on the run's start, or on the event that sets it, it returns 0 for the column. Where two
