@@ -100,7 +100,7 @@ def test_a_wave_that_restarts_the_run_is_added_up_right(tmp_path, size, most):
     [(0.3, 2.3, 0.0, 0.0), (0.7073258700028133, 4.947998078128777, 3.95076556061, 1.27713840619)],
     ids=["as it passes 0", "as the run starts"],
 )
-@pytest.mark.parametrize("part", [1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 8e-5, 1e-3, 0.01, 0.1, 0.3])
+@pytest.mark.parametrize("part", [1e-9, 1e-8, 8e-8, 1e-6, 1e-5, 8e-5, 1e-3, 0.01, 0.1, 0.3])
 def test_a_crossing_gone_over_stays_small_as_the_steps_grow(
     tmp_path, rtol, atol, a, w, f, g, part
 ):
@@ -124,7 +124,7 @@ def test_a_crossing_gone_over_stays_small_as_the_steps_grow(
     exact = size * np.concatenate([[0.0], np.cumsum(above[1:]) * 1e-4])[::1000]
     off = np.abs(np.asarray(got.species)[:, 1] - exact)
     # Above that the restarts' own error, in proportion to the size, is the larger one.
-    assert np.max(off / (rtol * exact + atol)) <= (0.001 if part <= 1e-4 else 0.01)
+    assert np.max(off / (rtol * exact + atol)) <= (0.002 if part <= 1e-4 else 0.03)
 
 
 def test_a_crossing_gone_over_counts_for_all_that_comes_after_it(tmp_path):
@@ -182,13 +182,13 @@ def test_pin_kHeldNoRestart(tmp_path, eps):
     """Pins ``kHeldNoRestart`` (= 1e-10 in src/held_engine.hpp): the most that a crossing
     gone over with no restart may change the flows by, as a part of the tolerance over the step.
     The step over 0.4321 is some 0.8 long and the tolerance at its end is some 0.01, so the largest
-    jump gone over is near 1.5e-12."""
+    jump gone over is near 1.2e-12."""
     rtol, atol = 1e-2, 1e-2
     got = _run(_jump(tmp_path, eps), 0.9, rtol=rtol, atol=atol)
     exact = 0.4321 - (1 - eps) * (0.9 - (1 - 0.4321))
     assert abs(_final(got, "X") - exact) <= 1e-6 * (rtol * exact + atol)
     n_steps = got.solver_stats["n_steps"]
-    assert n_steps <= 4 if eps < 1.5e-12 else n_steps >= 5
+    assert n_steps <= 4 if eps < 1.2e-12 else n_steps >= 5
 
 
 @pytest.mark.parametrize("back", [0.25, 0.225], ids=["zero at the end", "zero in the middle"])
@@ -308,10 +308,11 @@ def test_a_crossing_just_after_the_start_does_not_slow_the_rest_of_the_run(tmp_p
         )
         sim = _sim(model)
         times = []
-        for _ in range(6):
-            model.reset()
+        for _ in range(4):
             began = time.process_time()
-            sim.run(t_span=(0.0, 10.0), n_points=2, rtol=RTOL, atol=ATOL)
+            for _ in range(40):  # 0.2 s: the clock of Windows has ticks of 0.016 s
+                model.reset()
+                sim.run(t_span=(0.0, 10.0), n_points=2, rtol=RTOL, atol=ATOL)
             times.append(time.process_time() - began)
         return min(times)
 

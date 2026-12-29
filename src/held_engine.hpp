@@ -53,7 +53,7 @@ inline constexpr double kHeldRootTolUlps = 100.0;
 // G3: the most a crossing may change the flows by, over the whole step it is inside of, for the run
 // to go on past it with no restart, as a part of each species' tolerance. The solver's history
 // keeps the bend, and steps that grow soon after it make it larger, with no bound that we know.
-// What this bar costs is measured: 0.0003 of a tolerance at the most in 16,600 random models.
+// What this bar costs is measured: about 0.001 of a tolerance at the most in 16,600 random models.
 inline constexpr double kHeldNoRestart = 1e-10;
 
 // D14: a root crossed again and again is read more often than at kHeldScreenPoints points on a step

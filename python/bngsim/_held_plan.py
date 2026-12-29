@@ -1382,25 +1382,34 @@ class Planner:
         """The plan's instants, from its entries by time. A touch a row is on (`time == 2`)
         changes no value, but is an instant for the row to read it at."""
         entries, in_rhs, rounding = self.entries, self.eng._in_rhs, self.eng._rounding
-        if not (self.n_cols or self.n_events or self.eng._tables.roots):
-            # Every flip is planned here, so one the right-hand side does not read changes nothing
-            # the integration sees: the run need not start the solver again there. A column, an
-            # event or a surface may still go by the condition that reads it.
-            in_rhs = self.eng._bends_rhs
+        tables, bends_rhs = self.eng._tables, self.eng._bends_rhs
+        # Where every flip is planned here, one that only the condition of another switch reads
+        # changes nothing the integration sees, the columns included: the run need not start the
+        # solver again there. An event or a surface may still go by that condition. So does a
+        # column at an instant where a switch the rates read turns with this one, or is found to
+        # turn only during the run (`tables.dependents`): its τ may be this one's alone.
+        all_planned = not (self.n_events or tables.roots)
+        if self.n_cols and tables.dependents:
+            all_planned = False
         flips, stops, row_reads = entries.flips, entries.stops, entries.row_reads
         times = sorted(set(flips) | set(stops) | set(row_reads))
         instants = []
         for t in times:
             here = []
             read = False
-            for k, v in flips.get(t, ()):
-                slot, reads = self.slots[k], bool(in_rhs[k])
+            at_t = flips.get(t, ())
+            moves_a_column = self.n_cols > 0 and any(
+                bends_rhs[k] or _no_tau(self.slots[k].taus.get(t)) for k, _ in at_t
+            )
+            bends = bends_rhs if all_planned and not moves_a_column else in_rhs
+            for k, v in at_t:
+                slot, reads = self.slots[k], bool(bends[k])
                 read = read or reads
                 need_tau = reads or self.n_events > 0
                 tau = _tau(slot.taus.get(t)) if need_tau else []
                 rate = _tau(slot.moves.get(t)) if need_tau else []
                 here.append(_core.HeldFlip(k, v, reads, tau, rate, rounding.get(k, 0)))
-            row_flips = [_core.HeldFlip(k, v, bool(in_rhs[k])) for k, v in row_reads.get(t, ())]
+            row_flips = [_core.HeldFlip(k, v, bool(bends[k])) for k, v in row_reads.get(t, ())]
             instants.append(_core.HeldInstant(t, here, read, stops.get(t, []), row_flips))
         # Where the run has each clock at any of them.
         ids = [i for i, _ in self.moving]

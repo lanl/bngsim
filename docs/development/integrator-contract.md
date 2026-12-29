@@ -1668,7 +1668,7 @@ of it:
 |---|---|
 | 0.01 | 13 tolerances |
 | 1e-7 | 0.6 of a tolerance |
-| 1e-10 | 0.0003 of a tolerance, in 16,600 models |
+| 1e-10 | about 0.001 of a tolerance, in 16,600 models |
 
 At any of the three an amount that only grows can come out below 0, by as much as the
 answer is off. BIOMD0000000696 needs no higher bar, as what its crossings change is a

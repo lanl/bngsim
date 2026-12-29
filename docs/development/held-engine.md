@@ -504,9 +504,12 @@ contract's terms:
   step. A flip only the outputs read sets the slot with no restart. Nor does one
   read only in the condition of another switch, as the inner `floor` of
   `floor(floor(time())/24)` (`HeldModel.in_rates`, #2477), in a run with no
-  columns, no event and no state switch: the other switch's own flips are in the
-  plan. With any of those, what reads the condition may go by it, and the run
-  restarts there.
+  event and no state switch: the other switch's own flips are in the plan. With
+  either of those, what reads the condition may go by it, and the run restarts
+  there. So does a run with columns where a switch the rates read turns at the
+  same instant, or could turn there and is only found to as the run goes (a
+  comparison of `floor(time())`, one of the plan's `dependents`): that switch
+  may move with a parameter only through this flip, which has the τ.
 - **G6, D1**: a row asked at t is reported at t. The instants at or before
   a row are applied before the row is recorded, so a row exactly on a crossing
   reports the state and columns after it (D1 (a)). It reads each switch that
