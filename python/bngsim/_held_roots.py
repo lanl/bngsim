@@ -60,7 +60,7 @@ from ._expr_tree import (
     parse,
     to_exprtk,
 )
-from ._held import _rebuild, _with_children, table_breaks, table_piece
+from ._held import _VALUED, _rebuild, _with_children, table_breaks, table_piece
 from ._switch_table import _RATE_OF_PREFIX, ModelText
 
 #: A partial by a parameter: its text, or ``None`` where it is 0 or not known; and whether it is
@@ -86,6 +86,11 @@ class RootTables:
     #: By switch, for the comparisons of a counter clock in triggers: whether the trigger holds at
     #: the crossing itself, where the comparison turns it (``_Events._note_threshold``).
     holds_at_crossing: Mapping[int, bool] = field(default_factory=dict)
+    #: By switch, for the comparisons of a counter clock that crosses its threshold with no jump:
+    #: whether the comparison is true at the crossing itself (``q >= c``, not ``q > c``).
+    true_on_threshold: Mapping[int, bool] = field(default_factory=dict)
+    #: The equalities of the time in triggers that the schedule has no instants of, by event.
+    equalities_not_placed: tuple[tuple[int, Any], ...] = ()
     has_scheduled_events: bool = False
     any_event_moves_schedule: bool = False
     #: The same as ``root_partial`` for ``event_roots``.
@@ -123,7 +128,10 @@ def root_tables(core, held, schedule, slots_of) -> RootTables:
     rooted: set[int] = set()
     for sid in {s.id for s in held.table if s.reads == "state"} | time_roots:
         rooted.update(slots_of.get(sid, ()))
-    if not rooted and not core.n_events:
+    counted = [
+        s for s in held.table if s.clocks and s.construct == "compare" and s.holds in (">", ">=")
+    ]
+    if not rooted and not core.n_events and not counted:
         return RootTables(refusals=refusals)
 
     names = _Names(core, held)
@@ -145,6 +153,10 @@ def root_tables(core, held, schedule, slots_of) -> RootTables:
         event_meta=tuple(events.meta),
         switch_to_events=events.of_switch,
         holds_at_crossing=events.holds_at_crossing,
+        true_on_threshold={
+            s.id: s.holds == ">=" for s in counted if events.cannot_jump(s.residual)
+        },
+        equalities_not_placed=tuple(events.equalities_not_placed),
         has_scheduled_events=events.any_scheduled,
         any_event_moves_schedule=any(meta.moves_schedule for meta in events.meta),
         event_root_partial=(_ByParameter(events.residuals, partials) if events.roots else None),
@@ -985,6 +997,7 @@ class _Events:
         self.meta: list[Any] = []
         self.of_switch: dict[int, tuple[int, ...]] = {}
         self.holds_at_crossing: dict[int, bool] = {}
+        self.equalities_not_placed: list[tuple[int, Any]] = []
         self.any_scheduled = False
 
     def work_out(self, n_events: int) -> None:
@@ -1000,6 +1013,12 @@ class _Events:
             for s in switches[ei]:
                 if s.reads == "clock" and trigger is not None:
                     self._note_threshold(trigger, s)
+                if (
+                    s.id in self._time_roots
+                    and s.holds == "=="
+                    and self._runs_with_time(s.residual)
+                ):
+                    self.equalities_not_placed.append((ei, s))
             self.meta.append(self._moves(ei, switches[ei], is_found))
 
     def _switches_of(self, events) -> list[list[Any]]:
@@ -1035,22 +1054,35 @@ class _Events:
             elif not (isinstance(node, Logic) and node.op in ("and", "or")):
                 return
             node = node.children[k]
-        if self._cannot_jump(s.residual):
+        if self.cannot_jump(s.residual):
             self.holds_at_crossing[s.id] = holds
 
-    def _cannot_jump(self, node: Node) -> bool:
+    def _runs_with_time(self, node: Node) -> bool:
+        """Whether ``node``, which reads the time or a clock, moves with it between its steps, as
+        `time - floor(time)` does and `floor(time/2)` does not."""
+        names = self._names
+        if isinstance(node, (Sym, Call)) and not node.children:
+            body = names.body(node.name)
+            if body is not None:
+                return self._runs_with_time(body)
+            return node.name in names.observables or node.name in names.species
+        if isinstance(node, (Compare, Logic)) or (isinstance(node, Func) and node.name in _VALUED):
+            return False
+        return isinstance(node, Time) or any(self._runs_with_time(kid) for kid in node.children)
+
+    def cannot_jump(self, node: Node) -> bool:
         """Whether ``node``, which reads clocks, adds and multiplies them and divides by constants
         alone."""
         names = self._names
         if isinstance(node, (Sym, Call)) and not node.children:
             body = names.body(node.name)
-            return node.name not in names.tables if body is None else self._cannot_jump(body)
+            return node.name not in names.tables if body is None else self.cannot_jump(body)
         if isinstance(node, Arith) and node.op == "/":
             by = node.right
             constant = names.followed(by) <= names.params - names.bodies.keys()
-            return constant and not names.reads_time(by) and self._cannot_jump(node.left)
+            return constant and not names.reads_time(by) and self.cannot_jump(node.left)
         if isinstance(node, Neg) or (isinstance(node, Arith) and node.op in ("+", "-", "*")):
-            return all(self._cannot_jump(kid) for kid in node.children)
+            return all(self.cannot_jump(kid) for kid in node.children)
         return isinstance(node, (Num, Time))
 
     def _is_found(self, trigger: Node | None, switches) -> bool:

@@ -39,6 +39,10 @@ _READ_AT = (0.3819660112501051, 0.6180339887498949)
 _BESIDE = 2.0**-50
 _BESIDE_ZERO = 1e-290
 
+#: How many doubles to either side of where the two sides of an equality meet it is looked for on:
+#: more than the few roundings each side is worked out in.
+_DOUBLES_BESIDE = 8
+
 
 def _refuse(code: str, message: str, **details: Any) -> NotSupportedError:
     return NotSupportedError(message, code=code, details=details or None)
@@ -261,6 +265,8 @@ class Lines(NamedTuple):
     #: By switch, whether its line's trigger holds at a crossing of it that turns the trigger, for
     #: a comparison whose clocks run through its threshold (``RootTables.holds_at_crossing``).
     at_crossing: Mapping[int, bool]
+    #: The events whose whole trigger is an equality (`time == 2`).
+    equalities: frozenset[int] = frozenset()
 
 
 class SlotCrossings:
@@ -903,16 +909,18 @@ class Planner:
         """Slot ``k``'s row reads. The switch can hold another value at a crossing
         itself than past it: the value before it (`time <= 2`, `time > 2` at 2), or one of its
         own (`time == 2`). A row there reads it, as in today's engine, and the run takes the
-        value past it there."""
+        value past it there. The probe reads a counter clock a rounding error to either side of
+        its threshold, so what a comparison of one is there is told by whether it is strict."""
         slot, probe = self.slots[k], self.probe
         timed = k in self.eng._sides_left
+        on_it = self.eng._tables.true_on_threshold.get(self.eng.slots[k].switch)
         for j in self._read_there(slot.times):
             t = slot.times[j]
             if not slot.touch[t] and _same(values[j + 1], values[j]):
                 continue
             if timed and self._just_taken(t):
                 continue
-            at_t = probe(t, k)
+            at_t = probe(t, k) if on_it is None else float(on_it)
             if not _same(at_t, values[j + 1]):
                 self.entries.row_reads.setdefault(t, []).append((k, at_t))
 
@@ -1060,7 +1068,13 @@ class Planner:
         # An equality's crossing is no touch where the trigger stays as it
         # turns there: `min(time, 3) == 3` holds from 3 on.
         if line.touch[t] and after == before:
-            self._stop(t, make(ei, True, strict, False, at_t, tau))
+            if not at_t and not before:
+                met = self._double_beside(ei, t)
+                if met is not None:
+                    t, at_t = met, True
+            touch = make(ei, True, strict, False, at_t, tau)
+            touch.never_holds = not (at_t or before) and ei in self.eng._lines.equalities
+            self._stop(t, touch)
             if after and not at_t:
                 # The trigger rises just after the touch only where it
                 # is true there (`time != 2`), not where another factor
@@ -1096,6 +1110,18 @@ class Planner:
             later.past_timer = timer
             self._stop_after(line, j, later)
         return after
+
+    def _double_beside(self, ei: int, t: float) -> float | None:
+        """The double nearest ``t``, a crossing the trigger of line ``ei`` only touches at and does
+        not hold on, at which it does hold: `time*0.3 + time*0.1 == 0.9` turns true within a
+        few roundings of the time its sides meet at (#2060)."""
+        k, below, above = self.eng._lines.probes[ei], t, t
+        for _ in range(_DOUBLES_BESIDE):
+            below, above = math.nextafter(below, -math.inf), math.nextafter(above, math.inf)
+            for at in (below, above):
+                if self.t_start < at <= self.t_end and self.probe(at, k) > 0.5:
+                    return at
+        return None
 
     def _side_after(self, ei: int, j: int, before: bool) -> bool:
         """The side line ``ei`` takes after its ``j``-th crossing."""

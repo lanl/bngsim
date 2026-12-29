@@ -64,16 +64,17 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
     // Where no branch changed the right-hand side did not, and the integrator goes on past `t`
     // without a restart: a graze, or a root an ulp of the interpolant off.
     const bool changed = t < t_last && (now.rhs || now.cells || fired);
-    if (changed && f_read && !fired)
-        host.require_finite(t, integ.state(), f.data(), nullptr);
-    else if (changed)
-        check_flows(t, nullptr, now.has_lim ? &now.lim : nullptr);
+    bool given = false; // whether the integrator is to be given `f`
+    if (changed && !(f_read && !fired && all_finite(f)))
+        given = check_flows(t, nullptr, now.has_lim ? &now.lim : nullptr);
     if (!changed && !(stop != nullptr && stop->pulse))
         return;
-    if (may_go_on && !fired && !now.has_lim && integ.goes_on_over(ahead))
+    if (may_go_on && !fired && !given && !now.has_lim && integ.goes_on_over(ahead))
         return;
     integ.restart(t, integ.state(), nullptr);
-    if (now.has_lim)
+    if (given)
+        give_first_flows(t);
+    else if (now.has_lim)
         integ.set_restart_limit(t, integ.state(), now.lim.data());
 }
 
@@ -101,6 +102,8 @@ void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<
     RootSettleInfo info;
     SettledRoots got = settle_roots(integ, host, plan, t, integ.state(), hits,
                                     /*second_order=*/true, nc > 0 ? &info : nullptr, u_arrived);
+    for (const int j : got.emptied)
+        integ.state()[j] = 0.0;
     out.rhs = out.rhs || got.rhs;
     out.cells = out.cells || got.roots;
     for (SettledSurface &ss : info.surfaces)
@@ -207,21 +210,54 @@ bool Loop::place_timers(double t, const std::vector<int> &moved_events, StopSche
            to.place_timers(t, moved_events, triggers, stops, plan);
 }
 
-void Loop::check_flows(double t, const double *s, const std::vector<double> *lim) {
-    if (lim != nullptr) {
-        host.require_finite(t, integ.state(), lim->data(), nullptr);
-        return;
+std::vector<FirstStep> Loop::take_limits(double t, const std::vector<double> *lim, bool to_start,
+                                         std::vector<double> &flows, const double *s,
+                                         std::vector<double> *of_s) {
+    for (std::size_t i = 0; lim != nullptr && i < flows.size(); ++i)
+        if (std::isfinite(flows[i]))
+            flows[i] = (*lim)[i];
+    if (all_finite(flows))
+        return {};
+    return read_first_flows(integ, t, t_last - t, integ.state(), s, to_start, flows, of_s);
+}
+
+bool Loop::check_flows(double t, const double *s, const std::vector<double> *lim) {
+    const double *x = integ.state();
+    const auto read_at = [&](double at) {
+        return integ.flows(at, x, f.data(), nc > 0 ? s : nullptr, nc > 0 ? fs.data() : nullptr) &&
+               nc > 0;
+    };
+    bool cols = read_at(t);
+    // An event of `time > on` fires a double past the instant a release begins at. The release is
+    // finite there, and far too steep to go on from.
+    if (t != began_at && all_finite(f)) {
+        cols = read_at(began_at);
+        if (all_finite(f))
+            cols = read_at(t);
+        else
+            t = began_at;
     }
-    const bool cols = integ.flows(t, integ.state(), f.data(), nc > 0 ? s : nullptr,
-                                  nc > 0 ? fs.data() : nullptr) &&
-                      nc > 0;
+    first_steps.clear();
+    if (!all_finite(f)) {
+        first_steps =
+            take_limits(t, lim, /*to_start=*/true, f, cols ? s : nullptr, cols ? &fs : nullptr);
+        host.require_finite(t, x, f.data(), cols ? fs.data() : nullptr);
+        return true;
+    }
+    take_limits(t, lim, /*to_start=*/true, f);
     // Either is the edge of a power: a branch the plan marks not finite past its surface,
     // or columns that are not finite here.
     const bool opened = !cols || (plan.refusals.empty() && all_finite(fs)) ||
-                        columns_opening(integ, host, t, integ.state(), f, s, fs);
+                        columns_opening(integ, host, t, x, f, s, fs);
     if (cols && opened && !all_finite(fs))
-        columns_inside(integ, host, t, integ.state(), f, s, fs);
-    host.require_finite(t, integ.state(), f.data(), cols ? fs.data() : nullptr);
+        columns_inside(integ, host, t, x, f, s, fs);
+    host.require_finite(t, x, f.data(), cols ? fs.data() : nullptr);
+    return lim != nullptr;
+}
+
+void Loop::give_first_flows(double t) {
+    integ.set_restart_limit(t, integ.state(), f.data());
+    integ.set_first_steps(std::move(first_steps));
 }
 
 } // namespace bngsim::held

@@ -1,6 +1,7 @@
 // The side a switch on its surface goes to. See held_classify.hpp.
 
 #include "held_classify.hpp"
+#include "held_first_flows.hpp"
 
 #include "crossing_record.hpp"
 
@@ -457,6 +458,8 @@ class Classifier {
         const auto chosen = [&]() -> const Flow & {
             return out.chosen_side == written ? on_written : on_other;
         };
+        if (out.parked && out.from_hit)
+            stop_the_emptied(k, chosen(), out.chosen_side == written ? on_other : on_written);
         if (out.parked && s.parked_exit_side != 0) {
             // Both speeds still read 0 where it left: it goes to the side it left for.
             out.chosen_side = s.parked_exit_side;
@@ -479,13 +482,108 @@ class Classifier {
             keep_limit(k, chosen());
     }
 
+    // The side the state goes on to from surface `k`, which it has come to, where the flows on both
+    // sides of it take it one way; 0 where they do not. `piecewise(0, I == 4, b*I)` is 0 for the
+    // one instant at which I is 4, and I passes it. But `piecewise(0, X == 0, -k)` is written for
+    // X to stop there, so a state that would take an empty species below 0 stays, with X at 0.
+    int way_through(std::size_t k) {
+        const Flow above = flow_on(k, +1);
+        const Flow below = flow_on(k, -1);
+        const int way = above.finite() ? sign_beyond_rounding(above.speed) : 0;
+        if (way == 0 || !below.finite() || sign_beyond_rounding(below.speed) != way)
+            return 0;
+        const std::vector<int> emptied = emptied_on(k, way > 0 ? above : below);
+        if (emptied.empty())
+            return way;
+        put_at_0(emptied);
+        return 0;
+    }
+
+    // The species that emptied as the state came to surface `k`, where `on` is its flow there. The
+    // crossing was found to within a little of where it is, in time, and X is off 0 by what it
+    // moves in that: in `X*Y == 0` it is the one that empties, and not the other. Where a guard of
+    // its own has stopped X, `X*Y` is off 0 by more than the flow makes up in so short a time.
+    std::vector<int> emptied_on(std::size_t k, const Flow &on) {
+        const SettledSurface &out = out_[k];
+        const double off = std::fabs(host_.eval_root(out.surface, t_, x_) - at_[k].boundary);
+        const double late = 2.0 * off / std::fabs(on.speed.value);
+        const double found_within =
+            4.0 * kHeldRootTolUlps * std::numeric_limits<double>::epsilon() * std::fabs(t_);
+        std::vector<int> emptied;
+        if (late > found_within)
+            for (std::size_t i = 0; i < out.sp.size(); ++i)
+                if (on.f[static_cast<std::size_t>(out.sp[i])] == 0.0 && stopped_at_0(k, i, off))
+                    emptied.push_back(out.sp[i]);
+        if (!emptied.empty())
+            return emptied;
+        for (const int j : out.sp) {
+            const double f = on.f[static_cast<std::size_t>(j)];
+            if (f < 0.0 && host_.stays_at_0(j) && std::fabs(x_[j]) <= -f * late)
+                emptied.push_back(j);
+        }
+        return emptied;
+    }
+
+    // Puts at 0 what emptied on the flow `came` of one side of surface `k`, and stands still on
+    // `now`: X, under `piecewise(k, X > 0, 0)`.
+    void stop_the_emptied(std::size_t k, const Flow &now, const Flow &came) {
+        if (!came.finite() || sign_beyond_rounding(came.speed) == 0)
+            return;
+        std::vector<int> emptied = emptied_on(k, came);
+        emptied.erase(
+            std::remove_if(emptied.begin(), emptied.end(),
+                           [&](int j) { return now.f[static_cast<std::size_t>(j)] != 0.0; }),
+            emptied.end());
+        if (!emptied.empty())
+            put_at_0(emptied);
+    }
+
+    // Whether the `i`-th species that surface `k` reads, which stands still, is 0 to within the
+    // errors of the run, and the state on the surface where it is 0.
+    bool stopped_at_0(std::size_t k, std::size_t i, double off) {
+        const SettledSurface &out = out_[k];
+        const int j = out.sp[i];
+        if (!host_.stays_at_0(j) ||
+            !(off <= host_.root_tolerance(out.surface, x_, {j}, {out.gx[i]})))
+            return false;
+        std::vector<double> x(x_, x_ + n_);
+        x[static_cast<std::size_t>(j)] = 0.0;
+        return host_.eval_root(out.surface, t_, x.data()) == at_[k].boundary;
+    }
+
+    // Goes on with `emptied` at 0, for this surface and those that come after it.
+    void put_at_0(const std::vector<int> &emptied) {
+        if (x_emptied_.empty())
+            x_emptied_.assign(x_, x_ + n_);
+        for (const int j : emptied)
+            x_emptied_[static_cast<std::size_t>(j)] = 0.0;
+        x_ = x_emptied_.data();
+        changed_.emptied.insert(changed_.emptied.end(), emptied.begin(), emptied.end());
+        for (SettledSurface &out : out_)
+            host_.eval_root_grad(out.surface, t_, x_, out.sp, out.gx, out.gt);
+    }
+
+    // Whether a species that surface `k` reads stands still on it, a rounding off 0 or anywhere.
+    bool one_stands_still(std::size_t k, const Flow &on_it) const {
+        const std::vector<int> &sp = out_[k].sp;
+        return std::any_of(sp.begin(), sp.end(), [&](int j) {
+            return on_it.f[static_cast<std::size_t>(j)] == 0.0 && host_.stays_at_0(j);
+        });
+    }
+
     // A surface whose slots hold a value of their own on it: `==`, `!=`, `sgn`, or `>` and `>=`
     // of one residual.
     void settle_three_sided(std::size_t k) {
         SettledSurface &out = out_[k];
-        const Flow on_it = flow_on(k, 0);
+        Flow on_it = flow_on(k, 0);
         if (!on_it.finite())
             return; // on side 0, for check_flows to refuse (D8)
+        int way = at_[k].parked_exit_side;
+        if (way == 0 && out.from_hit &&
+            (sign_beyond_rounding(on_it.speed) == 0 || one_stands_still(k, on_it))) {
+            way = way_through(k);
+            on_it = flow_on(k, 0); // with a species that has emptied at 0
+        }
         const int motion = sign_beyond_rounding(on_it.speed);
         if (motion != 0) {
             out.chosen_side = motion;
@@ -507,18 +605,24 @@ class Classifier {
             keep_limit(k, there);
             return;
         }
-        out.chosen_side = at_[k].parked_exit_side;
+        out.chosen_side = way;
         if (out.chosen_side == 0) {
             out.chosen_side = side_a_little_later(k, on_it);
             out.from_parked_cascade = out.chosen_side != 0;
         }
         out.parked = out.chosen_side == 0;
         // Whether a branch off the surface differs, for the refusal of columns that start on it.
-        if (out.parked)
-            out.flow_jumps_on_surface =
-                differ(on_it, flow_on(k, +1)) || differ(on_it, flow_on(k, -1));
-        else
+        if (!out.parked) {
             out.flow_jumps_on_surface = differ(on_it, flow_on(k, out.chosen_side));
+            return;
+        }
+        const Flow above = flow_on(k, +1);
+        const Flow below = flow_on(k, -1);
+        out.flow_jumps_on_surface = differ(on_it, above) || differ(on_it, below);
+        if (out.from_hit) {
+            stop_the_emptied(k, on_it, above);
+            stop_the_emptied(k, on_it, below);
+        }
     }
 
     // Tasks on one surface: `way` is -1 for one whose residual falls as the first's rises.
@@ -799,19 +903,53 @@ class Classifier {
             std::all_of(flow.f.begin(), flow.f.end(), [](double v) { return v == 0.0; }))
             return 0;
         const double delta = 1e-7 * std::max(1.0, std::fabs(t_));
-        const std::vector<double> ahead = state_after(delta, flow);
         Flow then(n_);
-        integ_.flows_with_scale(t_ + delta, ahead.data(), then.f.data(), then.scale.data(),
-                                then.terms.data());
-        if (!all_finite(then.f))
-            return 0;
-        std::vector<int> sp;
-        std::vector<double> gx;
-        double gt = 0.0;
-        host_.eval_root_grad(out.surface, t_ + delta, ahead.data(), sp, gx, gt);
-        if (!sp.empty() || gt != 0.0)
-            then.speed = sparse_dot_plus_scaled(sp, gx, then.f, then.scale, then.terms, gt);
-        return then.finite() ? sign_beyond_rounding(then.speed) : 0;
+        const auto side_at = [&](const std::vector<double> &x) {
+            integ_.flows_with_scale(t_ + delta, x.data(), then.f.data(), then.scale.data(),
+                                    then.terms.data());
+            if (!all_finite(then.f))
+                return 0;
+            std::vector<int> sp;
+            std::vector<double> gx;
+            double gt = 0.0;
+            host_.eval_root_grad(out.surface, t_ + delta, x.data(), sp, gx, gt);
+            if (!sp.empty() || gt != 0.0)
+                then.speed = sparse_dot_plus_scaled(sp, gx, then.f, then.scale, then.terms, gt);
+            return then.finite() ? sign_beyond_rounding(then.speed) : 0;
+        };
+        const int side = side_at(state_after(delta, flow));
+        if (side != 0 || !comes_to_move(k, flow, then, delta))
+            return side;
+        // It may be further down a row of pools that fill from one another.
+        StepAhead ahead(integ_, t_, x_, nullptr, flow.f, {});
+        return ahead.go(delta) ? side_at(ahead.x()) : 0;
+    }
+
+    // Whether anything surface `k` reads comes to move: what `flow` moves, what those feed, as
+    // `then`, the flow a little later, has it, and so on. In MODEL1006230090 dozens of empty pools
+    // rest on a surface of their own, and none of them ever fills.
+    bool comes_to_move(std::size_t k, const Flow &flow, Flow then, double delta) {
+        const std::vector<int> &reads = out_[k].sp;
+        std::vector<char> moves(n_, 0);
+        const auto note = [&](const Flow &by) {
+            bool more = false;
+            for (std::size_t i = 0; i < moves.size(); ++i) {
+                if (moves[i] || by.f[i] == 0.0)
+                    continue;
+                moves[i] = 1;
+                more = true;
+            }
+            return more;
+        };
+        note(flow);
+        while (note(then)) {
+            if (!all_finite(then.f))
+                return true;
+            integ_.flows(t_ + delta, state_after(delta, then).data(), then.f.data());
+        }
+        return reads.empty() || std::any_of(reads.begin(), reads.end(), [&](int i) {
+                   return moves[static_cast<std::size_t>(i)] != 0;
+               });
     }
 
     void keep_limit(std::size_t k, const Flow &flow) {
@@ -912,6 +1050,7 @@ class Classifier {
     const HeldPlan &plan_;
     const double t_;
     const double *x_;
+    std::vector<double> x_emptied_; // what x_ is, once a species has emptied
     const int n_;
     const bool second_order_;
     Slides *const slides_; // null in a run that follows none

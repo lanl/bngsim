@@ -153,7 +153,8 @@ class ColumnsBatch {
     RootSettleInfo settled;
     bool sched_rhs = false;
     bool root_rhs = false;
-    bool cells = false; // a rooted slot changed
+    bool cells = false;       // a rooted slot changed
+    std::vector<int> emptied; // SettledRoots::emptied
     std::vector<double> lim;
     bool has_lim = false;
     std::vector<int> at_a_tie; // the columns with no derivative here, by why (Host::refuse_columns)

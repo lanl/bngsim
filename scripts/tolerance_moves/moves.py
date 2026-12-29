@@ -122,6 +122,8 @@ VALUES: dict[str, list] = {
     "kComovingIdle": [0, 1, 8],
     "kComovingPlainFails": [0, 1, 8],
     "kComovingMinStretch": [0, 1e5, 2e6, 2.4e6, 3e6, 3.6e6, 4.5e6, 1e7, 1e10],
+    "kLeftBehind": [0, 1, 100, 300, 512, 3000, 4096, 1e5, 1e10],
+    "kNoStep": [0, 1e-15, 1e-12, 1e-8, 1e-6, 1e-4, 1e-2, 0.5, 2],
     "kEventJumpRelTol": [0, 1e-12, 1e-10, 1e-9, 1e-7, 1e-6, 1e-4, 1e-2, 1],
     "kEventJumpUlps": [0, 1, 100, 1e4, 1e6, 1e8, 1.35e8, 1e9, 1e12],
     "kEventLimitRatio": [0, 0.5, 0.7, 0.72, 0.8, 0.95, 0.99, 1, 2],

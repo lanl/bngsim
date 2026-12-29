@@ -73,10 +73,8 @@ from ._expr_tree import (
     Arith,
     Call,
     Compare,
-    Delay,
     Func,
     If,
-    Logic,
     Neg,
     Node,
     Num,
@@ -86,6 +84,7 @@ from ._expr_tree import (
     parse,
     to_exprtk,
 )
+from ._expr_tree import with_children as _with_children
 from ._switch_table import (
     ModelText,
     Switch,
@@ -160,31 +159,6 @@ class Refusal:
 
 
 # ─── Trees ────────────────────────────────────────────────────────────────────
-
-
-def _with_children(n: Node, kids: Sequence[Node]) -> Node:
-    """``n`` with ``kids`` in place of its children."""
-    if not kids:
-        return n
-    if isinstance(n, Neg):
-        return Neg(kids[0])
-    if isinstance(n, Arith):
-        return Arith(n.op, kids[0], kids[1])
-    if isinstance(n, Compare):
-        return Compare(n.op, kids[0], kids[1])
-    if isinstance(n, Logic):
-        return Logic(n.op, kids[0], kids[1])
-    if isinstance(n, If):
-        return If(kids[0], kids[1], kids[2])
-    if isinstance(n, Func):
-        return Func(n.name, tuple(kids))
-    if isinstance(n, Call):
-        return Call(n.name, tuple(kids))
-    if isinstance(n, Delay):
-        return Delay(kids[0], kids[1])
-    if isinstance(n, TableFunction):
-        return TableFunction(kids[0], n.file, n.xs, n.ys, n.method)
-    raise TypeError(f"no children to put in a {type(n).__name__}")
 
 
 def _rebuild(
@@ -618,7 +592,7 @@ class _Build:
         texts: set[str] = set()
         for side in sides:
             texts |= self.past_texts.get((s.id, side), set())
-        out = self._substitute(s, arm, self._solve(s, g), texts)
+        out = self._substitute(s, arm, self._solve(s, g), texts, g)
         if len(to_exprtk(out)) > _MAX_PUT_TEXT:
             raise HeldCopyError(
                 f"switch {s.id}'s branch on its surface ({to_exprtk(s.node)!r} in "
@@ -730,12 +704,14 @@ class _Build:
         arm: Node,
         values: dict[tuple, Node],
         texts: AbstractSet[str] = frozenset(),
+        g: Node | None = None,
     ) -> Node:
         """``arm`` with each quantity in ``values`` put at its value: in it,
         and in every function it reads that reads one, put in whole. For an
         observable of one species, every observable of that species moves
         with it. An operation written as one of ``texts`` has its argument
-        held in its domain (:func:`_in_domain`)."""
+        held in its domain (:func:`_in_domain`). Where the arm holds ``g``
+        itself, which ``values`` make 0, it reads 0."""
         shifts: dict[str, list[Node]] = {}
         for leaf, value in values.items():
             if leaf[0] != "name" or leaf[1] not in self.observables:
@@ -765,6 +741,8 @@ class _Build:
 
         def put(tree: Node, opening: frozenset[str]) -> Node:
             def visit(n: Node, _p, kids: list[Node], _a) -> Node:
+                if n == g:
+                    return _ZERO
                 if isinstance(n, Time) and ("time",) in values:
                     return values[("time",)]
                 if _is_name(n):
@@ -944,6 +922,26 @@ def _read_probe(construct: str, node: Node) -> Node:
     a, m = node.children
     q = Arith("/", Arith("-", a, Arith("%", a, m)), m)
     return Func("round", (q,))
+
+
+def _stands_for(s: Switch) -> Node | None:
+    """What switch ``s``'s slot stands for in the model as loaded: a comparison
+    where it holds 1 or 0, and a value where it holds one. ``None`` for a table's
+    piece, which is no value a model writes."""
+    node, c = s.node, s.construct
+    if c in _VALUED or isinstance(node, Compare):
+        return node
+    if c == "table":
+        return None
+    if c == "frac":
+        return Func("trunc", (node.children[0],))
+    if c == "mod":
+        return Func("trunc", (Arith("/", *node.children),))
+    if c == "truth":
+        return Compare("!=", node, _ZERO)
+    if c in ("equal", "not_equal"):
+        return Compare("==" if c == "equal" else "!=", *node.children)
+    return Compare(s.holds, s.residual, _ZERO)
 
 
 def _probe(s: Switch, parts: list[Switch], tables: dict[str, TableSpec]) -> str:
@@ -1129,6 +1127,12 @@ class HeldModel:
         self.slots: tuple[Slot, ...] = tuple(slots)
         self.refusals: tuple[Refusal, ...] = tuple(refusals)
         self.model = Model(held_core)
+        self.model._branch_reads = {
+            s.name: reads
+            for s in self.slots
+            if table[s.switch].where in _HELD_WHERE
+            and (reads := _stands_for(table[s.switch])) is not None
+        }
         self._live = live_core
         self.held_residuals: dict[int, Node] = dict(held_residuals or {})
         self.held_probes: dict[int, Node] = dict(held_probes or {})

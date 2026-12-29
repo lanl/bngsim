@@ -105,6 +105,8 @@ INTEGRATOR_SOURCES: tuple[str, ...] = (
     "src/held_as_written.cpp",
     "src/held_schedule.hpp",
     "src/held_schedule.cpp",
+    "src/held_first_flows.hpp",
+    "src/held_first_flows.cpp",
     "src/held_settle.hpp",
     "src/held_settle.cpp",
     "src/held_classify.hpp",

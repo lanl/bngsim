@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from bngsim._bngsim_core import NetworkModel
+    from bngsim._expr_tree import Node
     from bngsim._held_engine import HeldEngine
     from bngsim.convert import ProtocolSpec
 
@@ -163,6 +164,7 @@ class Model:
         "_jac_attempted",
         "_jac_decline",
         "_pole_guards_set",
+        "_branch_reads",
         "_net_path",
         "_ssa_issues",
         "_ar_report_map",
@@ -380,6 +382,9 @@ class Model:
         # ODE run watches for a step across a pole, once per model; a clone
         # carries both the guards (the C++ clone copies them) and this.
         self._pole_guards_set: bool = False
+        # On a held copy (bngsim._held), what each of its branch slots stands
+        # for, by its parameter's name, for the listing of those quotients.
+        self._branch_reads: Mapping[str, Node] | None = None
         # Set by Model.from_net: the .net file the model was loaded from.
         # Provenance only since #803: every backend reads the built model. It
         # used to select the .net codegen path (kept for "issue #15's
@@ -1836,7 +1841,7 @@ class Model:
                 from bngsim._pole_guards import pole_guards
 
                 try:
-                    guards = [g.as_spec() for g in pole_guards(self._core)]
+                    guards = [g.as_spec() for g in pole_guards(self._core, self._branch_reads)]
                 except Exception as e:
                     # The listing is a reading of the model's text, and a model
                     # it cannot read runs as it did before, unwatched.
@@ -2001,6 +2006,7 @@ class Model:
         m._jac_decline = dict(self._jac_decline) if self._jac_decline is not None else None
         # Issue #1339: the C++ clone above copied the pole guards.
         m._pole_guards_set = self._pole_guards_set
+        m._branch_reads = self._branch_reads  # read-only
         # GH #97: same warm-clone reasoning for the #198 output-sens analysis — a
         # clone has the parent's structure, so re-running its sympy would be N×
         # waste in parallel fitting. Shared by reference (the analysis is

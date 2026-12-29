@@ -6,6 +6,7 @@
 #include "cvode_impl.hpp"
 #include "held_columns.hpp"
 #include "held_engine.hpp"
+#include "held_first_flows.hpp"
 #include "held_normal.hpp"
 #include "held_roots.hpp"
 #include "held_screen.hpp"
@@ -78,6 +79,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     void parameters_changed() override;
 
     void set_restart_limit(double t, const double *x, const double *f_limit) override;
+    void set_first_steps(std::vector<held::FirstStep> steps) override {
+        first_steps_ = std::move(steps);
+    }
     bool set_columns_start(double t, const double *x, const double *s, const double *fs,
                            std::exception_ptr refusal) override {
         return columns_ != nullptr && start_.set(t, x, s, fs, std::move(refusal));
@@ -136,6 +140,8 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // there is none.
     double columns_stop() const;
     void take_columns_stop(double at);
+    // Takes the first of the steps set_first_steps() gave that ends short of `target`.
+    void take_first_step(double target);
     AdvanceResult step_toward(double tout, double stop) {
         if (screen_)
             return step_to_rooted(tout, stop);
@@ -215,6 +221,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     std::unique_ptr<HeldColumns> columns_;
     std::optional<HeldStepScreen> screen_; // only where the run has roots
     HeldRestartLimit restart_limit_;
+    std::vector<held::FirstStep> first_steps_;
     HeldColumnStart start_;
 
     // Where the run stands, where it last restarted, how far its steps have been screened,

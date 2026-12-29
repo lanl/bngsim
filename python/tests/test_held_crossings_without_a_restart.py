@@ -191,6 +191,19 @@ def test_pin_kHeldNoRestart(tmp_path, eps):
     assert n_steps <= 4 if eps < 1.2e-12 else n_steps >= 5
 
 
+@pytest.mark.parametrize("rate, within", [(1000, 2e-3), (10000, 2e-2)])
+def test_a_burst_that_begins_at_the_crossing_is_not_gone_over(rate, within):
+    """X falls through 1/e at t = 5, in the middle of a long step, and Y gains 1 from there,
+    most of it within ``1/rate``. By the middle of what was left of the step the rate was 0
+    again, so the crossing changed nothing where it was read, and Y stayed at 0 (issue #2060).
+    Y is out by ``rate`` times as much as the crossing's time is."""
+    model = _antimony(
+        f"""species X = 1; species Y = 0; X' = -0.2*X;
+        Y' = piecewise({rate}*exp(-{rate}*(time - 5)), X < exp(-1), 0);"""
+    )
+    assert _final(_run(model, 20.0), "Y") == pytest.approx(1.0, abs=within)
+
+
 @pytest.mark.parametrize("back", [0.25, 0.225], ids=["zero at the end", "zero in the middle"])
 def test_what_a_crossing_changes_is_read_over_the_rest_of_the_step(tmp_path, back):
     """X = t to within 1e-9, and P takes (X - 0.2)·(back - X) from X = 0.2 on. The step that

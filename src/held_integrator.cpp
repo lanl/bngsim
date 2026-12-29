@@ -147,6 +147,31 @@ void CvodeSimulator::Impl::CvodesIntegrator::set_restart_limit(double t, const d
     restart_limit_.f.assign(f_limit, f_limit + n_);
 }
 
+void CvodeSimulator::Impl::CvodesIntegrator::take_first_step(double target) {
+    std::vector<held::FirstStep> steps = std::exchange(first_steps_, {});
+    if (columns_ && columns_stop() > t_now_)
+        target = std::min(target, columns_stop());
+    const auto fits = [&](const held::FirstStep &one) { return t_now_ + one.h < target; };
+    steps.erase(steps.begin(), std::find_if(steps.begin(), steps.end(), fits));
+    if (steps.empty())
+        return;
+    // Nothing watches the state on the way, so it is the longest that crosses no root which a much
+    // shorter one does not, and the shortest where a condition of the user's may start to hold.
+    const auto signs_after = [&](const held::FirstStep &one) {
+        std::vector<double> g;
+        if (screen_)
+            screen_->read_at(t_now_ + one.h, one.x.data(), g);
+        std::transform(g.begin(), g.end(), g.begin(),
+                       [](double v) { return (v > 0.0) - (v < 0.0); });
+        return g;
+    };
+    const std::vector<double> least = signs_after(steps.back());
+    const auto step = std::find_if(steps.begin(), steps.end() - 1, [&](const held::FirstStep &one) {
+        return !watch_ && signs_after(one) == least;
+    });
+    restart(t_now_ + step->h, step->x.data(), columns_ ? step->s.data() : nullptr);
+}
+
 // ─── Restarts ───────────────────────────────────────────────────────────────
 
 // CVODES restarted at `t` on the state, and the columns, as they stand.
@@ -188,6 +213,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::restart(double t, const double *x, 
         std::copy(x, x + n_, y);
     pending_.reset();
     restart_limit_.active = false;
+    first_steps_.clear();
     solver_.data.nonfinite_witness = {};
     if (columns_) {
         start_.restarted(t, y, s);
@@ -289,8 +315,10 @@ bool CvodeSimulator::Impl::CvodesIntegrator::ends_past(double t) const {
                                  (std::fabs(t_internal_) + h);
 }
 
-// At the middle of what is left of the step, and at its end. The two can differ: a state that
-// turns back to the surface by the end of the step is farthest from it on the way.
+// Where the run stands, at the middle of what is left of the step, and at its end. The three can
+// differ: a burst that begins at the crossing (`if(X < thr, 100*exp(-100*(time - t0)), 0)`) can be
+// over by the middle, and a state that turns back to the surface by the end of the step is farthest
+// from it on the way.
 bool CvodeSimulator::Impl::CvodesIntegrator::flows_ahead(std::vector<double> &f) {
     if (!screen_ || columns_ || !stepped_ || roots_->sliding() || crossed_too_often() ||
         !ends_past(t_now_))
@@ -300,9 +328,10 @@ bool CvodeSimulator::Impl::CvodesIntegrator::flows_ahead(std::vector<double> &f)
     if (x == nullptr)
         return false;
     const auto n = static_cast<std::size_t>(n_);
-    f.resize(2 * n);
+    f.resize(3 * n);
     Integrator::flows(middle, x, f.data());
     Integrator::flows(t_internal_, x_internal_.data(), f.data() + n);
+    Integrator::flows(t_now_, state(), f.data() + 2 * n);
     screen_->read_at(t_internal_, x_internal_.data(), g_ahead_);
     return true;
 }
@@ -416,6 +445,7 @@ bool CvodeSimulator::Impl::CvodesIntegrator::columns_at_rest(double tol) {
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::advance(double tout, double stop) {
     next_row_ = tout;
     next_instant_ = stop;
+    take_first_step(std::min(tout, stop));
     if (single_steps_)
         return step_toward(tout, std::min(tout, stop));
     return columns_ ? advance_with_columns(tout, stop) : step_toward(tout, stop);

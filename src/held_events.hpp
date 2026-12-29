@@ -40,6 +40,12 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     void finish_at_start(double t0, const double *x, bool t0_fired);
     // The run has come to (t_now, x).
     void on_advance(double t_now, const double *x, bool at_output);
+    // Whether an event can turn its own trigger false; and, of those that have, once the run has
+    // come to (t_now, x) and fired every event up to there.
+    bool watches() const { return run_.repeats.watches(); }
+    void refuse_one_left_behind(double t_now, const double *x) {
+        run_.repeats.refuse_one_left_behind(t_now, x, run_.draws);
+    }
 
     // Host::trigger_turns_on.
     bool turns_on(int ei, double t, const double *x, double row) {

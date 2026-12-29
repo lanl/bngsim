@@ -20,8 +20,9 @@ void Loop::start() {
     }
     // The branches the run starts on are the side after the start (D1 (a));
     // a model with none is today's, whose start the solver reads first.
-    if (!plan.branches.empty())
-        check_flows(t0, integ.sensitivities(), has_start_lim ? &start_lim : nullptr);
+    if (!plan.branches.empty() &&
+        check_flows(t0, integ.sensitivities(), has_start_lim ? &start_lim : nullptr))
+        give_first_flows(t0);
     if (has_roots)
         host.check_rest(t0, t0, t_last, integ.state(), false);
 }
@@ -42,7 +43,7 @@ void Loop::settle_at_start() {
     const bool slid = slides != nullptr && slides->any();
     RootSettleInfo info;
     SettledRoots got = settle_roots(integ, host, plan, t0, integ.state(), {},
-                                    /*second_order=*/slid, nc > 0 ? &info : nullptr);
+                                    /*second_order=*/true, nc > 0 ? &info : nullptr);
     if (slid && slides->put_on_sides(t0, integ.state()))
         integ.parameters_changed();
     has_start_lim = got.has_limit;

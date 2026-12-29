@@ -754,22 +754,31 @@ def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch
     """With the plan's value of the counter at each instant 1e-6 of it past
     where the counter is (as though the run had drifted), no run moves the
     counter there: where the counter comes to an unmarked singular onset short
-    of it, the run is refused by name, as such runs were before the engine
-    moved any clock."""
+    of it, the run goes on from a little past the onset (#2060), or is refused
+    by name. A counter moved by as much would change X by 2e-5 of itself."""
+
+    def runs():
+        for params in reversed(SEASONS_PARAMS):
+            for rtol, n in SHORT_ONSETS:
+                simulator = _sim(_seasons_unmarked(tmp_path), sensitivity_params=params)
+                try:
+                    got = simulator.run(
+                        t_span=(0.0, 700.0), n_points=n, rtol=rtol, atol=rtol / 100
+                    )
+                except bngsim.SimulationError as err:
+                    assert err.code in ("solver.branch_not_finite", "sens.refused_for_parameters")
+                    yield None
+                else:
+                    yield np.asarray(got.species)
+
+    as_they_are = list(runs())
+    assert all(rows is not None for rows in as_they_are)
     _moved_values(monkeypatch, 1.0 + 1e-6)
-    refused = []
-    for params in reversed(SEASONS_PARAMS):
-        for rtol, n in SHORT_ONSETS:
-            model = _seasons_unmarked(tmp_path)
-            try:
-                _sim(model, sensitivity_params=params).run(
-                    t_span=(0.0, 700.0), n_points=n, rtol=rtol, atol=rtol / 100
-                )
-            except bngsim.SimulationError as err:
-                assert err.code == "solver.branch_not_finite", err
-                assert "is not finite at t = " in str(err), err
-                refused.append((params, rtol, n))
-    assert refused
+    moved = list(runs())
+    assert any(rows is not None for rows in moved)
+    for rows, want in zip(moved, as_they_are, strict=True):
+        if rows is not None:
+            np.testing.assert_allclose(rows, want, rtol=1e-6)
 
 
 def test_a_clock_is_left_where_it_was_integrated_where_the_side_is_defined(tmp_path, monkeypatch):
@@ -1611,3 +1620,34 @@ def test_another_switch_just_after_a_pulses_singular_onset_2059(gap):
     got = np.asarray(res.sensitivities)[1:, list(res.species_names).index("Z")]
     np.testing.assert_allclose(got[:, 0], -(s**0.5), rtol=0, atol=1e-6)
     np.testing.assert_allclose(got[:, 1], -(s**1.5) / 3, rtol=0, atol=1e-6)
+
+
+def _runs_out(p: float) -> bngsim.Simulator:
+    """X' = B^p while B = 1 - t/4 - Y is above 0, with Y = k*t."""
+    model = bngsim.Model.from_antimony_string(
+        "species Y, X; Y = 0; X = 0; k = 0.25\n"
+        f"J1: -> Y; k\nJ2: -> X; piecewise((1 - time/4 - Y)^{p}, 1 - time/4 - Y > 0, 0)\n"
+    )
+    return bngsim.Simulator(model, switches="held", sensitivity_params=["k"])
+
+
+@pytest.mark.parametrize("p", [1.1, 1.5, 2.5])
+def test_a_power_that_runs_out_in_the_time_and_an_amount_has_exact_columns(p):
+    """X ends at 1/((p + 1)(k + 1/4)). The held copy reads the power at 0 on its
+    surface. It wrote that 0 as an expression in the time, under a test of its sign,
+    and the generator took the test for a switch it could not place and left every
+    column to finite differences."""
+    sim = _runs_out(p)
+    assert sim.has_analytic_sens_rhs
+    res = sim.run(sample_times=[0.0, 1.0, 3.0], rtol=1e-9, atol=1e-11, timeout=60)
+    got = np.asarray(res.sensitivities)[-1, list(res.species_names).index("X"), 0]
+    assert got == pytest.approx(-1.0 / ((p + 1.0) * 0.25), rel=1e-6)
+
+
+@pytest.mark.parametrize("p", [0.1, 0.5])
+def test_a_column_of_a_power_below_one_that_runs_out_is_not_guessed(p):
+    """The column's rate is infinite where B runs out, and k moves that instant. By
+    finite differences the column came out up to 12% off, with a line in the log."""
+    with pytest.raises(bngsim.SimulationError) as err:
+        _runs_out(p).run(sample_times=[0.0, 1.0, 3.0], timeout=60)
+    assert err.value.code in ("solver.stalled", "sens.refused_for_parameters")
