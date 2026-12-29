@@ -60,9 +60,7 @@ bool CrossingGuard::too_close(int r, double t, double gap) const {
     integ_.flows(t, x, f.data());
     for (std::size_t k = 0; k < species.size(); ++k)
         speed += gx[k] * f[static_cast<std::size_t>(species[k])];
-    // On its way out and back at this speed at either end, the state went a quarter of
-    // speed·gap from the surface.
-    return std::fabs(speed) * gap < 4.0 * host_.root_tolerance(r, x, species, gx);
+    return stayed_within(host_.root_tolerance(r, x, species, gx), speed, gap);
 }
 
 void CrossingGuard::refuse_if_closing_in(double t) const {

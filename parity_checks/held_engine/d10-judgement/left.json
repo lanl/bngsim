@@ -50,18 +50,8 @@
   "where": "[#2492](https://github.com/lanl/bngsim/pull/2492)"
  },
  {
-  "what": "`steady_state()` on BIOMD0000000696 reports that it did not converge, after 8.4 s. At its defaults, the state it returns is within 2.5e-10 of the default engine's.",
-  "default": "converges, in 0.4 s",
-  "where": "[#2059](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732)"
- },
- {
-  "what": "BIOMD0000000696 takes 4.2 times as long in repeated runs to t = 10, and about 40 times as long in a run to t = 1e6: 12,427 steps and 0.40 s.",
-  "default": "2,326 steps and 0.009 s",
-  "where": "[#2059](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732)"
- },
- {
-  "what": "BIOMD0000000412 and BIOMD0000000445 with sensitivities take about twice as long in a run to t = 10,000: 6.3 s and 6.1 s, over about 600,000 steps.",
-  "default": "3.3 s and 2.9 s, over about 370,000 steps",
+  "what": "BIOMD0000000412 and BIOMD0000000445 with sensitivities take about twice as long in a run to t = 10,000: 3.6 s and 3.7 s, over about 300,000 steps.",
+  "default": "2.0 s and 1.7 s, over about 235,000 steps",
   "where": "this report"
  },
  {

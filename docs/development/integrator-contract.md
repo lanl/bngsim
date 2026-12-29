@@ -343,6 +343,10 @@ interpolant, and a crossing found there is located and restarted at as any
 other. A window narrower than the readings' spacing, or one that passes its
 surface by less than the bar a reading must clear, may be missed.
 
+**One crossing needs no restart (D19).** Where the new branch changes every flow by
+less than 1e-10 of the species' tolerance over the whole of the step the
+crossing is in, the run goes on past `t*` on that branch, with its step history.
+
 **Today.** A plain run restarts on the located root, unmoved, but only where a
 test says the flow carries the state across (`flow_carries_state_switch`) or
 another root or stop shares the instant. Before that it may integrate the
@@ -1462,6 +1466,18 @@ today's loss, a silent wrong value. (d) needs the same readings as (a) to know
 that a window may have been lost, and with them the window can be located
 instead.
 
+*How often a step is read* (D19). A run that restarts at every crossing takes short
+steps after each, and 15 readings find the next one. A run that goes on over its
+crossings does not: its steps grow until one of them has many. So a root is looked
+for as often as it is crossed: 8 readings for each crossing to be expected on the
+step, by the shorter of the two times between the root's last three, 15 at the least
+and 1,000 at the most. Once the root has not been crossed for longer than the longer
+of the two, fewer are expected, in proportion. Until a root has been crossed twice, the
+start of the run counts as a crossing. One that only takes the state back over the same place, with the state
+within its tolerance of the surface in between, does not count: it is the run's
+error, and not the model's. The option (a) then concedes a window that is much
+shorter than the ones just before it.
+
 D14 also covers D11 (a)'s roots on t, so that option misses only a pair D14
 concedes. Its cases are `band_window`, `band_window_sbml` and
 `band_window_event` (#2071): a harmonic oscillator whose state runs through a
@@ -1623,6 +1639,56 @@ end, and its result is cut afterwards. On the held engine it ends where the
 condition holds, like any other.
 
 `test_held_stop_conditions.py` holds (a), and this table on both engines.
+
+**D19. A crossing that changes next to nothing** (G3, D14). A restart drops the
+solver's history, and the steps after it are short. A model can cross a surface
+again and again where that changes nothing that could be told. BIOMD0000000696 adds
+up `abs(rateOf(x8))`. Once x8 is at rest its rate goes round zero for ever, by its
+rounding, and each time the run restarted: a run to t = 1e6 took 0.40 s where
+today's engine takes 0.009 s, and `steady_state()` said that it had not converged.
+Options:
+- (a) the run goes on where the crossing changes the flows by too little to tell;
+- (b) it restarts at every crossing, as G3 has it.
+
+*Decided: (a).* The flows are read at the middle and at the end of what is left of
+the step, on the branches before the crossing and on those after it. The run goes on
+where no flow differs, at either place, by more than 1e-10 of its species' tolerance
+over the length of the step. The middle is read because a state that turns back to
+the surface by the end of the step has no difference there.
+
+The bar is far below the tolerance because the solver's history keeps the bend. Where
+the steps grow in the few steps after it, they enlarge what the bend put in, until the
+solver's own error test stops them. Steps grow so at the start of a run, and once a
+state has passed 0 and its tolerance opens up again. By how much depends on how fast
+they grow, so the bar is no bound on what going on costs. That was measured, on random
+models that cross a surface again and again, where an amount grows a little on one side
+of it:
+
+| bar | the most that an answer was off |
+|---|---|
+| 0.01 | 13 tolerances |
+| 1e-7 | 0.6 of a tolerance |
+| 1e-10 | about 0.001 of a tolerance, in 16,600 models |
+
+At any of the three an amount that only grows can come out below 0, by as much as the
+answer is off. BIOMD0000000696 needs no higher bar, as what its crossings change is a
+rounding error. It takes the same steps at any bar from 0.01 down to 1e-10, or 5% more
+in a run at rtol 1e-12. At a bar of 1e-12 that run takes 15 times as many.
+
+The run restarts all the same:
+- where an event fires, a scheduled stop falls on the crossing, a slide begins or
+  ends, or the flow at the surface is a one-sided limit (D8);
+- in a run with sensitivity columns, which take a jump of their own at every crossing;
+- at the next crossing of a root that was crossed more than 5 times on one step.
+  Where only the outputs read a switch, nothing else would keep the steps from
+  growing past any number of crossings.
+
+A switch that only the outputs read now leaves the run as it is (G1): the species come
+out the same to the bit as with a threshold that is never reached, unless one step has
+more than 5 of its crossings.
+
+`test_held_crossings_without_a_restart.py` holds (a). Its jumps, from 1e-15 to 1e-3
+of a flow, are each compared with the exact answer.
 
 ## What no case checks yet
 

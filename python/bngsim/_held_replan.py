@@ -206,7 +206,7 @@ class KeptPlan:
                 self.line_switches.setdefault(ei, set()).add(sid)
         self.clock_switches = {}
         for sid, sw in enumerate(eng.held.table):
-            for c in sw.clocks:
+            for c in sw.clocks if sid not in eng.held.copies else ():
                 self.clock_switches.setdefault(int(c), set()).add(sid)
         #: The slots a replan works out crossings of, less those it always
         #: works out (the trigger slots); and how many lines it has.

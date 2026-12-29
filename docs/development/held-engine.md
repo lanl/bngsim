@@ -504,9 +504,12 @@ contract's terms:
   step. A flip only the outputs read sets the slot with no restart. Nor does one
   read only in the condition of another switch, as the inner `floor` of
   `floor(floor(time())/24)` (`HeldModel.in_rates`, #2477), in a run with no
-  columns, no event and no state switch: the other switch's own flips are in the
-  plan. With any of those, what reads the condition may go by it, and the run
-  restarts there.
+  event and no state switch: the other switch's own flips are in the plan. With
+  either of those, what reads the condition may go by it, and the run restarts
+  there. So does a run with columns where a switch the rates read turns at the
+  same instant, or could turn there and is only found to as the run goes (a
+  comparison of `floor(time())`, one of the plan's `dependents`): that switch
+  may move with a parameter only through this flip, which has the τ.
 - **G6, D1**: a row asked at t is reported at t. The instants at or before
   a row are applied before the row is recorded, so a row exactly on a crossing
   reports the state and columns after it (D1 (a)). It reads each switch that
@@ -867,18 +870,37 @@ cost. It evaluates only the functions and observables its conditions read
 (`NetworkModel::kept_read_plan`), and interpolates only the species those read,
 each on its own polynomial over the step, which it takes from CVODES once
 (#2477). A model with 40 rate laws and one condition on one species had all 40
-evaluated at each time. A condition that reads the rate of a species
-(`rateOf`) still has the whole right-hand side evaluated at each. The partials
-of the surfaces, which the check for a state at rest takes for each surface at
-every output row, are read the same way.
+evaluated at each time. A condition that reads the rate of a species (`rateOf`)
+has only the reactions that change that species evaluated, with what their rates
+read (`ReadPlan::rates`). The whole right-hand side is evaluated for it only where
+that rate reads another species' `rateOf`, or where the model has a table function.
+The partials of the surfaces, which the check for a state at rest takes for each
+surface at every output row, are read the same way.
 
-**A known limit.** 15 looks a step find a condition on the state that turns once or
-twice in a step, which is what the solver's own error control leaves of most. They
-do not find every turn of one that turns many times in a step, as
-`sin(30*X^2) > 0` does where X grows at a constant rate and nothing else holds the
-step down: some of its crossings are missed, and the run says nothing (contract
-D14 concedes a window narrower than the looks). The same condition written on the
-time is searched as below. Today's engine finds these.
+**How many times.** A run that restarts at each crossing takes short steps after
+it. One that goes on over its crossings ("No needless restart", below) lets its
+steps grow, and so does one whose switch only the outputs read. So
+`CvodesIntegrator` keeps when each root was last crossed and the two times between
+its last three crossings (`count_a_crossing`), the start of the run counting as one.
+The shorter of the two is when the next is expected. It is made longer in proportion
+once the root has not been crossed for longer than the longer of the two. So a
+window that is short beside the wait for the next one stays in mind over that wait.
+A step is searched at `kHeldPointsPerCrossing` (8) times for each crossing expected
+on it (`HeldStepScreen::expect`): `kHeldScreenPoints` at the least and
+`kHeldMostScreenPoints` (1,000) at the most. A crossing that only brings the state
+back over the same part of the surface, and within its tolerance of it all the
+while, is the run's own error and is left out (`came_back`). Searched for as often
+as those come, a state that rests on its threshold was followed through a thousand
+of them.
+
+**A known limit.** A window is found only where a look falls into it. Nothing is known
+of a root before its first crossing, so the 15 looks of a long step can miss the first
+windows of a condition that turns many times in one step. `sin(20*X) > 0.9` is one,
+where only the outputs read it and X grows at a rate that hardly changes. A window much
+shorter than the ones just before it can be missed too. The run says nothing then
+(contract D14 concedes a window narrower than the looks). The same condition written on
+the time is searched as below. Today's engine works out such an output from the state at
+each row, and has it right.
 
 At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 
@@ -911,9 +933,21 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 
    A crossing can also be located where the state's own side carries it away from
    the surface. Rounding put the state there, so it is judged as a rest.
-4. **No spurious restart**: when a grazing touch or 1-ulp bounce changes no
+4. **No needless restart**: when a grazing touch or 1-ulp bounce changes no
    branch slot, the integrator does not restart CVODES and steps smoothly past
-   the touch. The exception is a step that then goes on across the surface with
+   the touch. Nor does it where the crossing changes the flows by next to nothing
+   (contract D19): `flows_ahead` reads them at the middle and at the end of what is
+   left of the step, before the branches change, and `goes_on_over` reads them again
+   after and compares. The run goes on where the difference over the length of the
+   step is within `kHeldNoRestart` (1e-10) of every species' tolerance. The bar is that
+   low because CVODES keeps the bend in its history, and enlarges it where its steps
+   grow in the few steps after. It restarts anyway where an event fired, where there
+   is a scheduled stop, a slide or a one-sided limit, in a run with columns, and where
+   one root was crossed more than `kHeldCrossingsPassed` (5) times on the last step.
+   CVODES, which stopped at such a root, cannot go on from it where another function
+   is zero beside it, so it is taken to the end of its step first, with the functions
+   given to it as they are there (`pass_the_root`).
+   The exception to a touch is a step that then goes on across the surface with
    no later crossing back (`goes_on_across`): the flow at the crossing leads
    back, so the step went over by its own error. It is dropped and taken again
    from the crossing. Kept, it left the run on the wrong side, where the screen
@@ -1212,6 +1246,8 @@ and in one with sensitivity columns.
 | `sensitivities()` | the columns there, column-major, as the crossing record holds them; null in a plain run |
 | `advance(tout, stop)` | steps toward `tout`, never past `stop`, and returns either at `min(tout, stop)` or at an earlier located root (`AdvanceOutcome::Root`, #2055); an integrator told to take one step at a time, as a march to a steady state has it, returns after each (`AdvanceOutcome::Step`, #2058). One told what may end the run (`watch`) returns where that starts to hold (`AdvanceOutcome::Stopped`, #2489) |
 | `restart(t, x, s)` | restarts at (t, x) with the columns `s`, dropping the history, so the next step is a first step (G4); CVODES does this with `CVodeReInit`, and `CVodeSensReInit` for the columns |
+| `flows_ahead(f)` | the right-hand side on what is left of the step it is inside of, on the branches held now; false where there is none, or where it has to restart anyway (D19) |
+| `goes_on_over(before)` | asked at the same time with the branches changed and `before` from `flows_ahead`: whether the integrator goes on past the crossing with its history, and no restart (D19) |
 | `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, so it cannot step there (D2 (a)); CVODES' band is `near_output`, the one today's warm run reads (#1501) |
 | `flows(t, x, f, s, fs)` | the right-hand side on the branches the model holds now, and the columns' into `fs` where the integrator can evaluate it outside a step (it says whether it did) |
 | `flows_with_scale(t, x, f, f_scale, f_terms)` | evaluates the right-hand side together with per-species additive flow term scales and counts for `dot_plus_scaled` (G9, #2055) |
@@ -1379,8 +1415,9 @@ callable, are asked of the finished result, on both engines.
 The held engine's constants live in `src/held_engine.hpp` and are
 pinned under "The new engine's constants" in the
 [tolerance table](tolerance-table.md): `kHeldScreenPoints` (15),
-`kHeldScreenGolden` (24), `kHeldRootTolUlps` (100.0), `kHeldRestBand` (4.0),
-`kHeldOrderBand` (50.0) and `kHeldTimerApart` (1e-12). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
+`kHeldPointsPerCrossing` (8), `kHeldMostScreenPoints` (1000), `kHeldScreenGolden` (24),
+`kHeldNoRestart` (1e-10), `kHeldCrossingsPassed` (5), `kHeldRootTolUlps` (100.0),
+`kHeldRestBand` (4.0), `kHeldOrderBand` (50.0) and `kHeldTimerApart` (1e-12). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
 `kPlainInstantFloor`, as today's warm run does. How far it moves a counter clock
 at an instant is one instant of `kSwitchInstantUlps` too (the run loop, above). `_held_engine._NAMED` is how many
 of the run's starting branches a refusal names, and `_CHECK_EVERY` how many

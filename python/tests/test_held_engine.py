@@ -306,6 +306,7 @@ def test_a_pulse_stop_on_an_instant_still_restarts_the_run(tmp_path):
     assert list(np.asarray(held.expressions["g"])[25:27]) == [0.0, 1.0]
 
 
+@pytest.mark.parametrize("columns", [[], ["c", "k2"]], ids=["plain", "sensitivities"])
 @pytest.mark.parametrize(
     "hours, once, restarts",
     [
@@ -323,24 +324,58 @@ def test_a_pulse_stop_on_an_instant_still_restarts_the_run(tmp_path):
         ("floor(floor(time())/24)+0*hour()", "floor(time()/24)", True),
     ],
 )
-def test_a_flip_the_rates_do_not_read_starts_no_solver(tmp_path, hours, once, restarts):
+def test_a_flip_the_rates_do_not_read_starts_no_solver(tmp_path, hours, once, restarts, columns):
     """``floor(floor(time())/24)``, the day in many circadian models, turns once a day. The run
     started its solver again at every hour, for the inner ``floor``: 4813 steps in place of 2777
-    in MODEL1005050000 (issue #2477). The hour is still right in what else reads it."""
+    in MODEL1005050000 (issue #2477). With sensitivities it did so until #2502: 6.7 s in place of
+    3.6 s in BIOMD0000000412, to t = 10,000. A comparison of the hour is found to turn only as
+    the run goes, and the hour's own flip has the timing its column needs, so there it still
+    does. The hour is still right in what else reads it."""
     runs = []
     for name, law in (("nested", hours), ("once", once)):
         text = _net(
             f"c*({law})",
             functions="    2 hour() floor(time())-24*floor(time()/24)\n",
         )
-        sim = _held(_load(tmp_path, text, name=name))
+        sim = _held(_load(tmp_path, text, name=name), sensitivity_params=columns or None)
         runs.append(sim.run(t_span=(0.0, 60.0), n_points=121, rtol=1e-8, atol=1e-11))
     nested, plain = runs
+    if columns:
+        assert np.max(np.abs(plain.sensitivities)) > 10
+        np.testing.assert_allclose(nested.sensitivities, plain.sensitivities, rtol=1e-6, atol=1e-8)
     np.testing.assert_allclose(nested.species, plain.species, rtol=1e-6, atol=1e-9)
     t = np.asarray(nested.time)
     np.testing.assert_array_equal(np.asarray(nested.expressions["hour"]), np.floor(t) % 24)
     more = nested.solver_stats["n_steps"] - plain.solver_stats["n_steps"]
+    restarts = restarts or (bool(columns) and ">=" in hours)
     assert (more > 300) if restarts else (more < 20), more
+
+
+def test_a_day_moves_with_the_phase_its_hours_turn_at(tmp_path):
+    """The run goes on over each hour, and at the end of a day, where the inner and the outer
+    ``floor`` turn together, the column of the phase takes the jump: Z = c·((t - 24 + p) +
+    (t - 48 + p)) after two days."""
+    text = _net("c*floor(floor(time()+p)/24)", params="    4 p 0.3\n")
+    got, plain = (
+        _held(_load(tmp_path, text), sensitivity_params=columns).run(
+            sample_times=[0.0, 20.0, 40.0, 60.0], rtol=1e-8, atol=1e-11
+        )
+        for columns in (["p", "c"], None)
+    )
+    np.testing.assert_allclose(np.asarray(got.species)[:, 1], [0, 0, 24.45, 72.9], rtol=1e-8)
+    s = np.asarray(got.sensitivities)[:, 1]
+    np.testing.assert_allclose(s[:, 0], [0, 0, 1.5, 3.0], rtol=1e-8)
+    np.testing.assert_allclose(s[:, 1], [0, 0, 16.3, 48.6], rtol=1e-8)
+    assert got.solver_stats["n_steps"] < plain.solver_stats["n_steps"] + 50
+
+
+def test_a_phase_with_no_derivative_is_refused_where_only_a_condition_reads_it(tmp_path):
+    """At t = 24 both parts of the inner ``floor`` turn, and q moves the one of them alone."""
+    law = "c*floor(floor(time()+if(time()>q,0,1))/24)"
+    text = _net(law, params="    4 q 24\n")
+    sim = _held(_load(tmp_path, text), sensitivity_params=["q"])
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        sim.run(sample_times=[0.0, 60.0], rtol=1e-8, atol=1e-11)
 
 
 @pytest.mark.parametrize("columns", [[], ["w"]], ids=["plain", "sensitivities"])

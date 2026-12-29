@@ -70,11 +70,13 @@ a trigger on `c > 5` alone turns, so the two events fire at the same instant
 no branch of the right-hand side.
 
 Where a model writes one condition again in other functions, as SIR_v4's four
-parameters each pick their year by `if(t < 365, …)`, every copy keeps its slot,
-and the run sets them all at the same crossings, but the held texts read the
-first copy's slot for all of them (`_same_condition`, #2059). A law that reads
-the four functions then has one case a year, not one for each combination of
-years, which would be too many for its derivative to be written.
+parameters each pick their year by `if(t < 365, …)`, the first copy has the only
+slot and the held texts read it for all of them (`_same_condition`, #2059;
+`HeldModel.copies` names the copies). A law that reads the four functions then
+has one case a year, not one for each combination of years, which would be too
+many for its derivative to be written. The crossings are worked out once, too:
+BIOMD0000000412 writes `floor(time + phase)` 54 times, and planning each copy took
+most of a run whose clock's parameters had moved.
 
 | construct | the slot | the copy reads |
 |---|---|---|

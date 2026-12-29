@@ -201,17 +201,18 @@ jobs:
           echo "All LAPACK dense cases ran under the sanitizers (0 skipped)."
 
   python:
-    name: Python suite · ubuntu-latest · ASan + UBSan · ${{ matrix.shard }}/3
+    name: Python suite · ubuntu-latest · ASan + UBSan · ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    # Three shards, not python-tests.yml's two (#2213). This build is two to
-    # three times slower, and with two the suite took 47 + 80-plus minutes on
-    # #2278, one shard stopped at its 80. Three give each about 45, and leave
-    # room for a slow runner and for the suite to grow.
+    # Four shards, not python-tests.yml's two (#2213). This build is two to
+    # three times slower. With two the suite took 47 + 80-plus minutes on #2278,
+    # and by 2026-12-28 one of three took 78 to 80, and was stopped at its 80
+    # with every test passed. Four give each about 40, and leave room for a slow
+    # runner and for the suite to grow.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/sundials-archive
@@ -443,7 +444,7 @@ jobs:
         env:
           BNGSIM_TEST_DATA: ${{ github.workspace }}/tests/data
           BNGSIM_TEST_CACHE_DIR: ${{ runner.temp }}/bngsim-test-cache
-          BNGSIM_TEST_SHARD: ${{ matrix.shard }}/3
+          BNGSIM_TEST_SHARD: ${{ matrix.shard }}/4
           BNGSIM_TEST_TIMEOUT_SCALE: "4"
           DESELECT: |
             test_codegen_gen_scaling.py::test_large_model_generation_is_not_quadratic

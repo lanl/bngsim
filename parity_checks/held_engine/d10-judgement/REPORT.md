@@ -13,16 +13,15 @@ The items are those of the integrator contract's D10.
 | Rare failures are no more frequent in any family | yes | 1,695 failures on the default engine and 0 on the held engine, over the same runs. |
 | The limits of G11 are not counted | yes | The three `gauss_clock` points at rtol 1e-12 fail as often on both engines, and `clock_step` at rtol 1e-12 is #1985's floor. |
 | The corpora agree with BioNetGen, RoadRunner and AMICI as well as before, or better | yes | No leg passes fewer cases, and the discontinuity leg passes 2,480 more. |
-| Runs are no slower | yes in the median, no for some models | A repeated run to t = 10 with new parameter values takes 0.78 of the default engine's time in the median. All the models together take 0.13, mostly because the default engine works out its stops again when a parameter changes: with the same values again they take 0.86. 24 of 443 models take more than twice as long, and 36 of 437 in runs to t = 100. Most of these runs take under 3 ms. In runs to t = 10,000 with new values, the median is 0.85, 40 of 414 models take more than twice as long, and all the models together take 1.42 times the default engine's time, mostly because of a few models with very many crossings. With the same values again they take 1.06 times. Building a `Simulator` takes longer: 9.7 ms against 2.2 ms in the median, once the model's code is compiled. `coupling_window` with sensitivities, which #2036 timed at 12.5 to 17 ms on bngsim and 0.3 ms in AMICI, now takes 6.9 ms on the default engine and 4.6 ms on the held one, so AMICI is still about 15 times faster there. |
+| Runs are no slower | yes in the median, no for some models | A repeated run to t = 10 with new parameter values takes 0.77 of the default engine's time in the median. All the models together take 0.13, mostly because the default engine works out its stops again when a parameter changes: with the same values again they take 0.85. 15 of 446 models take more than twice as long, and 17 of 439 in runs to t = 100. Most of these runs take under 3 ms. In runs to t = 10,000 with new values, the median is 0.84, 19 of 414 models take more than twice as long, and all the models together take 1.02 times the default engine's time. With the same values again they take 0.94 times. Building a `Simulator` takes longer: 9.8 ms against 2.0 ms in the median, once the model's code is compiled. `coupling_window` with sensitivities, which #2036 timed at 12.5 to 17 ms on bngsim and 0.3 ms in AMICI, now takes 6.9 ms on the default engine and 4.6 ms on the held one, so AMICI is still about 15 times faster there. |
 
 Where the held engine does worse than the default engine:
 
 - A model whose threshold passes 1e-11 from a resting state: the held engine is wrong, with no error, at 701 of 1,120 settings. The default engine is wrong at 9 and refuses 564. This is the `moving` model of [#1451](https://github.com/lanl/bngsim/issues/1451), which was made as a test. No published model is known to do this.
 - Sensitivities that are wrong, or that have no single value, are returned with no warning in three kinds of model: two crossings less than about 2e-5 apart at rtol 5e-7 or looser; one point of `state_time_sum` in the table of points below; and a state that settles exactly on the threshold of a rate like `max(X - th, 0)`. In the same places the default engine repeats the run at a tighter tolerance, refuses the run, or returns one of the two one-sided values. No published model is known to do any of this.
 - A switch or an event whose own condition takes a power, or the logarithm, of an amount that is a little below 0: the condition has no value there, so nothing happens when it should, with no error. In 156 runs of three test models the held engine is wrong in 120 and the default engine in 50. Two of the 451 models timed below read such a condition at some point, and the held engine's answer is right for both.
-- BIOMD0000000696: `steady_state()` reports that it did not converge, where the default engine converges, repeated runs to t = 10 take 4.2 times as long, and a run to t = 1e6 takes about 40 times as long (0.40 s against 0.009 s).
-- Some models slow down to more than twice the time: 24 of 443 in repeated runs to t = 10 with new parameter values, and 40 of 414 in runs to t = 10,000. When a parameter changes, the held engine lists all the run's switches again before the run, in Python. BIOMD0000000412 has about 108,000 crossings by t = 10,000, and a run with new values takes 6.3 s against 0.5 s. With the same values again the engine keeps the list, and the run takes 0.42 s against 0.36 s.
-- Building a `Simulator` takes 9.7 ms against 2.2 ms in the median, and `steady_state()` takes 1.5 times as long.
+- Some models slow down to more than twice the time: 15 of 446 in repeated runs to t = 10 with new parameter values, and 19 of 414 in runs to t = 10,000. Most of them are small models whose runs take under 5 ms.
+- Building a `Simulator` takes 9.8 ms against 2.0 ms in the median, and `steady_state()` takes 1.5 times as long.
 - The 7 convergence rows.
 - The models that it refuses, listed below. For the published ones, the default engine's answer is wrong or right by luck. For the five test models and the suite's 19 points it is right.
 
@@ -225,6 +224,11 @@ These were faults of the held engine alone. The records above are of the engine 
 | Wrong sensitivities, with no warning, where one signed flow is written as two one-way rates, such as `max(a - b, 0)` and `max(b - a, 0)`, and the model stands balanced. | a check of the refused test models against their plain form | [#2497](https://github.com/lanl/bngsim/pull/2497) |
 | Wrong sensitivities, with no warning, where a ramp and a step have the same condition and the ramp is written first: 0 where 0.8 is right. [#2491](https://github.com/lanl/bngsim/pull/2491) had brought this in. | the review of the fix above | [#2497](https://github.com/lanl/bngsim/pull/2497) |
 | A run stopped at a switch or an event where an amount came out of the solver a rounding error below 0, and a rate takes a power of it that is not a whole number, or its logarithm. MODEL9811206584 stopped as published, and MODEL0911120000 and BIOMD0000000480 when a fit moved their parameters by 0.1%. | the repeated runs to t = 1,000 and 10,000 | the pull request that adds this report |
+| A run to t = 10,000 with new parameter values took up to 12 times as long as on the default engine where a model writes one time condition in many rate laws (BIOMD0000000412, MODEL1005050000 and BIOMD0000000476). | the repeated runs to t = 10,000 | the pull request that fixes [#2502](https://github.com/lanl/bngsim/issues/2502) |
+| `steady_state()` on BIOMD0000000696 reported that it had not converged, and its runs were up to 40 times as long, because the solver restarted at crossings that only its rounding made. | the timing of the repeated runs | the pull request that fixes [#2502](https://github.com/lanl/bngsim/issues/2502) |
+| A run lost crossings where one step of the solver had many of them: with an event on a phase that goes round once a day, 42 of 200 events fired. | the work on the fault above | the pull request that fixes [#2502](https://github.com/lanl/bngsim/issues/2502) |
+| A run with sensitivities to parameters and to initial values together read one byte past the end of a buffer. No wrong number came of it. | the nightly sanitizers ([#2502](https://github.com/lanl/bngsim/issues/2502)) | the pull request that fixes [#2502](https://github.com/lanl/bngsim/issues/2502) |
+| A run with sensitivities started its solver again at each hour in models that read `floor(floor(time)/24)`, where only a condition reads the hour (BIOMD0000000412): twice the steps. | timing the runs above again | the pull request that fixes [#2502](https://github.com/lanl/bngsim/issues/2502) |
 
 ## What had been raised on #2059
 
@@ -232,7 +236,7 @@ These were faults of the held engine alone. The records above are of the engine 
 |---|---|
 | [The run times of `many_switches`, 30 to 3,000 switches in one model](https://github.com/lanl/bngsim/issues/2059#issuecomment-7305582505) | Measured on models of the same shape at rtol 1e-8. With a kept `Simulator`, the held engine takes 0.8 to 0.9 of the time at 30 and 300 switches that are crossed one at a time, and 0.15 to 0.9 where all are crossed at once. At 3,000 it takes 143 s against 98 s one at a time, and 1.1 s against 22 s at once. Building the `Simulator` takes longer: 0.08 s against 0.004 s at 30, 0.24 s against 0.11 s at 300, and 12.4 s against 10.7 s at 3,000. The suite builds one for each run, so in the records above these points take up to 10 times as long on the held engine. |
 | [MODEL1708310001 gets no dose](https://github.com/lanl/bngsim/issues/2059#issuecomment-7658993214) | Fixed. y(100) is 953.068 on both engines. |
-| [Repeated runs are slower on models with many switches](https://github.com/lanl/bngsim/issues/2059#issuecomment-7664378964) | Better, and measured again under "Repeated runs". Of the four ATG models, three take 1.2 to 2.5 times as long with new parameter values to t = 10, and the fourth 0.14 of the time. With sensitivities all four take 0.07 to 0.23 of the time. In runs to t = 100, two of them (`ATG_model_v14` and `ATG_model_v16`) take 4.7 times as long: 5.8 ms against 1.2 ms. |
+| [Repeated runs are slower on models with many switches](https://github.com/lanl/bngsim/issues/2059#issuecomment-7664378964) | Fixed, and measured again under "Repeated runs". The four ATG models take 0.04 to 0.71 of the default engine's time with new parameter values to t = 10, 0.03 to 0.18 of it with sensitivities, and 0.07 to 0.86 of it to t = 100, for the three that run that far. |
 | [A pinned parameter is lost between two runs](https://github.com/lanl/bngsim/issues/2059#issuecomment-7676251682) | Fixed; #2329 is closed. |
 | [Errors about twice as large on `transport_v3` and a narrow pulse](https://github.com/lanl/bngsim/issues/2059#issuecomment-7687618865) | Not seen any more. On `transport_v3`, to t = 10, 100 and 1,000 at three tolerances, the held engine's largest error is 1.1 to 6.7 times the tolerance, and the default engine's 0.4 to 11 times. The suite's narrow pulses pass on every draw. |
 | [A pulse whose start is picked by a switch on the time](https://github.com/lanl/bngsim/issues/2059#issuecomment-7725628874) | Fixed in #2491. For the run to t = 10, the held engine refuses the pulse's length by name. The default engine fails. |
@@ -242,7 +246,7 @@ These were faults of the held engine alone. The records above are of the engine 
 | [`sqrt(X - th)` with sensitivities](https://github.com/lanl/bngsim/issues/2059#issuecomment-8009492563) | Fixed in #2491. |
 | [Two crossings 2e-5 apart in the wrong order](https://github.com/lanl/bngsim/issues/2059#issuecomment-8009492563) | Left; see below. |
 | [The sensitivity to a counter's starting value](https://github.com/lanl/bngsim/issues/2059#issuecomment-8028190383) | Fixed in #2491: 2.4494894, where 2.4494897 is exact. |
-| [BIOMD0000000696 is slower, and its steady state can fail to converge](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732) | Left; see below. |
+| [BIOMD0000000696 is slower, and its steady state can fail to converge](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732) | Fixed. `steady_state()` converges, in 0.8 s against 0.4 s. A repeated run to t = 10 takes 1.2 times as long as on the default engine, where it took 4.2 times as long, and a run to t = 1e6 takes 5 ms against 16 ms. |
 
 ## What is left
 
@@ -260,56 +264,54 @@ What is known to be wrong, refused or slow on the held engine, besides the point
 | A rate that opens as a power of 0.2 or less: the sensitivity to the threshold keeps an error of 1e-6 to 2e-5 of its value at any tolerance. At a power of 0.05 the run is refused. | the run does not end, or is further off | [#2491](https://github.com/lanl/bngsim/pull/2491) |
 | Two rates that open at one crossing as different powers, such as `(X - Xth)^0.2` and `(X - Xth)^0.6`: refused with sensitivities. | fails too | [#2491](https://github.com/lanl/bngsim/pull/2491) |
 | A model paced at two rates whose own formula for the phase leaves a moment with no piece: refused. | refused more often | [#2492](https://github.com/lanl/bngsim/pull/2492) |
-| `steady_state()` on BIOMD0000000696 reports that it did not converge, after 8.4 s. At its defaults, the state it returns is within 2.5e-10 of the default engine's. | converges, in 0.4 s | [#2059](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732) |
-| BIOMD0000000696 takes 4.2 times as long in repeated runs to t = 10, and about 40 times as long in a run to t = 1e6: 12,427 steps and 0.40 s. | 2,326 steps and 0.009 s | [#2059](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732) |
-| BIOMD0000000412 and BIOMD0000000445 with sensitivities take about twice as long in a run to t = 10,000: 6.3 s and 6.1 s, over about 600,000 steps. | 3.3 s and 2.9 s, over about 370,000 steps | this report |
+| BIOMD0000000412 and BIOMD0000000445 with sensitivities take about twice as long in a run to t = 10,000: 3.6 s and 3.7 s, over about 300,000 steps. | 2.0 s and 1.7 s, over about 235,000 steps | this report |
 | BIOMD0000000385 with sensitivities: the first `Simulator` in each Python process takes 21 s to build, because the engine spends a budget of 20 s on exact derivatives and then falls back to difference quotients. A repeated run then takes 0.8 ms. | 5 s the first time, and 0.03 s once the model's code is compiled. A repeated run takes 174 ms | this report |
 | BIOMD0000000858 at the default tolerances: the run steps over a pole of a rate law, and the answer is wrong with no error. | wrong too | this report |
 
 ## Repeated runs
 
-The time of one run where a fit makes many, in milliseconds. One `Simulator` is kept and run up to 40 times, and the least time is taken. "New parameter values" moves every parameter that is not 0 or 1 by up to 0.1% before each run. "Sensitivities" are to four of them, and to two starting values where the model allows it. The models are those of BioModels, and of this repository's BioNetGen parity runs, that have a switch or an event. A run that failed on either engine is not counted. The runs to t = 1,000 and 10,000 were repeated up to 12 times, with a limit of 15 or 20 s for a run. With new values, 29 of the models that ran to t = 10 are missing at t = 10,000: 26 because a run failed on one of the engines, and three because they take longer than that on both (BIOMD0000000408, MODEL0406553884 and MODEL0406793751). So each row of the table is over the models that ran in it, and the totals of two rows are not of the same models. The times are of the engine with the first seven of the faults listed under "What the comparison found, now fixed" put right. The three models of the eighth, and the slowest runs with the same values, were timed again with all eight. `timing.jsonl` also has the time to build the `Simulator` (`build`), once the model's code is compiled.
+The time of one run where a fit makes many, in milliseconds. One `Simulator` is kept and run up to 40 times, and the least time is taken. "New parameter values" moves every parameter that is not 0 or 1 by up to 0.1% before each run. "Sensitivities" are to four of them, and to two starting values where the model allows it. The models are those of BioModels, and of this repository's BioNetGen parity runs, that have a switch or an event. The runs to t = 1,000 and 10,000 were repeated up to 12 times. A run that failed on either engine, or took longer than 15 s, is not counted, and `left_out` in `timing.jsonl` says why. So 32 of the models that ran to t = 10 are missing at t = 10,000, each row of the table is over the models that ran in it, and the totals of two rows are not of the same models. `repeated_runs.py` took the times, with the faults listed under "What the comparison found, now fixed" put right. `timing.jsonl` also has the time to build the `Simulator` (`build`), once the model's code is compiled.
 
 | runs | models | median held/default | under half | over 1.1 | over 2 | default, all models | held, all models |
 |---|---|---|---|---|---|---|---|
-| new parameter values, to t = 10 | 443 | 0.78 | 121 | 106 | 24 | 4,045 | 533 |
-| the same values again, to t = 10 | 450 | 0.71 | 52 | 87 | 13 | 575 | 496 |
-| sensitivities, new values, to t = 10 | 392 | 0.75 | 119 | 11 | 1 | 6,957 | 3,100 |
-| new parameter values, to t = 100 | 437 | 0.79 | 106 | 117 | 36 | 6,617 | 3,109 |
-| new parameter values, to t = 1,000 | 425 | 0.83 | 86 | 127 | 41 | 15,897 | 13,334 |
-| the same values again, to t = 1,000 | 430 | 0.81 | 30 | 114 | 21 | 29,011 | 24,935 |
-| new parameter values, to t = 10,000 | 414 | 0.85 | 69 | 132 | 40 | 36,173 | 51,200 |
-| the same values again, to t = 10,000 | 421 | 0.83 | 26 | 120 | 21 | 29,656 | 31,300 |
+| new parameter values, to t = 10 | 446 | 0.77 | 122 | 99 | 15 | 4,017 | 511 |
+| the same values again, to t = 10 | 450 | 0.73 | 51 | 88 | 11 | 586 | 497 |
+| sensitivities, new values, to t = 10 | 406 | 0.77 | 117 | 10 | 1 | 24,383 | 8,572 |
+| new parameter values, to t = 100 | 439 | 0.78 | 106 | 120 | 17 | 6,148 | 3,021 |
+| new parameter values, to t = 1,000 | 426 | 0.82 | 86 | 128 | 17 | 14,984 | 11,992 |
+| the same values again, to t = 1,000 | 429 | 0.83 | 29 | 121 | 16 | 12,025 | 11,332 |
+| new parameter values, to t = 10,000 | 414 | 0.84 | 65 | 131 | 19 | 35,103 | 35,853 |
+| the same values again, to t = 10,000 | 421 | 0.83 | 27 | 118 | 18 | 31,389 | 29,427 |
 
 The models that slow down most, with new parameter values and to t = 10:
 
 | model | default ms | held ms | ratio |
 |---|---|---|---|
-| MI_2nd_demo_v2b_2c440319814dc9453516ee9cdfcb1b36.net | 0.36 | 2.23 | 6.2 |
-| BIOMD0000000696.xml | 1.24 | 5.22 | 4.2 |
-| MODEL2103290001.xml | 0.14 | 0.56 | 4.1 |
-| MI_demo_v2_6e0487222aae6f4ca77219f3478d870f.net | 0.14 | 0.48 | 3.4 |
-| MI_2nd_demo_v1_12ae1f9fbff15493ef5276da2f9fa1a8.net | 0.32 | 1.06 | 3.3 |
-| sp_fourier_synthesizer_5318c18de64cff374dd688f4afb4f2d6.net | 2.06 | 5.44 | 2.6 |
-| ATG_model_v16_113daf9abe7cff131f0af15e290efec1.net | 1.02 | 2.56 | 2.5 |
-| model_for_phase2_v12_66e3adf8f029ea28ea24b5deaaac1bc2.net | 1.19 | 2.88 | 2.4 |
-| sp_kalman_filter_08342284377562d91141b9976bbb11c5.net | 0.30 | 0.73 | 2.4 |
-| detailed_balance_1a854fff0febb1c5983165ddbda7dcf6.net | 0.13 | 0.31 | 2.4 |
+| MI_2nd_demo_v2b_2c440319814dc9453516ee9cdfcb1b36.net | 0.37 | 2.69 | 7.3 |
+| MODEL2103290001.xml | 0.14 | 0.75 | 5.3 |
+| MI_2nd_demo_v1_12ae1f9fbff15493ef5276da2f9fa1a8.net | 0.32 | 1.15 | 3.6 |
+| MI_demo_v2_6e0487222aae6f4ca77219f3478d870f.net | 0.14 | 0.51 | 3.5 |
+| gm_ray_marcher_1df68a0937e45eaad440d608bfd5f3a2.net | 1.61 | 4.90 | 3.0 |
+| detailed_balance_1a854fff0febb1c5983165ddbda7dcf6.net | 0.13 | 0.33 | 2.5 |
+| model_for_phase2_v12_66e3adf8f029ea28ea24b5deaaac1bc2.net | 1.16 | 2.71 | 2.3 |
+| dimer_phos2_05904039c3373c4a1c07523f4dce1bdb.net | 0.17 | 0.37 | 2.2 |
+| BIOMD0000000305.xml | 0.15 | 0.34 | 2.2 |
+| sp_kalman_filter_08342284377562d91141b9976bbb11c5.net | 0.33 | 0.72 | 2.2 |
 
-And to t = 10,000. The three slowest have tens of thousands of crossings or more. When a parameter changes, the held engine lists them all again before the run, in Python, and it keeps the list when nothing changes. Many of the others take about twice as long over the same number of steps, because the engine looks inside each step for a switch that the solver passed over:
+And to t = 10,000. Most of these take more time over about the same number of steps, because the engine looks inside each step for a switch that the solver passed over:
 
 | model | default ms | held ms | ratio |
 |---|---|---|---|
-| BIOMD0000000412.xml | 507.60 | 6,305.00 | 12.4 |
-| MODEL1005050000.xml | 265.10 | 2,651.00 | 10.0 |
-| BIOMD0000000476.xml | 285.00 | 2,741.00 | 9.6 |
-| MI_2nd_demo_v2b_2c440319814dc9453516ee9cdfcb1b36.net | 0.56 | 4.57 | 8.1 |
-| ATG_model_v16_113daf9abe7cff131f0af15e290efec1.net | 1.83 | 14.13 | 7.7 |
-| ATG_model_v14_176a5437ccf8e322d508f6c34861cd92.net | 1.98 | 14.38 | 7.3 |
-| MODEL2103290001.xml | 0.25 | 1.49 | 6.0 |
-| MODEL1910030001.xml | 26.00 | 145.80 | 5.6 |
-| cs_hash_function_62e403d0d3e53a462b23fd5eae361889.net | 3.68 | 16.78 | 4.6 |
-| MI_2nd_demo_v1_12ae1f9fbff15493ef5276da2f9fa1a8.net | 0.40 | 1.44 | 3.6 |
+| MI_2nd_demo_v2b_2c440319814dc9453516ee9cdfcb1b36.net | 0.55 | 4.96 | 9.1 |
+| MODEL2103290001.xml | 0.24 | 1.55 | 6.5 |
+| MI_2nd_demo_v1_12ae1f9fbff15493ef5276da2f9fa1a8.net | 0.37 | 1.50 | 4.1 |
+| MI_demo_v2_6e0487222aae6f4ca77219f3478d870f.net | 0.15 | 0.61 | 4.0 |
+| BIOMD0000000158.xml | 6.50 | 19.52 | 3.0 |
+| detailed_balance_1a854fff0febb1c5983165ddbda7dcf6.net | 0.20 | 0.53 | 2.7 |
+| BIOMD0000000402.xml | 6.20 | 16.29 | 2.6 |
+| dimer_phos2_05904039c3373c4a1c07523f4dce1bdb.net | 0.36 | 0.87 | 2.4 |
+| BIOMD0000000831.xml | 181.50 | 431.00 | 2.4 |
+| BIOMD0000000924.xml | 0.41 | 0.94 | 2.3 |
 
 ## The bugs that #1781 expected the held engine to retire
 

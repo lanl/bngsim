@@ -12,6 +12,7 @@
 #include <cmath>
 #include <functional>
 #include <iomanip>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -173,6 +174,10 @@ void HeldRootRuntime::read_slides(double t, const double *x, double *gout) const
 int cvode_held_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void *user_data) {
     return guard_cvode_callback(user_data, [&] {
         auto *data = static_cast<CvodeUserData *>(user_data);
+        if (data->held_roots_as != nullptr) {
+            std::copy(data->held_roots_as->begin(), data->held_roots_as->end(), gout);
+            return 0;
+        }
         data->held_roots->eval_all_cvode(*data->model, static_cast<double>(t),
                                          N_VGetArrayPointer(y), gout);
         return 0;
@@ -1017,10 +1022,15 @@ class RootCompiler {
                 er.has_residual
                     ? er.residual_id
                     : model_.events()[static_cast<std::size_t>(er.event_idx)].trigger_expr_idx);
-        rt_.reads = model_.kept_read_plan(ids);
+        rt_.reads = model_.kept_read_plan(ids, /*with_rates=*/true);
         if (rt_.reads.full)
             return;
         std::vector<int> &species = rt_.read_species;
+        if (!rt_.reads.rates.empty()) { // a rate may read any of them
+            species.resize(static_cast<std::size_t>(model_.n_species()));
+            std::iota(species.begin(), species.end(), 0);
+            return;
+        }
         species = rt_.reads.species;
         for (const int oi : rt_.reads.observables)
             for (const auto &entry : model_.observables()[static_cast<std::size_t>(oi)].entries)

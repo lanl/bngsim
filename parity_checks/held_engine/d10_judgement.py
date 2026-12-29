@@ -15,7 +15,7 @@ committed under ``d10-judgement/``:
 * ``refusals.json``: each model that the default engine runs and the held engine
   refuses, with whether the default engine was right;
 * ``timing.jsonl``: a run of each switched corpus model on both engines, repeated
-  as a fit repeats it, and the time to build its ``Simulator``;
+  as a fit repeats it, and the time to build its ``Simulator`` (``repeated_runs.py``);
 * ``slow.keys``: the points that take either engine 50 ms or more, which were run on
   the first 24 draws alone;
 * ``issues.json``: the open bugs that #1781 expected the held engine to retire;
@@ -266,6 +266,8 @@ def _timing_section(timing: list[dict]) -> list[str]:
             ]
         )
 
+    gone = sum("new" in t and "new10000" not in t for t in timing)
+
     def slowest(kind: str) -> list[str]:
         slow = [(t[kind][1] / t[kind][0], t["file"], *t[kind]) for t in timing if kind in t]
         return _table(
@@ -280,16 +282,14 @@ def _timing_section(timing: list[dict]) -> list[str]:
         'up to 40 times, and the least time is taken. "New parameter values" moves every parameter '
         'that is not 0 or 1 by up to 0.1% before each run. "Sensitivities" are to four of them, and '
         "to two starting values where the model allows it. The models are those of BioModels, and of "
-        "this repository's BioNetGen parity runs, that have a switch or an event. A run that failed "
-        "on either engine is not counted. The runs to t = 1,000 and 10,000 were repeated up to 12 "
-        "times, with a limit of 15 or 20 s for a run. With new values, 29 of the models that ran to "
-        "t = 10 are missing at t = 10,000: 26 because a run failed on one of the engines, and three "
-        "because they take longer than that on both (BIOMD0000000408, MODEL0406553884 and "
-        "MODEL0406793751). So each row of the table is over the models that ran in it, and the totals "
-        "of two rows are not of the same models. The times are of the engine with the first seven of "
-        'the faults listed under "What the comparison found, now fixed" put right. The three models of '
-        "the eighth, and the slowest runs with the same values, were timed again with all eight. `timing.jsonl` also has the time to build the "
-        "`Simulator` (`build`), once the model's code is compiled.",
+        "this repository's BioNetGen parity runs, that have a switch or an event. The runs to t = 1,000 "
+        "and 10,000 were repeated up to 12 times. A run that failed on either engine, or took longer "
+        f"than 15 s, is not counted, and `left_out` in `timing.jsonl` says why. So {gone} of the models "
+        "that ran to t = 10 are missing at t = 10,000, each row of the table is over the models that "
+        "ran in it, and the totals of two rows are not of the same models. `repeated_runs.py` took the "
+        'times, with the faults listed under "What the comparison found, now fixed" put right. '
+        "`timing.jsonl` also has the time to build the `Simulator` (`build`), once the model's code is "
+        "compiled.",
         "",
         *_table(
             [
@@ -309,10 +309,8 @@ def _timing_section(timing: list[dict]) -> list[str]:
         "",
         *slowest("new"),
         "",
-        "And to t = 10,000. The three slowest have tens of thousands of crossings or more. When a parameter "
-        "changes, the held engine lists them all again before the run, in Python, and it keeps the "
-        "list when nothing changes. Many of the others take about twice as long over the same number "
-        "of steps, because the engine looks inside each step for a switch that the solver passed over:",
+        "And to t = 10,000. Most of these take more time over about the same number of steps, because "
+        "the engine looks inside each step for a switch that the solver passed over:",
         "",
         *slowest("new10000"),
         "",

@@ -201,10 +201,16 @@ void CvodeSimulator::Impl::HeldStepScreen::add(int j, double t, int direction, b
         found_.push_back({t, hit});
 }
 
+void CvodeSimulator::Impl::HeldStepScreen::expect(double crossings) {
+    const double points = std::ceil(held::kHeldPointsPerCrossing * crossings);
+    points_ = static_cast<int>(std::min<double>(held::kHeldMostScreenPoints,
+                                                std::max<double>(held::kHeldScreenPoints, points)));
+}
+
 // Every function at the points of the stretch. A stretch of a few doubles has fewer points,
 // so that no bracket between two of them is empty.
 void CvodeSimulator::Impl::HeldStepScreen::sample() {
-    const int n_pts = held::kHeldScreenPoints;
+    const int n_pts = points_;
     t_pts_.clear();
     t_pts_.push_back(t_a_);
     for (int p = 1; p <= n_pts; ++p) {

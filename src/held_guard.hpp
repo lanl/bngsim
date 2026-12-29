@@ -5,6 +5,7 @@
 #include "held_engine.hpp"
 #include "integrator.hpp"
 
+#include <cmath>
 #include <limits>
 #include <string>
 #include <vector>
@@ -14,6 +15,13 @@ namespace bngsim::held {
 #if defined(__GNUC__)
 #pragma GCC visibility push(hidden)
 #endif
+
+// Whether a function that crossed zero at a `speed`, and again after `gap`, went no further from it
+// between the two than `tolerance`: which side it was on is then set by the run's error. On its way
+// out and back at this speed at either end, it went a quarter of speed·gap.
+inline bool stayed_within(double tolerance, double speed, double gap) {
+    return std::fabs(speed) * gap < 4.0 * tolerance;
+}
 
 // A slide is followed as one (held_slides.hpp), so the run stops at none of the crossings it would
 // chatter through. What is left are crossings that go on for ever: `sin(1/(T - time())) > 0`'s

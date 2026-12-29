@@ -230,6 +230,11 @@ class Powers {
           grows_(fs.size()), on(fs.size()) {
         std::transform(fs.begin(), fs.end(), on.begin(),
                        [](double v) { return static_cast<char>(!std::isfinite(v)); });
+        // `read` looks up each column's flag, so a short list would be read past its end.
+        if (!framed_.empty() && framed_.size() * f.size() != fs.size())
+            throw std::logic_error("held run: the integrator gave " +
+                                   std::to_string(framed_.size()) + " frame flags for " +
+                                   std::to_string(fs.size() / f.size()) + " columns");
     }
 
     // Whether an entry grows without bound towards the surface, or could not be told not to.
