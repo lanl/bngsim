@@ -356,6 +356,8 @@ class HeldEngine:
         #: crossing a row is on (HeldInstant.row_flips).
         self._rows: _Rows | None = None
         self._stops = OF_A_RUN
+        #: Where the run starts that the last plan is of.
+        self._ran_from = 0.0
         #: The crossings the last plan worked out was told no row is on: a
         #: plan kept is given to a run that has no row at any of them
         #: (:meth:`plan`).
@@ -512,6 +514,7 @@ class HeldEngine:
         A plan is worked out once for what it reads (:meth:`_plan_key`) and
         kept: a run that reads the same is given the plan kept."""
         self._refresh_schedule()
+        self._ran_from = float(t_start)
         y = [float(v) for v in state]
         columns = list(columns)
         start = {int(i): tuple(float(v) for v in row) for i, row in (start or {}).items()}
@@ -964,7 +967,10 @@ class HeldEngine:
                     start_clocks[ci] = tuple(
                         float(sens_flat[j * n_sp + ci]) for j in range(n_cols)
                     )
+        moves = self.schedule.event_moves
+        res.same_stops = not any(moves[ei].pulses for ei in (*fired_events, *placed))
         how: dict[str, Any] = {
+            "pulses": not res.same_stops,
             "at_run_start": False,
             "from_replan": True,
             "held_now": self._trigger_values() if self._trigger_slots else None,
@@ -992,11 +998,13 @@ class HeldEngine:
             # BNGSIM_HELD_CHECK_REPLANS: the plan the whole rest of the run
             # worked out again gives, field by field.
             want = _core.HeldRescheduleResult()
-            how["passed"] = keep.passed
+            how["passed"], how["pulses"] = keep.passed, True
             full = _WORK_OUT(self, t_now, t_end, y, check, columns, n_ic, start_clocks, **how)
             self._replanned(want, full, moved_slots, None)
             has = [keep.instants[t] for t in sorted(keep.instants)]
             _held_replan.compare(t_now, res, has, want)
+            by_clock = any(p.clocks for p in (*self.schedule.pulses, *self.schedule.terms))
+            _held_replan.compare_stops(t_now, keep, res, want, exact=not by_clock)
             # And what the run keeps of its plan, as that full replan keeps it.
             fresh = _held_replan.KeptPlan()
             again = fresh.capture(self, t_now, t_end, columns, n_ic)
@@ -1215,7 +1223,8 @@ class HeldEngine:
             n_ic_len = len(ic)
             # The run's plan, kept between the fires that move it (#2409).
             keep = _held_replan.KeptPlan() if _held_replan.KEEP else None
-
+            if keep is not None and _held_replan.checking():
+                keep.pulses = list(plan.stops)
             places = keep is not None and _held_timers.PLACE and not (columns or ic)
             plan.timers = self._timers if places else []
             plan.check_timers = _held_timers.COMPARE and _held_replan.checking()
@@ -1257,7 +1266,7 @@ class HeldEngine:
         then the same solve."""
         from bngsim._bngsim_core import find_steady_state
 
-        if not self.slots and not self.schedule.pulses:
+        if not self.slots and not self.schedule.has_pulse_stops:
             return find_steady_state(self.model._core, opts)
         starts: list[float] = []
 

@@ -119,10 +119,12 @@ __all__ = [
     "TableFunction",
     "Time",
     "fold",
+    "fold_shared",
     "parse",
     "same_double",
     "to_exprtk",
     "walk",
+    "walk_shared",
 ]
 
 
@@ -652,6 +654,39 @@ def fold(node: Node, combine: Callable[[Node, list], object]) -> object:
             stack.append((n, True))
             stack.extend((k, False) for k in reversed(kids))
     return results[0]
+
+
+def walk_shared(node: Node) -> Iterator[Node]:
+    """Every node once, in no set order, however many places a tree made by substitution has
+    it in: a tree whose parts share theirs can have more places than could be walked."""
+    stack, seen = [node], {id(node)}
+    while stack:
+        n = stack.pop()
+        yield n
+        for k in n.children:
+            if id(k) not in seen:
+                seen.add(id(k))
+                stack.append(k)
+
+
+def fold_shared(node: Node, combine: Callable[[Node, list], object]) -> object:
+    """:func:`fold`, with each node combined once, however many places it has in the tree:
+    ``combine`` reads nothing but its arguments."""
+    done: dict[int, object] = {}
+    stack = [node]
+    while stack:
+        n = stack[-1]
+        if id(n) in done:
+            stack.pop()
+            continue
+        kids = n.children
+        left = [k for k in kids if id(k) not in done]
+        if left:
+            stack.extend(reversed(left))
+        else:
+            stack.pop()
+            done[id(n)] = combine(n, [done[id(k)] for k in kids])
+    return done[id(node)]
 
 
 def _same_tree(a: Node, b: Node) -> bool:

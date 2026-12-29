@@ -168,6 +168,11 @@ OUTSIDE_THE_INTEGRATOR: Mapping[str, str] = {
     "src/model_builder.cpp": "the model builder's bound on a scan",
     "src/net_file_loader.cpp": "the .net loader's cap on a message's length",
     "src/nfsim_simulator.cpp": "the network-free simulator's message cap and seed range",
+    "src/smooth_term.cpp": (
+        "the crossing schedule's reading of a smooth function of the time, which places "
+        "stops before a run and decides no crossing (docs/development/crossing-schedule.md, "
+        "product 3, has how its numbers were set)"
+    ),
 }
 
 #: The ``constexpr`` constants whose rows do not say **pinned**: moving each one

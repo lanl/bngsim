@@ -495,6 +495,19 @@ def test_a_smooth_pulse_of_the_clock_is_not_stepped_over(tmp_path, f, area, rtol
     assert np.abs(a - exact).max() < 200.0 * rtol**0.75
 
 
+def test_a_pulse_that_comes_again_and_again(tmp_path) -> None:
+    # One each 0.3, by a remainder and by a cosine: a stop on each, and none lost.
+    a, _ = _diffrax(_model(tmp_path, f"1000*exp(-((mod(time(),0.3)-0.17)/{_W})^2)"), rtol=1e-8)
+    exact = 100.0 * np.exp(-1000 * _W * np.sqrt(np.pi) * np.floor((TS - 0.17) / 0.3 + 1.0))
+    assert np.abs(a - exact).max() < 1e-3
+
+
+def test_more_pulses_than_a_run_may_stop_at_are_refused(tmp_path) -> None:
+    model = _model(tmp_path, "exp(500*(cos(6.283185307179586*time()/1e-7)-1))")
+    with pytest.raises(bngsim.UsageError, match="cannot stop at every pulse .* those of 'f'"):
+        _diffrax(model)
+
+
 def test_a_pulse_whose_centre_is_outside_the_run(tmp_path) -> None:
     # Its tail inside the window still counts, and no stop is placed outside it.
     model = _model(tmp_path, "5*exp(-((time()-3.05)/0.1)^2)")

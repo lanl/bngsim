@@ -50,7 +50,7 @@ def timers(eng) -> list:
     anywhere = any(not m.is_scheduled for m in movers) or any(
         meta[ei].moves_schedule for ei in eng._delayed
     )
-    if counts or anywhere or schedule.pulses or eng._trigger_slots:
+    if counts or anywhere or schedule.has_pulse_stops or eng._trigger_slots:
         return []
     switches = {sw.switch_id: sw for sw in schedule.switches}
     found = []

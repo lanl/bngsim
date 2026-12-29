@@ -261,8 +261,14 @@ or `%` of time steps its branch at each integer its argument passes. An event
 whose trigger is strict, as `time > 5` is, fires at the next double after its
 crossing, not on it (D17).
 
-The stops the engine places today at the middle of a smooth narrow pulse (#1286)
-are scheduled stops too, though no branch flips there.
+A smooth function of the time or of a counter clock that stands still, or goes
+slowly, and then moves fast, such as a dose written as a bell curve at noon each
+day, has a scheduled stop on the way up or down each such move, though no branch
+flips there, however the function is written. [The crossing
+schedule](crossing-schedule.md) says how slow, and how large a move. Where that is
+more stops than a run may make, the run is refused by name. Today's engine places
+them at the middle of a bell curve, a `cosh` or a `tanh` of the time itself
+(#1286), and steps over the others.
 
 A crossing time that an event moves is scheduled again at the event: an event
 that resets a clock, or sets a value a switch reads. So stops can be added and
