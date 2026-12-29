@@ -5998,11 +5998,16 @@ void NetworkModel::refresh_rateof_derivs_once_(double t, const double *conc) {
 }
 
 // One reaction's part of the right-hand side, added to `derivs`. `probe` as
-// compute_derivs_core takes it.
-static inline void add_reaction(const Reaction &rxn, const std::vector<Parameter> &params,
-                                const double *conc, int ns,
-                                const std::vector<Species> &species_list, double *derivs,
-                                bool probe) {
+// compute_derivs_core takes it. Inlined by force: with a second caller the
+// compiler left it a call in compute_derivs_core's loop, and an interpreted run
+// took 3% longer, and up to 19%.
+#if defined(_MSC_VER)
+static __forceinline void
+#else
+__attribute__((always_inline)) static inline void
+#endif
+add_reaction(const Reaction &rxn, const std::vector<Parameter> &params, const double *conc, int ns,
+             const std::vector<Species> &species_list, double *derivs, bool probe) {
     double rate = compute_rxn_rate(rxn, params, conc, ns, species_list, false);
 
     if (rate == 0.0)
