@@ -446,6 +446,8 @@ class Planner:
         self._line_times: np.ndarray | None = None
         #: The τ of a slot's crossing on the start itself.
         self.start_taus: dict[int, list[float]] = {}
+        #: What a replan's one pass over the crossings found on the start itself.
+        self.on_start: list | None = None
         #: The slots it takes no crossing of.
         self.left_out = eng._outputs_of_time if eng._stops is OF_A_MARCH else frozenset()
 
@@ -463,15 +465,31 @@ class Planner:
         turns = eng.has_turns
         if not turns and not eng.schedule.has_pulse_stops:
             return out
+        t, moved, by_switch = self.t_start, self.moved, eng.schedule.by_switch
+        # One pass over the switches a replan moved finds what crosses on its start as well
+        # (`_add_start_jumps`). A bracket that starts elsewhere can find another last digit.
+        with_start = bool(
+            self.n_cols
+            and self.from_replan
+            and moved
+            and not any(by_switch[sid].numerical for sid in moved)
+        )
         ev = self._evaluate(
-            self.t_start, self.t_end, focus.switch_ids if focus else None, pulses=self.pulses
+            math.nextafter(t, -math.inf) if with_start else t,
+            self.t_end,
+            focus.switch_ids if focus else None,
+            pulses=self.pulses,
         )
         self.check()
-        _refuse_over_budget(ev, self.t_start, self.t_end, eng._stops)
-        out.stops = [float(t) for t in ev.pulses]
+        _refuse_over_budget(ev, t, self.t_end, eng._stops)
+        out.stops = [float(p) for p in ev.pulses if not with_start or p != t]
         if not turns:
             return out
-        self._collect(ev.crossings)
+        crossings = ev.crossings
+        if with_start:
+            self.on_start = [c for c in crossings if c.time == t and c.switch_id in moved]
+            crossings = [c for c in crossings if c.time != t]
+        self._collect(crossings)
         self._plan_slots()
         self._plan_lines()
         if focus is not None:
@@ -568,7 +586,7 @@ class Planner:
         in_rhs, rooted = self.eng._in_rhs, self.eng._tables.rooted_slots
         found: dict[int, SlotCrossings] = {}
         triggers = []
-        for c in self._crossings_at_start(self.moved):
+        for c in self._crossings_at_start(self.moved) if self.on_start is None else self.on_start:
             tau = self._rate(c)
             if self.from_replan and any(tau) and self._turned_by(c):
                 triggers.append(list(tau))
