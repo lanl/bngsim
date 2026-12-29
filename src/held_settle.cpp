@@ -330,6 +330,7 @@ class RootSettler {
                 taken_[r] = true;
                 u_read_[r] = u_now_[r];
             }
+        out_.emptied.insert(out_.emptied.end(), got.emptied.begin(), got.emptied.end());
         if (got.has_limit) {
             out_.limit = std::move(got.limit);
             out_.has_limit = true;

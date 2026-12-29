@@ -102,6 +102,8 @@ void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<
     RootSettleInfo info;
     SettledRoots got = settle_roots(integ, host, plan, t, integ.state(), hits,
                                     /*second_order=*/true, nc > 0 ? &info : nullptr, u_arrived);
+    for (const int j : got.emptied)
+        integ.state()[j] = 0.0;
     out.rhs = out.rhs || got.rhs;
     out.cells = out.cells || got.roots;
     for (SettledSurface &ss : info.surfaces)
@@ -221,10 +223,23 @@ std::vector<FirstStep> Loop::take_limits(double t, const std::vector<double> *li
 
 bool Loop::check_flows(double t, const double *s, const std::vector<double> *lim) {
     const double *x = integ.state();
-    const bool cols =
-        integ.flows(t, x, f.data(), nc > 0 ? s : nullptr, nc > 0 ? fs.data() : nullptr) && nc > 0;
+    const auto read_at = [&](double at) {
+        return integ.flows(at, x, f.data(), nc > 0 ? s : nullptr, nc > 0 ? fs.data() : nullptr) &&
+               nc > 0;
+    };
+    // An event of `time > on` fires a double past the instant a release begins at. The release is
+    // finite there, and far too steep to go on from.
+    const double here = t;
+    if (began_at.has_value() && host.one_instant(*began_at, t))
+        t = *began_at;
+    bool cols = read_at(t);
+    if (t != here && all_finite(f)) {
+        t = here;
+        cols = read_at(t);
+    }
     first_steps.clear();
     if (!all_finite(f)) {
+        began_at = t;
         first_steps =
             take_limits(t, lim, /*to_start=*/true, f, cols ? s : nullptr, cols ? &fs : nullptr);
         host.require_finite(t, x, f.data(), cols ? fs.data() : nullptr);

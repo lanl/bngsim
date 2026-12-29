@@ -68,6 +68,41 @@ def test_a_pool_stops_at_0_whatever_the_settings(start, rate, rtol, atol) -> Non
         assert abs(_end(both, end, rows=rows, **more)) < 1e-9
 
 
+# What can start the solver again after X has stopped at 0.
+LATER = {
+    "an event": "species F = 0; at (time >= 6): F = 1;",
+    "a time switch": "species G = 0; -> G; piecewise(1, time > 6, 0);",
+    "a state switch": "species Z = 5, G = 0; Z -> ; 0.3*Z; -> G; piecewise(1, Z < 1, 0);",
+    "a dose of another": "species D = 0; D -> ; 0.5*D; at (time >= 6): D = 10;",
+}
+
+
+@pytest.mark.parametrize("params", [[], ["k"]], ids=["plain", "columns"])
+@pytest.mark.parametrize("rtol", [1e-6, 1e-9])
+@pytest.mark.parametrize("later", LATER)
+def test_a_pool_that_stopped_at_0_stays_there(later: str, rtol: float, params: list[str]) -> None:
+    """X was left a rounding off 0, so that `X == 0` read false at the next restart and X went on
+    down, to -4.2."""
+    text = "k = 0.7; species X = 2, Y = 0; X -> Y; piecewise(0, X == 0, k); " + LATER[later]
+    model = bngsim.Model.from_antimony_string(text)
+    more = {"sensitivity_params": params} if params else {}
+    sim = bngsim.Simulator(model, switches="held", **more)
+    got = sim.run((0.0, 12.0), 5, rtol=rtol, atol=1e-3 * rtol, timeout=20)
+    last = np.asarray(got.species)[-1]
+    assert last[0] == 0.0
+    assert last[1] == pytest.approx(2.0, rel=1e-12)
+    if params:
+        np.testing.assert_allclose(np.asarray(got.sensitivities)[-1, :2, 0], 0.0, atol=1e-9)
+
+
+def test_a_pool_that_stopped_at_0_stays_there_in_the_next_run() -> None:
+    text = "species X = 2, Y = 0; X -> Y; piecewise(0, X == 0, 0.7);"
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), switches="held")
+    sim.run((0.0, 6.0), 3, timeout=20)
+    got = sim.run((6.0, 12.0), 3, timeout=20)
+    np.testing.assert_allclose(np.asarray(got.species)[-1], [0.0, 2.0], atol=1e-12)
+
+
 def test_a_variable_with_a_sign_passes_0() -> None:
     """What a rate rule moves can be below 0, so nothing is written for it to stop there."""
     assert _end("v = 2; v' = piecewise(0, v == 0, -1);", 5.0, "v") == pytest.approx(-3.0, rel=1e-7)
@@ -92,3 +127,25 @@ def test_the_columns_past_it() -> None:
     got = sim.run(sample_times=[0.0, END], rtol=1e-9, atol=1e-12, timeout=20)
     want = [END * math.exp(0.5 * END), 0.0]
     np.testing.assert_allclose(np.asarray(got.sensitivities)[-1, 0], want, rtol=1e-6, atol=1e-6)
+
+
+def test_empty_pools_cost_a_restart_little() -> None:
+    """30 empty pools, each on a surface of its own, and none of them ever fills. To tell whether
+    one is about to, a restart read the rates 23 times a pool where another rate is fast, and up
+    to 300 times: MODEL1006230090 took 17 s in place of 1.2 s."""
+    pools = "".join(
+        f"species E{i} = 0; E{i} -> ; piecewise(0, E{i} == 0, 2*E{i});" for i in range(30)
+    )
+    text = (
+        "species A = 1, B = 0, C = 0; A -> B; 1e9*A; B -> A; 1e9*B;"
+        "-> C; piecewise(1, sin(time) > 0, 0);"
+    )
+    model = bngsim.Model.from_antimony_string(pools + text)
+    sim = bngsim.Simulator(model, switches="held", codegen=False)
+    core = sim._held.held.model._core
+    before = core.rhs_eval_count
+    got = sim.run((0.0, 60.0), 2, timeout=20)
+    # sin(time) turns at 0 and 19 times after it, and is above 0 for ten halves of its period.
+    assert np.asarray(got.species)[-1, -1] == pytest.approx(10 * np.pi, rel=1e-5)
+    readings = core.rhs_eval_count - before
+    assert readings < 10 * 30 * 20, readings

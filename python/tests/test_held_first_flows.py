@@ -363,3 +363,29 @@ def test_a_condition_that_holds_early_in_a_long_run_stops_it_there() -> None:
     with pytest.raises(bngsim.StopConditionMet) as e:
         sim.run(t_span=(0.0, 1e8), n_points=3, rtol=1e-9, atol=1e-13, timeout=30)
     assert np.asarray(e.value.result.time)[-1] == pytest.approx(1e-3, rel=1e-4)
+
+
+@pytest.mark.parametrize("b", [0.35, 0.8])
+@pytest.mark.parametrize(
+    "event",
+    [
+        "at (time >= 1): dose = 5;",
+        "at (time > 1): dose = 5;",
+        "T = 0; T' = 1; at (T > 1): dose = 5;",
+        "at (time >= 1): dose = 2; at (time > 1): dose = 5;",
+    ],
+)
+def test_an_event_at_the_onset_itself(event: str, b: float) -> None:
+    """The event of `time > 1` fires a double past the instant the release begins at. The solver was
+    started again there, where the rate is finite and as steep as it can be, and stalled."""
+    text = (
+        f"a = 2; b = {b}; dose = 0; species C = 0; {event}"
+        "-> C; piecewise(dose*(b/a)*((time-1)/a)^(b-1)*exp(-((time-1)/a)^b), time > 1, 0);"
+    )
+    z = 5.5**b
+    left = 5 * math.exp(-z)
+    for rtol in (1e-6, 1e-9):
+        assert _last(_run(text, 12.0, rtol=rtol)) == pytest.approx(5 - left, rel=100 * rtol)
+    got = _run(text, 12.0, ["a", "b"], rtol=1e-9)
+    want = [-left * z * b / 2, left * z * math.log(5.5)]
+    np.testing.assert_allclose(_columns(got), want, rtol=1e-6)

@@ -187,7 +187,8 @@ class Loop {
     std::vector<double> f;
     std::vector<double> fs;
     std::vector<FirstStep> first_steps;
-    std::vector<double> start_lim; // the flows at the start by their one-sided limit
+    std::optional<double> began_at; // the last instant first_steps were read at
+    std::vector<double> start_lim;  // the flows at the start by their one-sided limit
     bool has_start_lim = false;
     double t_prev_row;
     // In a run with columns, for the order checks on an instant close after (D15), the latest last:

@@ -494,13 +494,16 @@ class Classifier {
         const SettledSurface &out = out_[k];
         // The crossing was found to within a little of where it is, so X is off 0 by as much.
         const double off = 2.0 * std::fabs(host_.eval_root(out.surface, t_, x_) - at_[k].boundary);
+        bool stays = false;
         for (std::size_t i = 0; i < out.sp.size(); ++i) {
             const int j = out.sp[i];
             if (on.f[static_cast<std::size_t>(j)] < 0.0 && host_.stays_at_0(j) &&
-                std::fabs(x_[j] * out.gx[i]) <= off)
-                return 0;
+                std::fabs(x_[j] * out.gx[i]) <= off) {
+                changed_.emptied.push_back(j);
+                stays = true;
+            }
         }
-        return way;
+        return stays ? 0 : way;
     }
 
     // A surface whose slots hold a value of their own on it: `==`, `!=`, `sgn`, or `>` and `>=`
@@ -825,8 +828,8 @@ class Classifier {
             std::all_of(flow.f.begin(), flow.f.end(), [](double v) { return v == 0.0; }))
             return 0;
         const double delta = 1e-7 * std::max(1.0, std::fabs(t_));
+        Flow then(n_);
         const auto side_at = [&](const std::vector<double> &x) {
-            Flow then(n_);
             integ_.flows_with_scale(t_ + delta, x.data(), then.f.data(), then.scale.data(),
                                     then.terms.data());
             if (!all_finite(then.f))
@@ -840,11 +843,38 @@ class Classifier {
             return then.finite() ? sign_beyond_rounding(then.speed) : 0;
         };
         const int side = side_at(state_after(delta, flow));
-        if (side != 0)
+        if (side != 0 || !comes_to_move(k, flow, then, delta))
             return side;
         // It may be further down a row of pools that fill from one another.
         StepAhead ahead(integ_, t_, x_, nullptr, flow.f, {});
         return ahead.go(delta) ? side_at(ahead.x()) : 0;
+    }
+
+    // Whether anything surface `k` reads comes to move: what `flow` moves, what those feed, as
+    // `then`, the flow a little later, has it, and so on. In MODEL1006230090 dozens of empty pools
+    // rest on a surface of their own, and none of them ever fills.
+    bool comes_to_move(std::size_t k, const Flow &flow, Flow then, double delta) {
+        const std::vector<int> &reads = out_[k].sp;
+        std::vector<char> moves(n_, 0);
+        const auto note = [&](const Flow &by) {
+            bool more = false;
+            for (std::size_t i = 0; i < moves.size(); ++i) {
+                if (moves[i] || by.f[i] == 0.0)
+                    continue;
+                moves[i] = 1;
+                more = true;
+            }
+            return more;
+        };
+        note(flow);
+        while (note(then)) {
+            if (!all_finite(then.f))
+                return true;
+            integ_.flows(t_ + delta, state_after(delta, then).data(), then.f.data());
+        }
+        return reads.empty() || std::any_of(reads.begin(), reads.end(), [&](int i) {
+                   return moves[static_cast<std::size_t>(i)] != 0;
+               });
     }
 
     void keep_limit(std::size_t k, const Flow &flow) {

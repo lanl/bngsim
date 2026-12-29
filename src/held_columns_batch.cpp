@@ -129,6 +129,8 @@ void ColumnsBatch::settle() {
     SettledRoots got =
         settle_roots(integ, host, plan, at.t, integ.state(), switch_hits, /*second_order=*/true,
                      &settled, u_arrived.empty() ? nullptr : &u_arrived);
+    for (const int j : got.emptied)
+        integ.state()[j] = 0.0;
     root_rhs = got.rhs;
     cells = got.roots;
     has_lim = got.has_limit;

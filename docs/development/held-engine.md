@@ -826,6 +826,11 @@ that has every root on the side the closest has it on, and the closest itself wh
 run has a stop condition. Where the next stop or row comes sooner than all of them, the
 solver starts at the instant.
 
+An event of `at (time > on)` fires a double past `on`, and the solver is started again
+there, where the rate of a drug release is a number, and too steep to go on from. So a
+start at the instant the last such flows were read at (`HeldHost::one_instant`) reads them
+from that instant once more (`Loop::check_flows`).
+
 **D8 for the columns.** Where the integrator can evaluate the columns' right-hand
 side outside a step (a generated sensitivity right-hand side), it is checked on
 the branches the run starts on and on those just set, and a column not finite
@@ -984,8 +989,10 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    refuse with `SimulationError` (`solver.branch_not_unique`, D16).
    A state that comes to an equality's value (`if(I == 4, 0, b*I)`) goes through where
    the flows on both sides take it one way (`way_through`), and stays where that would
-   take an empty species below 0 (`if(X == 0, 0, -k)`). What a rate rule moves can be
-   below 0, so it goes through there as well (`HeldHost::stays_at_0`).
+   take an empty species below 0 (`if(X == 0, 0, -k)`). The species is then set to 0
+   (`SettledRoots::emptied`): a rounding off it, `X == 0` would read false at the next
+   event, and it would go on below 0. What a rate rule moves can be below 0, so it goes
+   through there as well (`HeldHost::stays_at_0`).
 2. **One-sided surface limit (D8)**: when a branch leaves a surface where its
    exact value has a removable singularity (`atan(1/X)` at `X = 0` leaving into
    `X < 0`), `flows_on_side` evaluates the one-sided limit by stepping a few
