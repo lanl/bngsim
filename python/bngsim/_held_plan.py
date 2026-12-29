@@ -580,7 +580,7 @@ class Planner:
     def _add_start_jumps(self) -> None:
         """What crosses on the start itself, where some column moves it: a run with that parameter
         a little larger can start there, or go on from the event there, and cross later (contract
-        D12). Of the right-hand side's slots, each with the value it has before it crosses; and in
+        D20). Of the right-hand side's slots, each with the value it has before it crosses; and in
         a replan, the τ of each that turns an event's trigger, which at the run's start is refused
         (:meth:`_refuse_start_crossings`)."""
         in_rhs, rooted = self.eng._in_rhs, self.eng._tables.rooted_slots

@@ -5,9 +5,10 @@ instant, and a switch on the instant of an event, or a double from it (the
 Each case sweeps the two instants together, a double apart either way, 1e-9
 apart and well apart. Where the columns have a value at the tie, the run must
 give it; where they have none (the order of the two decides them), the run owes
-a refusal of those columns, and an ulp from the tie it may decline them
-(``Permitted``): whether instants a double apart are kept apart is the
-contract's to say (#1916). The species have a value everywhere.
+a refusal of those columns, or, where both instants are switch times, may give
+the one-sided value for the parameter increasing (the contract's D20). An ulp
+from the tie it may decline them (``Permitted``): whether instants a double
+apart are kept apart is the contract's to say (#1916). The species have a value everywhere.
 
 The references are closed forms read through exact indicators
 (``_closed_forms.coincident_time``, ``coincident_state``, ``switch_event``), so a
@@ -240,9 +241,9 @@ CASES = (
         ),
         note=(
             "X -> Y at k0 + d1*[t>c1 && t>c2]: one term both switches turn on. At c1 = c2 the c "
-            "columns have no value (0 from one side, X*d1 from the other), so the run owes "
-            "their refusal; an ulp from the tie it may decline them. The rate columns have "
-            "their values everywhere."
+            "columns are one-sided (0 from below, X*d1 from above): a run gives the value for "
+            "the parameter increasing, with a warning, or declines them, as it may an ulp from "
+            "the tie. The rate columns have their values everywhere."
         ),
     ),
     Case(

@@ -30,7 +30,7 @@ bool moves_columns(const Integrator &integ, double t, const std::vector<HeldFlip
 // crossing at the time of the event that sets its switch's time is the same.
 enum class FlipsAt { kOnTheWay, kStart };
 
-// The columns' jump where switches flip and no event fires (G5, G7 step 6, D12).
+// The columns' jump where switches flip and no event fires (G5, G7 step 6, D12, D20).
 //
 // A column that moves the crossings of an instant apart puts them in one order where its parameter
 // increases, and in the other where it decreases. Where the two leave it different, its slope has

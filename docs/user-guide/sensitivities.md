@@ -748,6 +748,63 @@ parameter of its own, within half that nudge of each other:
 A species near steady state whose production reads the bumped parameter can
 also be refused here, even though its reading is a true jump.
 
+### A delay of zero, and other switch times that fall together, on `switches="held"`
+
+A delay is often a fitted parameter with a lower bound of 0. At 0, the switch it
+moves falls on the switch, the event or the start of the run that it is counted
+from. The solution then has a kink: its slope for a longer delay is one number, and
+its slope for a shorter one is another.
+
+`Simulator(model, switches="held")` always returns the slope for the parameter
+*increasing*. It raises `bngsim.OneSidedSensitivityWarning` and lists the column in
+`result.one_sided_sensitivities`. That is the side a fit can use where a delay is on
+its lower bound of 0. Where a parameter is on its *upper* bound, a step can only go
+the other way, and the slope returned is not the one for that step. A column whose
+two sides are equal is an ordinary derivative, and is not listed.
+
+It does this where:
+
+- two or more switch times fall together, on `time`, on a counter species that runs
+  at a constant rate, or on the steps of a table over either one. Each may have
+  parameters of its own;
+- a switch time falls on the start of the run, as with `time >= lag` at `lag = 0` in
+  a run from 0;
+- a switch time falls on the event that sets it, as with `time >= T_dose + lag` at
+  `lag = 0`, where the event writes `T_dose = time`.
+
+**Today's engine returns 0 in the last two cases, with no warning.** If a fitted
+switch time can reach the start of the run, or the event it is counted from, use
+`switches="held"`, or keep its bound a little away from that value.
+
+These are refused by name on `switches="held"`:
+
+- a switch time that falls on a crossing of the state, or on another event, where the
+  parameter parts the two and the order matters;
+- a parameter that moves an event off the start of the run, or off the event that
+  sets its time;
+- a time that one comparison works out from two, such as `time > max(c, e)` at
+  `c = e`.
+
+### Crossings that nearly fall together
+
+A crossing of the state, such as `X > threshold`, is found only as closely as the run
+follows X. Where it falls very close to a switch time, an event or another crossing of
+the state, the run's own error can put the two in the wrong order. The species are not
+affected by more than that error. The sensitivities can be, where the order matters:
+the slope is then the one for the wrong order.
+
+- `switches="held"` refuses such a column where it can tell that the order is in
+  doubt, but it cannot always tell. In our tests, at `rtol` of 5e-7 or looser, some
+  crossings less than about 2e-5 time units apart were taken in the wrong order with
+  no message.
+- Today's engine repeats the run at a tighter tolerance where two crossings are that
+  close, and refuses the columns if the order is not confirmed.
+
+The remedy is a tighter tolerance. The cases we know of all come out in the right
+order at `rtol=1e-8`. If two crossings in your model may fall this close together,
+compare the sensitivities at your tolerance with those at `rtol=1e-9`. A slope that
+changes by much more than the tolerance is a sign of a wrong order.
+
 ### An event at the same time as a switch
 
 An event at the same fitted time as a switch, such as a dose at `tau` beside

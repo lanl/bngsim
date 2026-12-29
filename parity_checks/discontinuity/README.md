@@ -135,6 +135,13 @@ other, and a wrong one fails. Neither kind of point is in a convergence group.
 A permit may also name words its refusal's message must hold (`match`), where
 the class alone is too broad: #1548's rest is a plain `SimulationError`.
 
+**A one-sided value.** At a tie of two switch times whose order matters, a
+column has one value for its parameter increasing and another for it decreasing.
+The reference gives the first (the contract's D20), and its permit says
+`one_sided`. A run that returns the column must return that value and raise
+`OneSidedSensitivityWarning`. Today's engine refuses such a column, which stays
+permitted.
+
 At a sample taken exactly at a crossing time the columns jump, so a reference
 gives both limits there. Until the contract fixes which side a run owes (#1916),
 the judge accepts either side, and each row records which one bngsim gave.
@@ -488,9 +495,10 @@ as any two, with bngsim as A.
 `amici-verdicts/coverage.json` (208 points, and the 7 convergence rows of their
 groups): the three cases with a table function, which SBML has no form for
 (`table_*`); an event with an execution delay, which AMICI refuses
-(`event_unlisted_value`); the steady states; the diffrax points; and the
-points that owe a refusal, since AMICI has none to give. A permitted refusal is
-judged like any answer: AMICI answers.
+(`event_unlisted_value`); the steady states; the diffrax points; the points that
+owe a refusal, since AMICI has none to give; and the points with one-sided
+columns, since AMICI does not say which side it gives. Any other permitted
+refusal is judged like any answer: AMICI answers.
 
 **The verdict** of a point comes from the two distributions
 (`_attribute.py`):
@@ -823,7 +831,7 @@ double's last bit: Antimony's text keeps 15 digits, so a literal
 | case | law | rows |
 |---|---|---|
 | `coincident_sum` | `k0 + d1*[t>c1] + d2*[t>c2]`: each switch adds its own term, so every column has its value at the tie | c2 = c1, a double after and before, 1e-9 and 0.5 apart, the tie between grid points, #1627's 0.3 and 0.1*3 |
-| `coincident_and` | `k0 + d1*[t>c1 && t>c2]`: at the tie the c columns owe a refusal; an ulp from it a refusal is permitted | as `coincident_sum` |
+| `coincident_and` | `k0 + d1*[t>c1 && t>c2]`: at the tie the c columns are one-sided; there and an ulp from it a refusal is permitted | as `coincident_sum` |
 | `coincident_state` | `k0 + d1*[X>th1] + d2*[X>th2]` on a decaying X: at the tie the th columns owe a refusal | th2 = th1, a double either way, 1e-4 and well apart, the tie early |
 | `switch_event` | `piecewise(k1, time > c, k0)`, and an event at te that sets X = a*X + d: at te = c the c and te columns owe a refusal | te = c, a double after and before, 0.5 either way, a = 0 (set) and 0.5, #1627's doubles either way |
 | `event_state_reset` | an event that sets X = a*X + d each time X falls through th | 1, 3, 5, 6 and 16 firings |
@@ -879,7 +887,7 @@ these cases, between 1 run in 25 and 1 in 440 shows one such point.
   (`event_clock_reset`).
 
 The ties behave as the contract would want: every tie that owes a refusal gets
-one, by name. The additive pair, the rate columns at every tie, and an event
+one, by name, and so does `coincident_and`'s, which may be refused. The additive pair, the rate columns at every tie, and an event
 that moves the state across a surface come back right on every run.
 `event_state_reset` and `event_cross_switch` fail nowhere, and
 `coincident_state` only on its flips.

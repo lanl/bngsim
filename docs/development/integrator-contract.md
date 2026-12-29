@@ -10,8 +10,9 @@ against this record, and phase 3's children are filed once it merges. Its
 decisions were taken by the maintainer, each as proposed: D1 to D13 on
 2026-11-29, D8 after a count of the corpora, D15 and D16 on 2026-11-30, as
 #2046 built the cases for the last gaps, D14 on 2026-12-04, as #2071 built
-its cases, D17 on 2026-12-21, as #2428 cleaned up the held engine, and D18 on
-2026-12-27, before #2489 gave it stop conditions. They are listed at the end
+its cases, D17 on 2026-12-21, as #2428 cleaned up the held engine, D18 on
+2026-12-27, before #2489 gave it stop conditions, and D19 and D20 on 2026-12-29,
+before #2060 makes it the default. They are listed at the end
 with the options not taken. A guarantee that rests on one names it.
 
 This page states what the integrator owes. It does not describe what the engine
@@ -588,9 +589,11 @@ that far away too (#2428).
    holds, the run ends at this instant, on a row that reports that state.
 
 Where the result depends on the order of two crossings at one instant, a column
-that moves one of them has no derivative there, and the run owes its refusal
-(D12). Where the order does not matter, as in the additive pair of
-`coincident_sum`, it owes the answer. Two instants a double apart are D2's.
+that moves one of them has no derivative there. Where both instants are known
+from the time alone, the run owes the one-sided derivative for the parameter
+increasing, and a warning (D20). Elsewhere it owes the column's refusal (D12).
+Where the order does not matter, as in the additive pair of `coincident_sum`, it
+owes the answer. Two instants a double apart are D2's.
 Where step 3 draws the order of events tied in priority, a run's columns are the
 derivatives of the result that its draw gives.
 
@@ -605,7 +608,8 @@ whose `τ` differ are refused. No code handles two instants a double apart:
 #1627 and #2003 appear only as the suite's marks.
 
 **Checked by.** `coincident_sum` (#2003, #1646, #1799), `coincident_and` (a
-refusal owed at the tie, and one permitted a double from it), `coincident_state`
+one-sided value at the tie, D20, and a refusal permitted there and a double from
+it), `coincident_state`
 (a refusal owed at `th1 = th2`), `switch_event` (#2004, #1646; a refusal owed at
 `te = c`), `event_touch_tie` (#1618: a refusal owed at `tau = 2.5`, and the run
 returns a value), `event_double_apart` (#1627: two events a double apart share
@@ -979,7 +983,8 @@ the narrower classes below (D12).
 
 | where | owed or permitted | class (code) | guarantee | cases |
 |---|---|---|---|---|
-| a column at a tie whose order decides the result, or a switch time on a table's kink | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5, G7 | `coincident_and`, `coincident_state`, `switch_event`, `event_touch_tie` (#1618: it returns a value), `table_kink_switch_time` (#1797: it returns -0.875), `joint_pair` (returned, #2055), `state_event_tie` and `state_time_and` (returned on 4 of 480 step sequences at rtol 1e-12, on the 4-row and aligned grids, #2093) |
+| a column at a tie whose order decides the result, where one of the crossings is of the state or an event's (*narrowed 2026-12-29, #2060*) | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5, G7 | `coincident_state`, `switch_event`, `event_touch_tie` (#1618: it returns a value), `joint_pair` (returned, #2055), `state_event_tie` and `state_time_and` (returned on 4 of 480 step sequences at rtol 1e-12, on the 4-row and aligned grids, #2093) |
+| a column at a tie of switch times whose order decides the result, or of a switch time on a table's kink, which has a one-sided value (D20) (*added 2026-12-29, #2060*) | permitted, on today's engine | `SensitivityRefusedForParametersError` | G5, G7 | `coincident_and`, `table_kink_switch_time` (#1797: today's engine returns -0.875, which is neither side) |
 | a column of a parameter at a kink of a crossing time, where the comparison that picks the time's closed form holds with its two sides equal: `time() > max(c, e)` at c = e, or `(time() - c)·(time() - e) > 0` at c = e, a double root with two crossings on one side and none on the other | owed | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), D12 | G5 | none yet in the suite; the held engine's tests hold both (#2052). Today's engine refuses every column of the run (`SensitivityUnsupportedError`) |
 | a column of a grazing jump that it moves (`ġ⁻` zero) | owed | `SensitivityRefusedForParametersError`, D12 | G5 | `graze_exact` (its columns are returned today, or refused as come to rest: #2079) |
 | a column of a jump at the edge of a slide that it moves (`ġ⁺` zero) | permitted | `SensitivityRefusedForParametersError` | G5 | none yet |
@@ -1119,8 +1124,8 @@ double apart, the triangles' corners and a crossing that lands on an output time
 ## Decisions
 
 The maintainer took D1 to D13 on 2026-11-29, D15 and D16 on 2026-11-30, D14 on
-2026-12-04 and D17 on 2026-12-21, each as proposed, and D8 as (b) once the
-corpora were counted.
+2026-12-04, D17 on 2026-12-21, D18 on 2026-12-27 and D19 and D20 on 2026-12-29,
+each as proposed, and D8 as (b) once the corpora were counted.
 The options not taken stay listed with each, and why.
 
 **D1. What a row exactly on a crossing reports** (G6). At a row on a jump whose
@@ -1185,8 +1190,8 @@ has not reached.
   there.
 
 *Decided: (a)* for time crossings and fixed-time events, whose doubles are
-exact, with the refusal an ulp from a tie still permitted where the column has no
-value at the tie (`coincident_and`). State crossings within the root finder's
+exact, with the refusal an ulp from a tie still permitted where the column has two
+sides at the tie (`coincident_and`). State crossings within the root finder's
 tolerance stay one instant. Under (a), #1627 (two events a double apart share one
 stop) and #2003 (the row on one carries the other's jump) stay bugs. Under (b),
 #2003's row is right and its marks come out, and #1627's case is the one that is
@@ -1427,7 +1432,8 @@ plain `SimulationError` by its code). Options:
   type;
 - (b) only the base class owed; the subclass left to the engine.
 
-*Decided: (a).*
+*Decided: (a).* *Changed 2026-12-29 (#2060):* a column at a tie of switch times is
+no longer refused; see D20.
 
 **D13. A state on a surface that more than one solution leaves** (G9's sixth
 case), at the start or where an event leaves it: both flows carry it away, or one
@@ -1724,6 +1730,48 @@ more than 5 of its crossings.
 
 `test_held_crossings_without_a_restart.py` holds (a). Its jumps, from 1e-15 to 1e-3
 of a flow, are each compared with the exact answer.
+
+**D20. A column at a tie of switch times** (G5, G7). A delay is often a fitted
+parameter whose lower bound is 0: a phase that begins `d` after the one before it,
+or a rate that turns on `lag` after a dose. At `d = 0` two switch times are one
+instant. Raising d parts them, and lowering d puts them in the other order. Where
+the order matters, the solution has a kink in d there: its slope for d increasing is
+one number, and its slope for d decreasing is another. D12 refuses such a column, so
+a gradient-based fit whose delay starts on its bound, or reaches it, stops with an
+error. Options:
+- (a) the refusal, as at any tie (D12);
+- (b) a one-sided derivative and a warning, in the direction that delays the
+  parameter's own crossing past the other, as today's engine gives (#1822). With
+  `t0 - d` in place of `t0 + d` that is d decreasing, which the bound rules out;
+- (c) a one-sided derivative and a warning, always for the parameter increasing.
+
+*Decided: (c)* (2026-12-29, #2060), wherever the instants are known from the time
+alone. The run returns the derivative for the parameter increasing, warns
+(`OneSidedSensitivityWarning`, code `sens.one_sided`), and lists the column in
+`Result.one_sided_sensitivities`. A column whose two sides are equal is an ordinary
+derivative and is not listed. This covers:
+- switch times that fall together, whether they are read on `time`, on a clock that
+  runs at a constant rate, or as the steps of a table over either one;
+- a switch time on the run's start, as with `time >= lag` at lag = 0 in a run from 0.
+  A larger lag puts the crossing inside the run. A smaller one puts it before the
+  start, where it changes nothing. A run with `carry_sensitivities=True` that starts
+  where the last run ended goes on from that run, which made the jump already, so it
+  does not make the jump again;
+- a switch time on the event that sets it, as with `time >= P + lag` at lag = 0 where
+  the event writes `P = time`. A parameter that moves the event moves the switch with
+  it, and its column is an ordinary derivative.
+
+These stay refused (D12):
+- a tie with a crossing of the state, whose instant is known only to the run's own
+  accuracy (D15);
+- a tie of an event with a switch, or with another event, that the column parts, and
+  an event on the run's start that the column moves off it;
+- a time that one comparison works out from two, such as `time > max(c, e)` at c = e.
+
+Today's engine keeps (b) for the ties it can read and refuses the rest. In the second
+and third cases above it returns 0 for the column, with no warning.
+
+`test_held_one_sided_columns.py` holds (c), against exact slopes.
 
 ## What no case checks yet
 

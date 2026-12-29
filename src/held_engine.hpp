@@ -176,7 +176,7 @@ class ColumnsHost {
                                              const std::vector<int> &no_tau) = 0;
 
     // Notes that `columns` have one slope at the instant `t` for their parameter increasing and
-    // another for it decreasing, and carry the first from there on (contract D12).
+    // another for it decreasing, and carry the first from there on (contract D20).
     virtual void note_one_sided(double t, const std::vector<int> &columns) = 0;
 
     // ── Rooted surfaces (issue #2055) ───────────────────────────────────────

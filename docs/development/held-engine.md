@@ -740,14 +740,47 @@ the groups, in both orders a column can move them in (τ ascending, the
 parameter raised, and descending, lowered). Where the two agree to within
 their rounding, the order does not matter and the column takes the result:
 `if(time()>c,k1,0) + if(time()>e,k2,0)` at c = e jumps c's column by −k1 and
-e's by −k2. Where they differ, the order decides the result and the column has
-no derivative there (D12): `if(time()>c,1,0)*if(time()>e,k1,0)` at c = e turns
-on at max(c, e). Those columns are refused with
-`SensitivityRefusedForParametersError` (`sens.refused_for_parameters`), naming
-the instant and the columns; the others may be run without them. A switch time
-on a table's step (`table_kink_switch_time`) is the same case: the gate and the
-table's step cross together at tau = 3, and dY/dtau differs on either side, so
-tau's column is refused there.
+e's by −k2. Where they differ, the order decides the result, and the column has
+one slope for its parameter increasing and another for it decreasing:
+`if(time()>c,1,0)*if(time()>e,k1,0)` at c = e turns on at max(c, e). Where every
+flip is a scheduled crossing, the column takes the first of the two, that of the
+ascending order, and the run notes it (`ColumnsHost::note_one_sided`), warns
+(`OneSidedSensitivityWarning`) and lists it in `Result.one_sided_sensitivities`
+(D20). A switch time on a table's step (`table_kink_switch_time`) is the same case:
+the gate and the table's step cross together at tau = 3, and tau's column is the
+slope for tau increasing. Where a state crossing or an event is among them, the
+column is refused (D12) with `SensitivityRefusedForParametersError`
+(`sens.refused_for_parameters`), naming the instant and the columns; the others may
+be run without them.
+
+**A switch time on the run's start** (D20). `if(time() >= lag, k, 0)` at lag = 0 is
+on from the first instant of a run from 0. A larger lag turns it on later, inside
+the run, and a smaller one turns it on before the start, where it changes nothing.
+So the plan lists each slot that crosses on the start and that some column moves
+(`HeldPlan::start_jumps`), with the value it has before the crossing. Once the first
+row is taken, the run jumps the columns there (`Loop::jump_at_start`): the two orders
+are composed as at any instant, but a τ below 0 counts as 0 where the parameter
+increases, and one above 0 where it decreases (`FlipsAt::kStart`). A run that carries
+its columns on from the last one, and starts at the time that run ended
+(`pending_sensitivity_seed_time`), makes no such jump: the last run made it on its
+last row. One that starts at another time, as a measurement from 0 after an
+equilibration to 400 does, begins a clock of its own, and makes it.
+
+**A switch time on the event that sets it** (D20). After `at (D > 1): P = time`, a
+condition `time >= P + lag` at lag = 0 crosses at the event's own instant. The replan
+there finds the crossing on its own start, for the switches the event moves
+(`Planner._add_start_jumps`), and the columns jump at it after the event's own jump
+(`Loop::jump_late`). There a τ is counted from the event's: a column that moves the
+event moves the switch with it, by the same τ, and has nothing to jump, while lag's
+moves the switch alone and is one-sided. A replan with columns looks for its crossings
+from a double before its start, so that one pass finds these as well.
+
+A column that moves an *event* off either place is refused: a trigger that turns on the
+run's start (`Planner._refuse_start_crossings`), or on the event that sets its time
+(`HeldPlan::start_triggers`). Whether a trigger turns there is asked of the trigger
+itself, just before the start, on it and just after it, at the state there. So
+`S*(time >= lag) > 0.01` at lag = 0 is refused where S is 1, and is not where S is 0
+and the condition does not hold on either side.
 
 A crossing time with no derivative in a column is refused the same way, with
 τ NaN in the plan. The schedule says where (`ScheduledCrossing.kinks`): where
@@ -765,7 +798,8 @@ with that column's τ NaN. Two crossings of one switch at one instant whose τ
 differ are folded into one by the schedule, with those columns NaN. At a tie,
 today's engine refuses every column of the run (`SensitivityUnsupportedError`);
 off it, it runs them, declining its analytic sensitivity right-hand side for
-`max` and `min` with a warning.
+`max` and `min` with a warning. These columns stay refused here too (D20): one
+crossing with two forms has no order to compose.
 
 A state that comes to rest on an event's threshold crosses it by the solver's
 error, at a time with no derivative either: V decays to 0, and `at (V < 0): V =

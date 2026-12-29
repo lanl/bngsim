@@ -202,11 +202,17 @@ def test_points_amici_does_not_run_are_named_by_their_kind():
     case = BY_NAME["diffrax_gaussian"]
     p = next(p for p in case._product() if p.engine == "diffrax")
     assert "diffrax" in A.point_out(case, p)
-    case = BY_NAME["coincident_and"]
+    case = BY_NAME["coincident_state"]
     owed = [
         p for p in case._product() if case.reference.owed(case.values(p.row), p.sens) is not None
     ]
     assert owed and all("owes a refusal" in A.point_out(case, p) for p in owed)
+    case = BY_NAME["coincident_and"]
+    permits = {p: case.reference.permitted(case.values(p.row), p.sens) for p in case._product()}
+    sided = [p for p, permit in permits.items() if permit is not None and permit.one_sided]
+    assert sided and all("one-sided" in A.point_out(case, p) for p in sided)
+    ulp_off = [p for p, permit in permits.items() if permit is not None and not permit.one_sided]
+    assert ulp_off and all(A.point_out(case, p) is None for p in ulp_off)
     assert A.point_out(BY_NAME["step_time"], point(1e-6, Uniform(4))) is None
     # A compiled twin repeats its ode point on another of bngsim's backends.
     case = BY_NAME["step_state"]
@@ -810,20 +816,20 @@ def test_a_selection_without_amici_is_restricted_by_point_kind_and_by_case(monke
     monkeypatch.setattr(A, "coverage", coverage)
     kept, cover = A.restrict(rows, log=lambda m: None)
     case = BY_NAME["coincident_and"]
-    owed = {
+    sided = {
         case.key(p)
         for p in case._product()
-        if case.reference.owed(case.values(p.row), p.sens) is not None
+        if (permit := case.reference.permitted(case.values(p.row), p.sens)) and permit.one_sided
     }
     tfun = {
         BY_NAME["table_index_function"].key(p) for p in BY_NAME["table_index_function"]._product()
     }
-    assert set(cover["points_out"]) == owed | tfun
+    assert sided and set(cover["points_out"]) == sided | tfun
     assert all(
         v.startswith("case out: no tfun") for k, v in cover["points_out"].items() if k in tfun
     )
     kept_keys = {case.key(p) for c, _, pts in kept.values() for p in pts}
-    assert kept_keys == {case.key(p) for p in case._product()} - owed
+    assert kept_keys == {case.key(p) for p in case._product()} - sided
     assert sorted(built) == ["coincident_and", "table_index_function"]
 
 

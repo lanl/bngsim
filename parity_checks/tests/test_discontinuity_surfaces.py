@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import warnings
 
 import _closed_forms as CF
 import _sweep as S
@@ -95,6 +96,30 @@ FD_ROWS = [
 def test_each_column_is_the_derivative_of_its_species(name, over, cols):
     cf, p = _row(name, **over)
     _fd_check(cf, p, cols)
+
+
+@pytest.mark.parametrize(
+    ("name", "tie", "cols"),
+    [("coincident_and", {}, C.AND_COLS), ("table_kink_switch_time", {"tau": 3.0}, ("tau",))],
+)
+def test_a_one_sided_column_is_the_slope_for_its_parameter_increasing(name, tie, cols):
+    """At a tie of switch times (the contract's D20): the step up gives the reference's column,
+    and the step down another."""
+    cf, p = _row(name, **tie)
+    permit = cf.permitted(p, cols)
+    assert permit.one_sided and cf.owed(p, cols) is None
+    t = _times(cf, p)
+    x, got = cf.fn(dict(p), t, "right")
+    kinked = 0
+    for q in cols:
+        h = 1e-6 * p[q]
+        up, down = (cf.fn(dict(p, **{q: p[q] + d}), t, "right")[0] for d in (h, -h))
+        for s in x:
+            above, below = (np.asarray(up[s]) - x[s]) / h, (np.asarray(x[s]) - down[s]) / h
+            col = np.broadcast_to(np.asarray(got.get((s, q), 0.0), float), t.shape)
+            np.testing.assert_allclose(col, above, rtol=1e-4, atol=1e-6, err_msg=f"d{s}/d{q}")
+            kinked += np.abs(above - below).max() > 0.1 * np.abs(above).max() > 0
+    assert kinked >= 1
 
 
 # ── Each closed form against its spec integrated branch by branch ───────────
@@ -298,15 +323,6 @@ def test_a_record_of_a_case_whose_reset_changed_is_stale():
     ("name", "tie", "near", "far", "cols", "rates", "flat"),
     [
         (
-            "coincident_and",
-            {},
-            {"c2": UP},
-            {"c2": 25.0 + 1e-9},
-            C.AND_COLS,
-            C.AND_RATES,
-            ({"d1": 0.0},),
-        ),
-        (
             "coincident_state",
             {},
             {"th2": math.nextafter(3.0, 0)},
@@ -325,7 +341,7 @@ def test_a_record_of_a_case_whose_reset_changed_is_stale():
             ({"k1": 0.1}, {"d": 0.0}),
         ),
     ],
-    ids=["and", "state", "switch_event"],
+    ids=["state", "switch_event"],
 )
 def test_a_tie_owes_the_refusal_of_its_columns_and_an_ulp_from_it_permits_one(
     name, tie, near, far, cols, rates, flat
@@ -348,6 +364,18 @@ def test_a_tie_owes_the_refusal_of_its_columns_and_an_ulp_from_it_permits_one(
     for kink_free in flat:
         assert cf.owed(at(**tie, **kink_free), cols) is None
         assert cf.permitted(at(**near, **kink_free), cols) is None
+
+
+def test_a_tie_of_switch_times_owes_nothing_and_permits_a_refusal_there_and_an_ulp_from_it():
+    cf = CF.coincident_time(True)
+    tie = {"k0": 0.1, "d1": 0.2, "c1": 25.0, "c2": 25.0}
+    for p, one_sided in ((tie, True), (dict(tie, c2=UP), False), (dict(tie, c1=DOWN), False)):
+        permit = cf.permitted(p, C.AND_COLS)
+        assert cf.owed(p, C.AND_COLS) is None and permit.one_sided is one_sided
+        assert permit.refusal == CF.TIE_REFUSAL
+        assert cf.permitted(p, C.AND_RATES) is None and cf.permitted(p, ()) is None
+        assert cf.permitted(dict(p, d1=0.0), C.AND_COLS) is None
+    assert cf.permitted(dict(tie, c2=25.0 + 1e-9), C.AND_COLS) is None
 
 
 def test_the_additive_pair_owes_and_permits_nothing_at_its_tie():
@@ -379,6 +407,41 @@ def test_a_permitted_refusal_passes_and_says_so_in_its_subclass():
     row = S.run_point(case, point(1e-8, Uniform(31), C.SE_COLS, te=UP), strict=True)
     assert row.outcome == "PASS" and row.subclass == "refused:SensitivityRefusedForParametersError"
     assert "refused as permitted" in row.note
+
+
+@pytest.mark.parametrize(
+    ("name", "p"),
+    [
+        ("coincident_and", point(1e-8, Uniform(31), C.AND_COLS)),
+        ("table_kink_switch_time", point(1e-8, Uniform(31), ("tau",), tau=3.0)),
+    ],
+)
+def test_a_one_sided_column_is_judged_and_must_come_with_its_warning(name, p, monkeypatch):
+    held = S.Options(sim={"switches": "held"})
+    case = BY_NAME[name]
+    row = S.run_point(case, p, strict=True, options=held)
+    assert (row.outcome, row.subclass) == ("PASS", None), row.note
+    assert row.extra["warnings"] == ["OneSidedSensitivityWarning"]
+    # The other side is a wrong answer.
+    ref = case.reference
+
+    def other_side(q, t, side):
+        x, cols = ref.fn(q, t, side)
+        return x, {k: v * 0.5 for k, v in cols.items()}
+
+    wrong = dataclasses.replace(case, reference=dataclasses.replace(ref, fn=other_side))
+    assert S.run_point(wrong, p, options=held).outcome == "DIFF"
+    # So is the right one with no warning.
+    execute = S.execute
+
+    def silent(*args, **kwargs):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return execute(*args, **kwargs)
+
+    monkeypatch.setattr(S, "execute", silent)
+    row = S.run_point(case, p, options=held)
+    assert row.outcome == "DIFF" and "OneSidedSensitivityWarning" in row.note
 
 
 def _permitting(case, refusal="SensitivityUnsupportedError", scale=1.0):
