@@ -779,8 +779,10 @@ two of them, and the slope for a shorter delay in the last. If a fitted switch t
 reach one of these places, use `switches="held"`, or keep its bound a little away from
 that value.
 
-Three things to know when you read the result:
+Four things to know when you read the result:
 
+- Each run lists what it met itself. If you run a protocol in parts, with
+  `carry_sensitivities=True`, look at the list of every part.
 - A row exactly on a switch time reports the values just after the switch, and their
   slopes.
 - Two times that are equal on paper can differ in the last digit, as `0.1 + 0.2` and

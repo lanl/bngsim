@@ -2641,8 +2641,10 @@ class Result:
         and for a result that did not come from one (loaded from a file, sliced
         or stacked). A result cut short by a stop condition, or stitched from
         :meth:`Simulator.compute_all_sensitivities`' chunks, keeps the entries
-        of the runs it was made from. A :class:`bngsim.OneSidedSensitivityWarning` is raised for
-        each entry when the run returns.
+        of the runs it was made from. A run with ``carry_sensitivities=True`` lists
+        its own instants, not those of the runs before it. A
+        :class:`bngsim.OneSidedSensitivityWarning` is raised for each entry when
+        the run returns.
         """
         return [(t, dict(columns)) for t, columns in self._one_sided_sensitivities]
 
