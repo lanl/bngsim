@@ -120,6 +120,9 @@ struct CanonForm {
   // arbitrary but deterministic: interchangeable molecules are
   // interchangeable, so which one lands first cannot be observed.
   std::vector<int> mol_order;
+
+  // INFORMATIONAL — leaves the search rendered, 0 on the fast path.
+  long leaves = 0;
 };
 
 // Canonicalize a complex: 1-WL color refinement, the all-distinct fast

@@ -222,7 +222,15 @@ The runtime severity model is two-level:
     a thousandth of the run, and the rest is integrated exactly. A pulse
     narrower than about a third of a panel can still fall between two
     nodes and go unseen, so a model built on such pulses wants a run, or
-    a `simulate` segment, short enough that its panels resolve them. Holding
+    a `simulate` segment, short enough that its panels resolve them, or a
+    `set_max_clock_step` that is. That limit makes each `simulate` or
+    `step_to` cost some thousand panels, however short it is;
+    `set_max_clock_step` can lengthen the panels too, for a session cut
+    into many short calls. A model whose clock-driven rates all move along
+    a line between events (`k*time()`, `k*(t0-time())*Obs(x)`) has no
+    limit, since it hides nothing between two nodes (issue #222). A panel
+    that meets a negative rate ahead is shortened, and the run is refused
+    only if the clock gets there with the rate still negative. Holding
     the rate is exact only for a rate that cannot move without an event.
     A rate that is 0 at the start (`k*time()`) was taken as an absorbing
     state and never fired, and one that was merely small when held
@@ -531,7 +539,7 @@ The runtime severity model is two-level:
   <Parameter id="LT" type="Constant" value="1806.6422" expr="((AT_nM*1e-9)*NA)*V_sim"/>
   ```
 
-  Load-time resolution reads `value`, because that is what NFsim reads
+  A loaded parameter is `value`, because that is what NFsim reads
   and BNG2 does not always write the two to the same precision (`NA`
   comes out as `value="6.0221408e+23"` against `expr="6.02214076e23"`).
   The override cascade reads `expr`, because a collapsed number
@@ -548,6 +556,24 @@ The runtime severity model is two-level:
   Consequence worth stating plainly: a derived parameter *is*
   overridable even though BNG2 emitted its `value` as a literal. That
   was not true before 3.7.0 — see the issue #23 entry in the changelog.
+
+- **The cascade works from full values, as BNG2 does** (issue #267). BNG2
+  writes `third 1/3` as `value="0.33333333" expr="1/3"`, and works what
+  derives from it out from 1/3. So does the cascade: after
+  `set_param("big", 1e9)`, `1+(third-2*sixth)*big` is 1. Up to 3.15.1 it
+  worked from the eight digits, and gave -9. `get_parameter("third")` is
+  still 0.33333333 while no override moves it, and setting it to that number
+  moves nothing.
+
+- **Functions, energy patterns and Arrhenius rates read the full values too,
+  with or without an override** (issue #269). With `big` at 1e9, a function
+  `100+(third-2*sixth)*big` is 100 and `if(third*3==1,100,10)` is 100, as in
+  BNG2's own simulators. Up to 3.15.1 they were 90 and 10. NFsim reads the
+  eight digits, so it still gives those, and the two can differ in a model
+  where the rounding matters. So does a table function read at a parameter,
+  and `evaluate_expression`: `third*3 == 1` is 1 there, though
+  `get_parameter("third")` is 0.33333333. Rate constants and seed amounts are
+  the numbers in the XML, which BNG2 has worked out from the full values.
 
 - **The cascade reads `expr` as BNG2 writes it.** BNG2.pl accepts
   operators that ExprTk, which evaluates RuleMonkey's expressions, refuses
@@ -582,37 +608,58 @@ The runtime severity model is two-level:
   the same `set_params` call. Before, it kept its loaded value without a
   word.
 
-- **So is one that reaches a parameter whose `expr` did not give its
-  `value`** (issue #258). BNG2.pl and ExprTk can read one text differently.
-  In BNG2 2.9.6 a zero written `0.0` counts as true, so with `x 0.0` and
-  `c 5` it writes `value="5" expr="if(x,c,7)"`, and ExprTk's value of the
-  text is 7. In 2.9.5 and earlier `x && y` is the value of `y`, and in 2.9.6
-  and ExprTk it is 1. RuleMonkey cannot tell what an override of `c` makes of
-  such a parameter, so it refuses one:
+- **A condition is read as BNG2.pl reads it** (issue #270). BNG2 works a
+  parameter out in Perl, where a zero counts as false only if it is written
+  `0`. With `x 0.0` and `c 5` it writes `value="5" expr="if(x,c,7)"`, and
+  ExprTk's value of the text is 7. The cascade counts such an `x` as true in
+  the condition of an `if`, beside `&&` and `||`, and after `!`: after
+  `set_param("c", 4)` the parameter is 4, as in BNG2. So is a zero that
+  comes from `x` through another parameter, such as `y x`, `y if(a,x,1)` or
+  `y min(x,c)`. `x*1` and `-x` are numbers, and false.
+
+  This is so in a parameter only. BNG2's own simulators and NFsim take 0.0
+  for false in a function, and so does RuleMonkey. And an override to the
+  value a parameter is loaded with moves nothing, so `set_param("x", 0)`
+  leaves `x` true, where `setParameter("x",0)` in BNG2 makes it false.
+
+  In BNG2 2.9.4 and 2.9.5 `x && y` is the value of `y`, and in other versions
+  it is 1. The cascade follows whichever gives the `value` in the XML. Where
+  both do, because `y` is 1 at load, it goes by the version BNG2 names in the
+  comment at the top of the XML, and takes 1 if there is none.
+
+- **An override that reaches a parameter whose `expr` does not give its
+  `value` is refused** (issue #258). RuleMonkey cannot tell what the override
+  makes of it. Mostly the `value` or the `expr` was edited by hand, as in
+  `value="5" expr="c+2"` with `c 5`:
 
   ```
-  parameter 'p' (if(x,c,7)) depends on an overridden parameter and cannot be worked out: at the loaded parameters its expression gives 7 in RuleMonkey, and the XML has value="5" (override it as well to say what it is)
+  parameter 'p' (c+2) depends on an overridden parameter and cannot be worked out: at the loaded parameters its expression gives 7 in RuleMonkey, and the XML has value="5" (override it as well to say what it is)
   ```
 
-  Before, `p` stayed at 5. Writing the zero as `0`, or the second case as
-  `if(a>1,c,0)`, avoids the refusal. Two comparisons decide:
+  Two rules decide:
 
-  - Worked out as BNG2 does it, from the full values of the parameters it
-    reads, the expression has to give the eight digits of `value`.
-  - Worked out from the loaded, rounded values, which is what the cascade
-    has, it has to give `value` to 1 part in 10,000. A condition such as
-    `third*3 == 1` is true of 1/3 and false of the 0.33333333 in the XML.
+  - Worked out from the full values of the parameters it reads, the
+    expression has to give the eight digits of `value`, or miss them by no
+    more than the last digit of a double does: `1-f^2-2*f*(1-f)-(1-f)^2` can
+    be 0 in one and 1e-16 in the other.
+  - A parameter that is refused is known to its eight digits only. One that
+    reads it, such as `p^9`, has to agree to 1 part in 10,000. What reads it
+    is worked out from those digits, a function too, so one that magnifies
+    their rounding, such as `1+(p-c/3)*1e9`, is off by as much and is not
+    refused. Set `p` to its full value to avoid that.
 
   In 39,580 parameters from 1,589 models the first comparison is never off by
-  more than the rounding of the eighth digit, and the second by at most 2
-  parts in 100,000. Both are made at the loaded values, so a difference that
-  happens not to show there is not found: `if(x && z, c, 7)` with `x 0.0` and
-  `z 0` is 7 for both, and after `set_param("z", 1)` it is `c` for BNG2 2.9.6
-  and 7 here.
+  more than the rounding of the eighth digit. Both are made at the loaded
+  values, so a difference that happens not to show there is not found.
 - **The operators are respelled in `expr` only.** In a function, an energy
   pattern or a `value` attribute, `**`, `!`, `~` and `~=` are refused with
   an error. BNG2.pl's own ODE solver and NFsim refuse them in a function
   too. Write `^`, `if(x,0,1)` and `!=` there.
+- **A number such as `1D3` is refused everywhere.** BNG2 takes D, F and G
+  for the exponent marker of a number, and copies it into the XML as it is
+  written. ExprTk reads `1D3` as 1 times a parameter `D3`, and `2F-5` as 2
+  times `F`, less 5. Up to 3.15.1 a function ran so where the model has such a
+  parameter. BNG2.pl itself takes `1D3` in a parameter as 1. Write `1E3`.
 - **`-2^k` is `(-2)^k` in a function and an energy pattern too** (issue
   #261). BNG2 2.9.3 leaves out those brackets everywhere, and writes a
   negated power as `-(2^k)`, so the text has one meaning. Up to 3.15.0
@@ -674,7 +721,8 @@ The runtime severity model is two-level:
   molecule as a copy of the species as BioNetGen identifies species: it
   carries no bond, not even one between two of its own components, and
   components that share a name hold the seed's states in any order, so
-  `C(s~1,s~0)` counts toward `$C(s~0,s~1)` (issue #191).
+  `C(s~1,s~0)` counts toward `$C(s~0,s~1)` (issue #191). It costs an event
+  no more for a species of 100,000 copies than for one of ten (issue #217).
 - `add_molecules(type_name, count)` for live perturbation between
   segments of a stateful session. If the change makes a rate negative, NaN
   or infinite, the call throws and the session ends, as for the

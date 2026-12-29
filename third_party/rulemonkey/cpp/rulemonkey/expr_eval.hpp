@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // BNGL math-expression support for RuleMonkey.
@@ -118,6 +119,21 @@ std::string strip_slot_call_args(const std::string& expr,
 // integration node.
 bool reads_clock(const std::string& compiled, bool bare_t_is_clock, bool bare_time_is_clock);
 
+// How the value of `compiled` moves with the clock, all else held (issue
+// #222).  A function takes the most of what it reads.
+enum class ClockShape {
+  Constant,
+  Affine, // a + b*time(): nothing happens between two times but a line
+  Other,  // anything else, and any text this does not read
+};
+
+// The same text as for reads_clock.  `shape_of` answers for a name alone or
+// before an argument list that is not a builtin's: Constant for a parameter or
+// an observable, Affine for a bare name that is the clock.  `time()` needs no
+// answer.
+ClockShape clock_shape(const std::string& compiled,
+                       const std::function<ClockShape(const std::string&)>& shape_of);
+
 // What a rate law is made of, for the loader to see which tag each part reads
 // (issue #183).  RM prices a local rate law as one factor per reactant
 // pattern, each read at one molecule or complex, and a rate law that reads
@@ -199,6 +215,39 @@ std::string rename_call_args(const std::string& expr,
 // has a parameter D3.
 std::string respell_bng2_operators(const std::string& expr);
 
+// One way BNG2.pl may have read a parameter's `expr=`, respelled.
+struct Bng2Reading {
+  std::string value;
+  // What a condition makes of that value, not 0 for true.  "" where that is
+  // whether it is 0.
+  std::string truth;
+};
+
+// The ways BNG2.pl may have read the same `expr=`, most likely first (issue
+// #270).  BNG2 works it out in Perl, where a condition is false for the text
+// `0` alone.  A zero written any other way, `0.0` say, counts as true, also
+// where it comes from another parameter, or through an `if`, a `min` or a
+// `max`.  `carriers` names those parameters that may hold one, and gives for
+// each the name of a variable with what a condition makes of it.
+//
+//   1. so read: `if(0.0,c,7)` is `if(1,c,7)`, and `if(x,c,7)` is
+//      `if(x_truth,c,7)` for a carrier x;
+//   2. so read, with the `a && b` of BNG2 2.9.4 and 2.9.5, which gives b where
+//      it is true and not 1.  With `and_gives_last`, for XML that says it is
+//      from one of those, this comes first;
+//   3. with every 0 false, as ExprTk has it.
+//
+// Those that give the same value are given once.  Throws as
+// respell_bng2_operators does.
+std::vector<Bng2Reading> bng2_readings(const std::string& expr,
+                                       const std::unordered_map<std::string, std::string>& carriers,
+                                       bool and_gives_last = false);
+
+// Whether a parameter with this `expr=` may hold a zero that BNG2 counts as
+// true, given the others that may.
+bool may_be_true_zero(const std::string& expr,
+                      const std::unordered_map<std::string, std::string>& carriers);
+
 // A function's or an energy pattern's text, with the last of those respelled
 // and nothing else: `-2^k` becomes `(-2)^k` (issue #261).  The other operators
 // stay for ExprTk to refuse, as BNG2's own simulators refuse them in a
@@ -206,5 +255,18 @@ std::string respell_bng2_operators(const std::string& expr);
 // is.  Throws as respell_bng2_operators does, for a number such as `1D3` in a
 // text that does.
 std::string respell_negative_bases(const std::string& expr);
+
+// `expr` once for each number and each name in it that is not called, with that
+// one multiplied by `factor`: `a-2*a` and "9" give `(a*9)-2*a`, `a-(2*9)*a` and
+// `a-2*(a*9)`.
+std::vector<std::string> scale_each_operand(const std::string& expr, const std::string& factor);
+
+// Throws std::runtime_error, naming the number, if `expr` holds one such as
+// `1D3`, `2F-5` or `1.5g2`.  BNG2 takes D, F and G for exponent markers and
+// copies the number into a function as it is written.  ExprTk multiplies there
+// instead: `1D3` is 1*D3 where the model has a D3, and `2F-5` is 2*F-5 where it
+// has an F.  BNG2.pl itself works out `1D3` as 1.  So the text has no meaning
+// to rely on.
+void refuse_bng2_numbers(const std::string& expr);
 
 } // namespace rulemonkey::expr

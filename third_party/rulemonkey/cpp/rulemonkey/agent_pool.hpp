@@ -34,7 +34,6 @@
 #include <limits>
 #include <locale>
 #include <ostream>
-#include <queue>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -190,6 +189,7 @@ public:
 
     molecules_.reserve(molecules_.size() + mols);
     type_mol_pos_.reserve(molecules_.size() + mols);
+    cx_pos_.reserve(molecules_.size() + mols);
     cx_moves_.reserve(cx_moves_.size() + mols);
     // Sized by the complexes the seed LEAVES, not the one-per-molecule the
     // walk creates before its bonds merge them: a hash map never gives a
@@ -260,6 +260,9 @@ public:
     if (track_cx_edits_)
       cx_edits_.push_back(cx);
     cx_moves_.push_back(mol_id);
+    if (mol_id >= static_cast<int>(cx_pos_.size()))
+      cx_pos_.resize(molecules_.size(), -1);
+    cx_pos_[mol_id] = 0;
 
     if (mol_id >= static_cast<int>(type_mol_pos_.size()))
       type_mol_pos_.resize(molecules_.size(), -1);
@@ -285,7 +288,7 @@ public:
     auto cxit = complex_members_.find(mol.complex_id);
     if (cxit != complex_members_.end()) {
       auto& members = cxit->second;
-      members.erase(std::remove(members.begin(), members.end(), mol_id), members.end());
+      drop_member(members, mol_id);
       if (members.empty()) {
         cxs_died_.push_back(cxit->first);
         cxs_dirty_.erase(cxit->first); // dead complex: drop any pending dirty mark
@@ -364,7 +367,7 @@ public:
     int const cx_b = molecules_[mol_b].complex_id;
 
     if (cx_a != cx_b) {
-      merge_complexes(cx_a, cx_b); // dirties cx_a (keep), evicts cx_b (merged away)
+      merge_complexes(cx_a, cx_b);
     } else {
       // P7: both endpoints already in the same complex — the new bond
       // closes a cycle (|edges| increases by 1, |vertices| unchanged).
@@ -390,10 +393,10 @@ public:
     int const old_cx = molecules_[mol_a].complex_id;
 
     // A bond was removed from old_cx, so its graph (and label) changed.
-    // old_cx always survives remove_bond — mol_a stays in it whether or
-    // not a split occurs — so dirtying it here is unconditional; the
-    // split case additionally dirties the new complex inside
-    // split_complex_if_needed.
+    // old_cx always survives remove_bond, so dirtying it here is
+    // unconditional; a split additionally dirties the new complex, inside
+    // split_complex_if_needed.  On a split either end can be the one that
+    // stays in old_cx: the piece whose search ends first gets the new id.
     mark_cx_dirty(old_cx);
 
     // Check if complex needs splitting
@@ -674,6 +677,10 @@ public:
     // the wholesale cx_label_cache_ clear in Engine::Impl::read_state.
     cxs_dirty_.clear();
     cx_edits_.clear();
+    cx_pos_.assign(molecules_.size(), -1);
+    for (const auto& [cx, members] : complex_members_)
+      for (std::size_t i = 0; i < members.size(); ++i)
+        cx_pos_[members[i]] = static_cast<int>(i);
     // Rebuild type_mol_index (and its position side table, plus the live
     // molecule tally) from loaded molecules
     type_mol_index_.clear();
@@ -891,11 +898,35 @@ private:
                                  " belongs to no molecule but is not on the free-component list");
   }
 
-  void merge_complexes(int cx_keep, int cx_merge) {
+  // Take `mol_id` out of `members`, its complex's list: the last member takes
+  // its place.  Nothing depends on the order of the list.
+  void drop_member(std::vector<int>& members, int mol_id) {
+    int const pos = cx_pos_[mol_id];
+    if constexpr (kPoolIndexSelfCheck) {
+      if (pos < 0 || pos >= static_cast<int>(members.size()) || members[pos] != mol_id) {
+        fprintf(stderr, "[pool_index_selfcheck] cx_pos_ out of step: mol=%d pos=%d members=%d\n",
+                mol_id, pos, static_cast<int>(members.size()));
+        std::abort();
+      }
+    }
+    int const moved = members.back();
+    members[pos] = moved;
+    cx_pos_[moved] = pos;
+    members.pop_back();
+    cx_pos_[mol_id] = -1;
+  }
+
+  // Put complexes `cx_a` and `cx_b`, which a new bond joins, into one.  The one
+  // with more members keeps its id (`cx_a` on a tie) and takes in the other's,
+  // so the cost is the smaller one's size (issue #132).
+  void merge_complexes(int cx_a, int cx_b) {
+    bool const a_stays = complex_members_[cx_a].size() >= complex_members_[cx_b].size();
+    int const cx_keep = a_stays ? cx_a : cx_b;
+    int const cx_merge = a_stays ? cx_b : cx_a;
     auto& keep = complex_members_[cx_keep];
-    auto& merge = complex_members_[cx_merge];
-    for (int const mid : merge) {
+    for (int const mid : complex_members_[cx_merge]) {
       molecules_[mid].complex_id = cx_keep;
+      cx_pos_[mid] = static_cast<int>(keep.size());
       keep.push_back(mid);
       cx_moves_.push_back(mid);
     }
@@ -918,11 +949,70 @@ private:
     }
   }
 
+  // A search over bonds from one end of a removed bond: the molecules found so
+  // far, in the order found, and the next component of theirs to look at.
+  struct PieceSearch {
+    std::vector<int> mols;
+    std::size_t next_mol = 0;
+    std::size_t next_comp = 0;
+    int half_edges = 0; // of the components looked at; a bond has two
+
+    void start(int mol) {
+      mols.assign(1, mol);
+      next_mol = 0;
+      next_comp = 0;
+      half_edges = 0;
+    }
+  };
+
+  // Whether the ends of a removed bond are still connected.  If not, `piece` is
+  // the side (0 or 1) of `piece_search_` that holds one whole piece.
+  //
+  // The two searches take turns, a component at a time, until they meet or one
+  // has nothing left to look at.  So telling two pieces apart costs the size of
+  // the smaller one, however large the other is (issue #132).  By component and
+  // not by molecule, since one molecule can have hundreds of them.
+  bool ends_still_joined(int mol_a, int mol_b, int& piece) {
+    if (search_mark_.size() < molecules_.size())
+      search_mark_.resize(molecules_.size(), 0);
+    search_epoch_ += 2;
+    piece_search_[0].start(mol_a);
+    piece_search_[1].start(mol_b);
+    search_mark_[mol_a] = search_epoch_;
+    search_mark_[mol_b] = search_epoch_ + 1;
+    search_steps_ = 0;
+    for (int side = 1;; side = 1 - side) {
+      PieceSearch& s = piece_search_[side];
+      while (s.next_mol < s.mols.size() &&
+             s.next_comp == molecules_[s.mols[s.next_mol]].comp_ids.size()) {
+        ++s.next_mol;
+        s.next_comp = 0;
+      }
+      if (s.next_mol == s.mols.size()) {
+        piece = side;
+        return false;
+      }
+      ++search_steps_;
+      int const cid = molecules_[s.mols[s.next_mol]].comp_ids[s.next_comp++];
+      int const partner = components_[cid].bond_partner;
+      if (partner < 0)
+        continue;
+      ++s.half_edges;
+      int const neighbor = comp_to_mol_[partner];
+      uint64_t const own = search_epoch_ + static_cast<uint64_t>(side);
+      if (search_mark_[neighbor] == own)
+        continue;
+      if (search_mark_[neighbor] >= search_epoch_)
+        return true; // the other search has been here
+      search_mark_[neighbor] = own;
+      s.mols.push_back(neighbor);
+    }
+  }
+
   void split_complex_if_needed(int mol_a, int mol_b, int old_cx) {
-    // BFS from mol_a within old complex; if mol_b is not reached, split.
-    // P7: also count bonds within mol_a's reachable piece — needed so that
-    // on a split we can redistribute the cycle count across the two pieces
-    // without a second BFS over the other side.
+    // Search from both ends of the bond; if they are not joined any more,
+    // split.  P7: the search also counts the bonds of the piece it finds whole,
+    // which divides the cycle count between the two pieces.
     bool prof_sampled = false;
     std::chrono::steady_clock::time_point prof_t_total_start;
     if constexpr (kRemoveBondProfile) {
@@ -975,28 +1065,9 @@ private:
         prof_t_bfs_start = std::chrono::steady_clock::now();
     }
 
-    std::unordered_set<int> visited;
-    std::queue<int> queue;
-    visited.insert(mol_a);
-    queue.push(mol_a);
-    int piece_a_half_edges = 0; // each bond counted twice (once per endpoint)
-
-    while (!queue.empty()) {
-      int const cur = queue.front();
-      queue.pop();
-      auto& m = molecules_[cur];
-      if (!m.active)
-        continue;
-      for (int const cid : m.comp_ids) {
-        int const partner = components_[cid].bond_partner;
-        if (partner < 0)
-          continue;
-        int const neighbor = comp_to_mol_[partner];
-        ++piece_a_half_edges;
-        if (visited.insert(neighbor).second)
-          queue.push(neighbor);
-      }
-    }
+    int side = 0;
+    bool const joined = ends_still_joined(mol_a, mol_b, side);
+    PieceSearch const& piece = piece_search_[side];
 
     std::chrono::steady_clock::time_point prof_t_bfs_end;
     if constexpr (kRemoveBondProfile) {
@@ -1006,7 +1077,8 @@ private:
             std::chrono::duration_cast<std::chrono::nanoseconds>(prof_t_bfs_end - prof_t_bfs_start)
                 .count();
       }
-      auto he = static_cast<uint64_t>(piece_a_half_edges);
+      auto he = static_cast<uint64_t>(piece_search_[0].half_edges) +
+                static_cast<uint64_t>(piece_search_[1].half_edges);
       remove_profile_.half_edges_sum += he;
       remove_profile_.half_edges_max = std::max(he, remove_profile_.half_edges_max);
       remove_profile_.half_edges_hist[profile_size_bucket(he)]++;
@@ -1014,7 +1086,7 @@ private:
 
     int const old_cycle = cycle_bond_count(old_cx);
 
-    if (visited.count(mol_b)) {
+    if (joined) {
       // Still connected — removed bond was a cycle bond in the surviving
       // complex, so decrement (|edges| dropped by 1, |vertices| unchanged).
       int const new_cycle = old_cycle - 1;
@@ -1044,41 +1116,29 @@ private:
         prof_t_part_start = std::chrono::steady_clock::now();
     }
 
-    // Split: mol_b and its connected component get a new complex.  The
-    // removed bond was a tree edge across the cut, so total cycles across
-    // the two resulting pieces equals the pre-split cycle count.  Piece A's
-    // cycles come from its (edges - vertices + 1); Piece B gets the remainder.
+    // Split: the piece found whole gets a new complex, and the rest keep the
+    // old one.  The removed bond was a tree edge across the cut, so the cycles
+    // of the two pieces add up to the count before it.  The piece's come from
+    // its edges - molecules + 1, and the rest have the remainder.
     int const new_cx = next_complex_id_++;
     mark_cx_dirty(new_cx); // the split-off piece is a brand new complex
-    std::vector<int> new_members;
-    std::vector<int> old_members;
-
-    for (int const mid : members) {
-      if (visited.count(mid)) {
-        old_members.push_back(mid);
-      } else {
-        molecules_[mid].complex_id = new_cx;
-        new_members.push_back(mid);
-        cx_moves_.push_back(mid);
-      }
+    std::vector<int>& new_members = complex_members_[new_cx];
+    new_members.reserve(piece.mols.size());
+    for (int const mid : piece.mols) {
+      drop_member(members, mid);
+      molecules_[mid].complex_id = new_cx;
+      cx_pos_[mid] = static_cast<int>(new_members.size());
+      new_members.push_back(mid);
+      cx_moves_.push_back(mid);
     }
 
-    int const piece_a_edges = piece_a_half_edges / 2;
-    int const piece_a_mols = static_cast<int>(visited.size());
-    int piece_a_cycle = piece_a_edges - (piece_a_mols - 1);
-    piece_a_cycle = std::max(piece_a_cycle, 0);
-    int piece_b_cycle = old_cycle - piece_a_cycle;
-    piece_b_cycle = std::max(piece_b_cycle, 0);
-
-    complex_members_[old_cx] = std::move(old_members);
-    complex_members_[new_cx] = std::move(new_members);
-
-    if (piece_a_cycle > 0)
-      cycle_bond_count_[old_cx] = piece_a_cycle;
+    int const piece_cycle = (piece.half_edges / 2) - (static_cast<int>(piece.mols.size()) - 1);
+    if (old_cycle > piece_cycle)
+      cycle_bond_count_[old_cx] = old_cycle - piece_cycle;
     else
       cycle_bond_count_.erase(old_cx);
-    if (piece_b_cycle > 0)
-      cycle_bond_count_[new_cx] = piece_b_cycle;
+    if (piece_cycle > 0)
+      cycle_bond_count_[new_cx] = piece_cycle;
 
     if constexpr (kRemoveBondProfile) {
       if (prof_sampled) {
@@ -1107,6 +1167,15 @@ private:
   // is not live.  Sized by the molecule arena's high-water mark, so a
   // reused mol_id slot is already addressable.
   std::vector<int> type_mol_pos_;
+  // mol_id -> its slot in complex_members_[its complex], or -1 when the
+  // molecule is not live.
+  std::vector<int> cx_pos_;
+  // Scratch of ends_still_joined.  A molecule is marked with search_epoch_ by
+  // the first search and search_epoch_ + 1 by the second.
+  PieceSearch piece_search_[2];
+  std::vector<uint64_t> search_mark_;
+  uint64_t search_epoch_ = 0;
+  int64_t search_steps_ = 0;
   int active_mol_count_ = 0;
   std::vector<int> free_mol_ids_;
   std::vector<int> free_comp_ids_;
@@ -1201,6 +1270,8 @@ private:
 
 public:
   const RemoveBondProfile& remove_profile() const { return remove_profile_; }
+  // How many components the search after the last bond removal looked at.
+  int64_t last_search_steps() const { return search_steps_; }
 
 private:
   RemoveBondProfile remove_profile_;

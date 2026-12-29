@@ -1,6 +1,7 @@
 #include "expr_eval.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <stdexcept>
 #include <string_view>
@@ -274,6 +275,22 @@ size_t skip_name(const std::string& s, size_t i) {
   return i;
 }
 
+// BNG2 takes D, F and G for the exponent marker of a number too, and ExprTk
+// does not.  Past the exponent so marked at `i`, where skip_number stopped, or
+// npos when there is none.
+size_t skip_bng2_exponent(const std::string& s, size_t i) {
+  if (i >= s.size() || std::string_view("dDfFgG").find(s[i]) == std::string_view::npos)
+    return std::string::npos;
+  size_t const digits = i + 1 < s.size() && (s[i + 1] == '+' || s[i + 1] == '-') ? i + 2 : i + 1;
+  if (digits >= s.size() || !is_digit(s[digits]))
+    return std::string::npos;
+  return skip_name(s, digits);
+}
+
+[[noreturn]] void refuse_number(const std::string& number) {
+  throw std::runtime_error("the exponent of the number '" + number + "' is not marked by e or E");
+}
+
 // The `(` at or after `i` past white space, or npos when something else comes first.
 size_t open_paren_at(const std::string& s, size_t i) {
   while (i < s.size() && is_space(s[i]))
@@ -491,24 +508,50 @@ namespace {
 // Reads a text by the grammar of BNG2's expressions and writes it back with
 // the operators respelled (see respell_bng2_operators).  Everything else,
 // white space included, is copied.
+//
+// With `carriers`, conditions are respelled too (see bng2_readings): each
+// operand is written twice, as the number it is and as what a condition makes
+// of it.
 class Bng2Respeller {
 public:
-  explicit Bng2Respeller(std::string text) : s_(std::move(text)) {}
+  explicit Bng2Respeller(std::string text,
+                         const std::unordered_map<std::string, std::string>* carriers = nullptr,
+                         bool and_gives_last = false)
+      : s_(std::move(text)), carriers_(carriers), and_gives_last_(and_gives_last) {}
 
   // Throws std::runtime_error where the text leaves the grammar.
   std::string run() {
-    std::string out = sequence();
+    Text const out = sequence();
     if (i_ != s_.size())
       fail();
-    return out;
+    if (out.carries)
+      truth_ = out.truth;
+    return out.value;
   }
 
   // Whether anything had to be respelled.
   bool respelled() const { return respelled_; }
   // Whether what run() threw on is a number such as `1D3`.
   bool stopped_at_number() const { return stopped_at_number_; }
+  // What a condition makes of the whole text, where that may be true for a
+  // zero, and "" where it is not.
+  const std::string& truth() const { return truth_; }
 
 private:
+  struct Text {
+    std::string value;
+    std::string truth; // where a condition reads it
+    // Whether the number may be a zero that is true: its text comes through as
+    // it is written.
+    bool carries = false;
+    // For `E!=0`, those three of E: BNG2 writes `E && F` as `(E!=0) and (F!=0)`.
+    std::string tested_value;
+    std::string tested_truth;
+    bool tested_carries = false;
+  };
+
+  static Text plain(const std::string& value) { return {value, value, false, {}, {}, false}; }
+
   [[noreturn]] void fail() const {
     if (i_ >= s_.size())
       throw std::runtime_error("the expression ends too soon");
@@ -536,29 +579,78 @@ private:
     return "";
   }
 
+  static bool is_word(const std::string& op) { return op == "and" || op == "or"; }
+  static bool is_and(const std::string& op) { return op == "and" || op == "&&"; }
+  static bool is_logical(const std::string& op) { return is_word(op) || op == "&&" || op == "||"; }
+
+  // An operand of `and` or `or`, as a condition.
+  std::string condition(const Text& t, bool is_bng2_word) {
+    std::string out = t.truth;
+    if (is_bng2_word && !t.tested_truth.empty())
+      out = "(" + t.tested_truth + "!=0)";
+    respelled_ = respelled_ || out != t.value;
+    return out;
+  }
+
   // Operands and the operators between them, up to the end of the text or to
   // a `)` or `,` of the caller's.
-  std::string sequence() {
-    std::string out;
+  Text sequence() {
+    std::vector<Text> operands;
+    std::vector<std::string> gaps; // before and after each
+    std::vector<std::string> ops;
     for (;;) {
-      out += spaces();
-      out += power_chain();
-      out += spaces();
+      gaps.push_back(spaces());
+      operands.push_back(power_chain());
+      gaps.push_back(spaces());
       std::string const op = binary_operator();
       if (op.empty())
-        return out;
+        break;
       i_ += op.size();
-      out += op == "~=" ? "!=" : op;
+      ops.push_back(op == "~=" ? "!=" : op);
       respelled_ = respelled_ || op == "~=";
     }
+
+    if (ops.empty()) {
+      Text out = std::move(operands.front());
+      out.value = gaps[0] + out.value + gaps[1];
+      out.truth = gaps[0] + out.truth + gaps[1];
+      out.tested_truth.clear();
+      return out;
+    }
+    std::string text;
+    for (size_t k = 0; k < operands.size(); ++k) {
+      std::string const& left = k > 0 ? ops[k - 1] : ops[k];
+      std::string const& right = k < ops.size() ? ops[k] : ops[k - 1];
+      text += gaps[2 * k];
+      text += is_logical(left) && is_logical(right)
+                  ? condition(operands[k], is_word(left) && is_word(right))
+                  : operands[k].value;
+      text += gaps[(2 * k) + 1];
+      if (k < ops.size())
+        text += ops[k];
+    }
+    Text out = plain(text);
+    if (carriers_ != nullptr && ops.size() == 1 && ops[0] == "!=" && operands[1].value == "0") {
+      out.tested_value = operands[0].value;
+      out.tested_truth = operands[0].truth;
+      out.tested_carries = operands[0].carries;
+    }
+    if (and_gives_last_ && std::all_of(ops.begin(), ops.end(), is_and)) {
+      const Text& last = operands.back();
+      bool const tested = !last.tested_truth.empty();
+      out.value = "if(" + text + "," + (tested ? last.tested_value : last.value) + ",0)";
+      out.carries = tested ? last.tested_carries : last.carries;
+      respelled_ = true;
+    }
+    return out;
   }
 
   // An operand and the powers it is raised to.
-  std::string power_chain() {
+  Text power_chain() {
     bool const signed_base = s_[i_] == '-' || s_[i_] == '+';
     // Only `**` and a negative number as the base mark a chain as BNG2's.
     bool bng2_chain = s_[i_] == '-' && i_ + 1 < s_.size() && starts_number(s_, i_ + 1);
-    std::vector<std::string> operands{operand()};
+    std::vector<Text> operands{operand()};
     for (;;) {
       size_t const end = i_;
       spaces();
@@ -572,9 +664,9 @@ private:
       bng2_chain = bng2_chain || op == "**";
       operands.push_back(operand());
     }
-    std::string out = operands.front();
     if (operands.size() == 1)
-      return out;
+      return std::move(operands.front());
+    std::string out = operands.front().value;
     respelled_ = respelled_ || bng2_chain;
     if (bng2_chain && signed_base)
       out = "(" + out + ")";
@@ -584,87 +676,138 @@ private:
         out += ')';
       }
       out += '^';
-      out += operands[k];
+      out += operands[k].value;
     }
-    return out;
+    return plain(out);
   }
 
   // A number, a name, a call or an expression in parentheses, with any unary
   // operator before it.
-  std::string operand() {
+  Text operand() {
     char const c = s_[i_]; // '\0' at the end of the text
     if (c == '-' || c == '+') {
       ++i_;
-      std::string const gap = spaces();
-      return c + gap + operand();
+      std::string const sign = c + spaces();
+      Text out = operand();
+      if (c == '-')
+        return plain(sign + out.value);
+      out.value.insert(0, sign);
+      out.truth.insert(0, sign);
+      out.tested_truth.clear();
+      return out;
     }
     if (c == '!' || c == '~') {
       ++i_;
       spaces();
       respelled_ = true;
       // `if` tests for exactly 0, as BNG2's `!` does.
-      return "if(" + operand() + ",0,1)";
+      return plain("if(" + operand().truth + ",0,1)");
     }
     size_t const start = i_;
     if (starts_number(s_, i_)) {
       i_ = skip_number(s_, i_);
       refuse_exponent_marker(start);
-      return s_.substr(start, i_ - start);
+      std::string const number = s_.substr(start, i_ - start);
+      // No digit but 0 before any exponent.
+      bool const is_zero = number.find_first_not_of("0.") >= number.find_first_of("eE");
+      if (carriers_ != nullptr && is_zero && number != "0")
+        return {number, "1", true, {}, {}, false};
+      return plain(number);
     }
     if (is_name_start(c)) {
       i_ = skip_name(s_, i_);
       size_t const open = open_paren_at(s_, i_);
-      if (open == std::string::npos)
-        return s_.substr(start, i_ - start);
+      if (open == std::string::npos) {
+        std::string const name = s_.substr(start, i_ - start);
+        if (carriers_ != nullptr)
+          if (auto const it = carriers_->find(name); it != carriers_->end())
+            return {name, it->second, true, {}, {}, false};
+        return plain(name);
+      }
       i_ = open;
-      std::string const callee = s_.substr(start, open - start);
-      return callee + in_parentheses(/*is_call=*/true);
+      return call(s_.substr(start, open - start));
     }
-    if (c == '(')
-      return in_parentheses(/*is_call=*/false);
+    if (c == '(') {
+      ++i_;
+      Text out = sequence();
+      if (s_[i_] != ')')
+        fail();
+      ++i_;
+      out.value = "(" + out.value + ")";
+      out.truth = "(" + out.truth + ")";
+      return out;
+    }
     fail();
   }
 
-  // BNG2 takes D, F and G for the exponent marker too, and ExprTk does not.
+  // The number from `start` to the cursor, if it goes on as BNG2's `1D3` does.
   void refuse_exponent_marker(size_t start) {
-    if (i_ >= s_.size() || std::string_view("dDfFgG").find(s_[i_]) == std::string_view::npos)
-      return;
-    size_t const digits = i_ + 1 < s_.size() && (s_[i_ + 1] == '+' || s_[i_ + 1] == '-') ? 2 : 1;
-    if (i_ + digits >= s_.size() || !is_digit(s_[i_ + digits]))
+    size_t const end = skip_bng2_exponent(s_, i_);
+    if (end == std::string::npos)
       return;
     stopped_at_number_ = true;
-    throw std::runtime_error("the exponent of the number '" +
-                             s_.substr(start, skip_name(s_, i_ + digits) - start) +
-                             "' is not marked by e or E");
+    refuse_number(s_.substr(start, end - start));
   }
 
-  // `(` to the `)` that closes it: one sequence, or a call's, any number.
-  std::string in_parentheses(bool is_call) {
+  // The call of `callee` whose `(` is at the cursor.  `if` reads its first
+  // argument as a condition, and what it gives is one of the others as it is.
+  // What `min` and `max` give is one of theirs: of two that tie, Perl's `min`
+  // gives the first and its `max` the last.
+  Text call(const std::string& callee) {
+    bool const is_if = callee == "if";
+    bool const picks = callee == "min" || callee == "max";
+    Text out = plain(callee + "(");
+    std::string picked; // the truth of what they give for the arguments so far
     ++i_;
-    std::string out = "(";
     size_t const start = i_;
     std::string const gap = spaces();
-    if (is_call && s_[i_] == ')') {
+    if (s_[i_] == ')') {
       ++i_;
-      return out + gap + ")";
+      return plain(callee + "(" + gap + ")");
     }
     i_ = start;
-    for (;;) {
-      out += sequence();
+    for (size_t k = 0;; ++k) {
+      Text const arg = sequence();
+      if (is_if && k == 0)
+        respelled_ = respelled_ || arg.truth != arg.value;
+      if (picks && k == 0) {
+        picked = arg.truth;
+      } else if (picks) {
+        std::string next = "if((";
+        next += arg.value;
+        next += callee == "min" ? ")<" : ")>=";
+        next.append(out.value, 0, out.value.size() - 1); // without its last comma
+        next += "),";
+        next += arg.truth;
+        next += ',';
+        next += picked;
+        next += ')';
+        picked = std::move(next);
+      }
+      out.carries = out.carries || (arg.carries && (picks || (is_if && k > 0)));
+      out.value += is_if && k == 0 ? arg.truth : arg.value;
+      out.truth += is_if ? arg.truth : arg.value;
       char const end = s_[i_];
-      if (end != ')' && (end != ',' || !is_call))
+      if (end != ')' && end != ',')
         fail();
       ++i_;
-      out += end;
-      if (end == ')')
+      out.value += end;
+      out.truth += end;
+      if (end == ')') {
+        if (picks && out.carries)
+          out.truth = picked;
         return out;
+      }
     }
   }
 
   std::string s_;
   size_t i_ = 0;
+  const std::unordered_map<std::string, std::string>* carriers_;
+  bool and_gives_last_;
   bool respelled_ = false;
   bool stopped_at_number_ = false;
+  std::string truth_;
 };
 
 // Whether `expr` holds an operator ExprTk has no reading of, or a wrong one.
@@ -694,17 +837,94 @@ bool may_raise_negative_number(const std::string& expr) {
 
 } // namespace
 
-std::string respell_bng2_operators(const std::string& expr) {
-  Bng2Respeller respeller(expr);
+namespace {
+
+// `expr` as `respeller`, made for it, writes it.
+Bng2Reading respell(const std::string& expr, Bng2Respeller respeller) {
   try {
     std::string const out = respeller.run();
-    return respeller.respelled() ? out : expr;
+    return {respeller.respelled() ? out : expr, respeller.truth()};
   } catch (const std::runtime_error&) {
     // Not BNG2's grammar.  With nothing of BNG2's in it to misread, the text
     // is ExprTk's to take or refuse, as a hand-written `2k` or `a%b` is.
     if (respeller.stopped_at_number() || has_bng2_operator(expr))
       throw;
-    return expr;
+    return {expr, ""};
+  }
+}
+
+} // namespace
+
+std::string respell_bng2_operators(const std::string& expr) {
+  return respell(expr, Bng2Respeller(expr)).value;
+}
+
+std::vector<Bng2Reading> bng2_readings(const std::string& expr,
+                                       const std::unordered_map<std::string, std::string>& carriers,
+                                       bool and_gives_last) {
+  std::vector<Bng2Reading> out{respell(expr, Bng2Respeller(expr, &carriers, and_gives_last))};
+  for (Bng2Reading& other :
+       std::array<Bng2Reading, 2>{respell(expr, Bng2Respeller(expr, &carriers, !and_gives_last)),
+                                  Bng2Reading{respell_bng2_operators(expr), ""}}) {
+    if (std::none_of(out.begin(), out.end(),
+                     [&](const Bng2Reading& r) { return r.value == other.value; }))
+      out.push_back(std::move(other));
+  }
+  return out;
+}
+
+bool may_be_true_zero(const std::string& expr,
+                      const std::unordered_map<std::string, std::string>& carriers) {
+  auto const holds = [&](bool and_gives_last) {
+    Bng2Respeller respeller(expr, &carriers, and_gives_last);
+    try {
+      respeller.run();
+    } catch (const std::runtime_error&) {
+      return false;
+    }
+    return !respeller.truth().empty();
+  };
+  return holds(false) || holds(true);
+}
+
+std::vector<std::string> scale_each_operand(const std::string& expr, const std::string& factor) {
+  std::vector<std::string> out;
+  size_t i = 0;
+  while (i < expr.size()) {
+    bool const number = starts_number(expr, i);
+    if (!number && !is_name_start(expr[i])) {
+      ++i;
+      continue;
+    }
+    size_t const start = i;
+    i = number ? skip_number(expr, i) : skip_name(expr, i);
+    std::string const operand = expr.substr(start, i - start);
+    if (operand == "and" || operand == "or" ||
+        (!number && open_paren_at(expr, i) != std::string::npos))
+      continue;
+    std::string scaled = expr.substr(0, start);
+    scaled += '(';
+    scaled += operand;
+    scaled += '*';
+    scaled += factor;
+    scaled += ')';
+    scaled.append(expr, i, std::string::npos);
+    out.push_back(std::move(scaled));
+  }
+  return out;
+}
+
+void refuse_bng2_numbers(const std::string& expr) {
+  size_t i = 0;
+  while (i < expr.size()) {
+    if (starts_number(expr, i)) {
+      size_t const start = i;
+      i = skip_number(expr, i);
+      if (size_t const end = skip_bng2_exponent(expr, i); end != std::string::npos)
+        refuse_number(expr.substr(start, end - start));
+    } else {
+      i = is_name_start(expr[i]) ? skip_name(expr, i) : i + 1;
+    }
   }
 }
 
@@ -712,6 +932,136 @@ std::string respell_negative_bases(const std::string& expr) {
   if (!may_raise_negative_number(expr) || has_bng2_operator(expr))
     return expr;
   return respell_bng2_operators(expr);
+}
+
+namespace {
+
+// Reads a function's text for clock_shape, by precedence.  What it does not
+// know is Other: `ok_` goes false and the whole text is.
+class ClockShapeReader {
+public:
+  ClockShapeReader(std::string text, std::function<ClockShape(const std::string&)> shape_of)
+      : s_(std::move(text)), shape_of_(std::move(shape_of)) {}
+
+  ClockShape run() {
+    ClockShape const out = expression();
+    return ok_ && i_ == s_.size() ? out : ClockShape::Other;
+  }
+
+private:
+  static ClockShape most(ClockShape a, ClockShape b) { return std::max(a, b); }
+  // What a function of `a` that is not a line is.
+  static ClockShape bent(ClockShape a) {
+    return a == ClockShape::Constant ? ClockShape::Constant : ClockShape::Other;
+  }
+
+  void skip_spaces() {
+    while (i_ < s_.size() && is_space(s_[i_]))
+      ++i_;
+  }
+  // The next character that is not white space, '\0' at the end.
+  char peek() {
+    skip_spaces();
+    return i_ < s_.size() ? s_[i_] : '\0';
+  }
+  bool take(std::string_view op) {
+    skip_spaces();
+    if (s_.compare(i_, op.size(), op) != 0)
+      return false;
+    if (is_name_start(op[0]) && i_ + op.size() < s_.size() && is_name_char(s_[i_ + op.size()]))
+      return false;
+    i_ += op.size();
+    return true;
+  }
+
+  // Comparisons and `and`, `or`, `&&` and `||`: constant if all they read is.
+  ClockShape expression() {
+    ClockShape out = sum();
+    while (ok_) {
+      if (!(take("<=") || take(">=") || take("==") || take("!=") || take("&&") || take("||") ||
+            take("<") || take(">") || take("and") || take("or")))
+        break;
+      out = bent(most(out, sum()));
+    }
+    return out;
+  }
+  ClockShape sum() {
+    ClockShape out = product();
+    while (ok_ && (take("+") || take("-")))
+      out = most(out, product());
+    return out;
+  }
+  ClockShape product() {
+    ClockShape out = power();
+    while (ok_) {
+      if (take("*")) {
+        ClockShape const by = power();
+        out = out != ClockShape::Constant && by != ClockShape::Constant ? ClockShape::Other
+                                                                        : most(out, by);
+      } else if (take("/")) {
+        out = most(out, bent(power()));
+      } else {
+        break;
+      }
+    }
+    return out;
+  }
+  ClockShape power() {
+    ClockShape out = operand();
+    while (ok_ && take("^"))
+      out = bent(most(out, operand()));
+    return out;
+  }
+  ClockShape operand() {
+    if (take("-") || take("+"))
+      return operand();
+    char const c = peek();
+    if (c == '(') {
+      ++i_;
+      ClockShape const out = expression();
+      ok_ = ok_ && take(")");
+      return out;
+    }
+    if (c != '\0' && starts_number(s_, i_)) {
+      i_ = skip_number(s_, i_);
+      // `2time` is ExprTk's product.
+      ok_ = i_ == s_.size() || (!is_name_start(s_[i_]) && s_[i_] != '(');
+      return ClockShape::Constant;
+    }
+    if (is_name_start(c))
+      return named();
+    ok_ = false;
+    return ClockShape::Other;
+  }
+  ClockShape named() {
+    size_t const start = i_;
+    i_ = skip_name(s_, i_);
+    std::string const name = s_.substr(start, i_ - start);
+    if (peek() != '(')
+      return shape_of_(name);
+    ++i_;
+    if (take(")"))
+      return name == "time" ? ClockShape::Affine : shape_of_(name);
+    std::vector<ClockShape> args{expression()};
+    while (ok_ && take(","))
+      args.push_back(expression());
+    ok_ = ok_ && take(")");
+    if (name == "if" && args.size() == 3 && args[0] == ClockShape::Constant)
+      return most(args[1], args[2]);
+    return bent(*std::max_element(args.begin(), args.end()));
+  }
+
+  std::string s_;
+  std::function<ClockShape(const std::string&)> shape_of_;
+  size_t i_ = 0;
+  bool ok_ = true;
+};
+
+} // namespace
+
+ClockShape clock_shape(const std::string& compiled,
+                       const std::function<ClockShape(const std::string&)>& shape_of) {
+  return ClockShapeReader(compiled, shape_of).run();
 }
 
 } // namespace rulemonkey::expr

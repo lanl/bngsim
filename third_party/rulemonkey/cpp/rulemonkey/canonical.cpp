@@ -30,7 +30,9 @@
 //        the canonical label is the lexicographically minimal rendered
 //        BNGL string over all leaves.  This makes the label a *true*
 //        canonical form on every input — 1-WL alone is incomplete on
-//        regular/symmetric graphs.
+//        regular/symmetric graphs.  A branch that a symmetry of the
+//        complex takes an earlier one to holds the same strings, and is
+//        passed over (GH #219).
 //
 //   Rendering (§3.3): walk molecules in canonical order; within each
 //   molecule keep the molecule type's component-name layout but order
@@ -118,12 +120,14 @@ void ComplexGraph::add_bond(int mol_a, int local_a, int mol_b, int local_b) {
 namespace {
 
 // Leaf-count safety valve for individualization-refinement (plan §3.2
-// step 3, and the step-3 brief's "recursion/leaf guard").  BNGL
-// complexes are small and richly labeled, so the search tree is tiny
-// and shallow in practice; this cap exists only so a pathological
-// hand-built input cannot blow up.  It is NOT a tuning knob.  If the
-// cap is ever hit the best leaf found so far is returned (still
-// deterministic per input).
+// step 3, and the step-3 brief's "recursion/leaf guard").  The search
+// passes over branches that a symmetry makes equal to one it has seen, so
+// it renders one leaf of a complex that is all symmetry, however large.
+// What is left to branch on is vertices that refinement cannot tell apart
+// and no symmetry relates, as in a regular graph, and this cap exists only
+// so a pathological hand-built one cannot blow up.  It is NOT a tuning
+// knob.  If the cap is ever hit the best leaf found so far is returned
+// (still deterministic per input).
 constexpr long kLeafBudget = 200000;
 
 // A bonded component contributes a vertex whose initial color is this
@@ -667,6 +671,9 @@ int pick_cell(const std::vector<int>& color) {
   return chosen;
 }
 
+// A symmetry of the complex, as the vertices it moves and where to.
+using Symmetry = std::vector<std::pair<int, int>>;
+
 // Individualization-refinement search state (plan §3.2 step 3).
 // Inputs are held by pointer (not reference) so the struct stays a
 // plain value type — clang-tidy gates reference data members.
@@ -676,11 +683,129 @@ struct SearchState {
   Refiner* refiner;
   const std::vector<int>* comp_vertex;
   int n_mol;
-  long leaf_budget;            // remaining leaves before the §5 guard trips
-  bool best_set = false;       // false until the first leaf is rendered
-  std::string best;            // lexicographically minimal leaf render so far
-  std::vector<int> best_order; // the molecule ordering `best` was rendered in
-  Scratch scratch;             // reused across every leaf this search visits
+  long leaf_budget = kLeafBudget;   // remaining leaves before the §5 guard trips
+  bool best_set = false;            // false until the first leaf is rendered
+  std::string best;                 // lexicographically minimal leaf render so far
+  std::vector<int> best_order;      // the molecule ordering `best` was rendered in
+  Scratch scratch;                  // reused across every leaf this search visits
+  std::vector<Symmetry> symmetries; // found so far, in the order found
+
+  // find_symmetry's scratch.
+  std::vector<int> count_a;
+  std::vector<int> count_b;
+  std::vector<int> at_b;
+  std::vector<int> image;
+};
+
+// Is `st.image`, a one-to-one map of the vertices, a symmetry of the graph
+// that keeps every vertex in its cell of `color`?
+bool is_symmetry(const SearchState& st, const std::vector<int>& color) {
+  int const n_vert = static_cast<int>(color.size());
+  for (int v = 0; v < n_vert; ++v)
+    if (color[st.image[v]] != color[v])
+      return false;
+  // Every edge has a bonded component at one end, whose vertex has two edges.
+  // A one-to-one map that takes every edge to an edge takes them onto all.
+  const Refiner& r = *st.refiner;
+  for (int v = st.n_mol; v < n_vert; ++v) {
+    int const to = st.image[v];
+    auto const nbrs = r.adj_flat.begin() + r.adj_off[to];
+    auto const nbrs_end = r.adj_flat.begin() + r.adj_off[to + 1];
+    for (int k = r.adj_off[v]; k < r.adj_off[v + 1]; ++k)
+      if (std::find(nbrs, nbrs_end, st.image[r.adj_flat[k]]) == nbrs_end)
+        return false;
+  }
+  return true;
+}
+
+// Look for a symmetry that keeps the cells of `color` and takes the coloring
+// `a` to `b`, both reached from `color` by individualizing one vertex, and add
+// it to `st.symmetries`.  True means there is one.  False means only that this
+// guess was not one.
+//
+// The guess takes a vertex alone in its cell of `a` to the one alone in that
+// cell of `b`, and leaves in place a cell that holds the same vertices in
+// both.  A cell that holds others is broken up first: one vertex of it is
+// individualized on each side.  So for two equal arms of a molecule only the
+// arms are gone through, however large and symmetric the rest is.
+bool find_symmetry(SearchState& st, const std::vector<int>& color, std::vector<int> a,
+                   std::vector<int> b) {
+  int const n_vert = static_cast<int>(color.size());
+  st.image.resize(n_vert);
+  while (true) {
+    st.count_a.assign(n_vert, 0);
+    st.count_b.assign(n_vert, 0);
+    st.at_b.assign(n_vert, -1);
+    for (int v = 0; v < n_vert; ++v) {
+      ++st.count_a[a[v]];
+      ++st.count_b[b[v]];
+      st.at_b[b[v]] = v;
+    }
+    int broken = -1; // a vertex whose cell holds others on the other side
+    for (int v = 0; v < n_vert; ++v) {
+      int const c = a[v];
+      if (st.count_b[c] != st.count_a[c])
+        return false;
+      if (st.count_a[c] == 1)
+        st.image[v] = st.at_b[c];
+      else if (b[v] == c)
+        st.image[v] = v;
+      else if (broken < 0)
+        broken = v;
+    }
+    if (broken < 0)
+      break;
+    int const other = static_cast<int>(std::find(b.begin(), b.end(), a[broken]) - b.begin());
+    a[broken] = n_vert; // above every color in use
+    b[other] = n_vert;
+    st.refiner->refine(a);
+    st.refiner->refine(b);
+  }
+  if (!is_symmetry(st, color))
+    return false;
+  Symmetry found;
+  for (int v = 0; v < n_vert; ++v)
+    if (st.image[v] != v)
+      found.emplace_back(v, st.image[v]);
+  st.symmetries.push_back(std::move(found));
+  return true;
+}
+
+// The vertices of one cell, in groups that symmetries take into each other.
+struct Orbits {
+  std::vector<int> members; // the cell, ascending
+  std::vector<int> parent;  // union-find over positions in `members`
+
+  Orbits(const std::vector<int>& color, int cell) {
+    for (int v = 0; v < static_cast<int>(color.size()); ++v)
+      if (color[v] == cell)
+        members.push_back(v);
+    parent.resize(members.size());
+    std::iota(parent.begin(), parent.end(), 0);
+  }
+
+  int root(int i) {
+    while (parent[i] != i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  }
+
+  // Position of vertex `v` in `members`, or -1.
+  int find(int v) const {
+    auto const it = std::lower_bound(members.begin(), members.end(), v);
+    return it != members.end() && *it == v ? static_cast<int>(it - members.begin()) : -1;
+  }
+
+  // `s` keeps the cell, so it moves a member to a member.
+  void join(const Symmetry& s) {
+    for (const auto& [from, to] : s) {
+      int const i = find(from);
+      if (i >= 0)
+        parent[root(i)] = root(find(to));
+    }
+  }
 };
 
 // Recurse: `color` is a WL-stable coloring.  At a leaf, render and keep
@@ -690,6 +815,17 @@ struct SearchState {
 // so every path reaches a discrete (hence leaf) coloring in at most
 // n_vert steps — termination needs no separate depth bound; the leaf
 // budget guards only against a pathological branching factor.
+//
+// A vertex that a symmetry takes an earlier one of the cell to is passed over
+// (issue #219).  Every step of the search depends on the structure alone, so
+// if the symmetry keeps the cells of `color`, it takes the leaves below the
+// one vertex to those below the other, and equal leaves render equal strings.
+// So what is passed over holds no string that was not already seen, and the
+// answer is the same: the least string, in the order of the first leaf that
+// gave it.  Without this a molecule with k equal arms had k! leaves.
+//
+// A symmetry found further down keeps the cells there, which are pieces of the
+// cells of `color`, so it counts here too.
 void search(SearchState& st, const std::vector<int>& color) {
   if (is_leaf(*st.g, *st.tab, color, *st.comp_vertex, st.n_mol, st.scratch)) {
     std::string label = render_leaf(*st.g, *st.tab, color, *st.comp_vertex, st.n_mol, st.scratch);
@@ -703,27 +839,37 @@ void search(SearchState& st, const std::vector<int>& color) {
     --st.leaf_budget;
     return;
   }
-  if (st.leaf_budget <= 0)
-    return; // §5 safety valve — keep the best leaf already found
 
-  int const target = pick_cell(color);
-  int mx = 0;
-  for (int const c : color)
-    mx = std::max(mx, c);
+  Orbits orbits(color, pick_cell(color));
+  size_t joined = st.symmetries.size();
+  struct Visited {
+    int position;             // in orbits.members
+    std::vector<int> refined; // the coloring its branch starts from
+  };
+  std::vector<Visited> visited;
+  int const top = static_cast<int>(color.size()); // above every color in use
 
-  int const n_vert = static_cast<int>(color.size());
-  for (int v = 0; v < n_vert; ++v) {
-    if (color[v] != target)
-      continue;
+  for (int i = 0; i < static_cast<int>(orbits.members.size()); ++i) {
     if (st.leaf_budget <= 0)
-      return;
-    // Individualize v: a fresh color above every existing one.  refine
-    // re-ranks, leaving v alone in the top class; the choice is applied
-    // identically to isomorphic graphs, so the search trees correspond.
+      return; // §5 safety valve — keep the best leaf already found
+    for (; joined < st.symmetries.size(); ++joined)
+      orbits.join(st.symmetries[joined]);
+    if (std::any_of(visited.begin(), visited.end(),
+                    [&](const Visited& u) { return orbits.root(u.position) == orbits.root(i); }))
+      continue;
+
+    // Individualize the vertex: a fresh color above every existing one.
+    // refine re-ranks, leaving it alone in the top class; the choice is
+    // applied identically to isomorphic graphs, so the search trees
+    // correspond.
     std::vector<int> branch = color;
-    branch[v] = mx + 1;
+    branch[orbits.members[i]] = top;
     st.refiner->refine(branch);
+    if (std::any_of(visited.begin(), visited.end(),
+                    [&](const Visited& u) { return find_symmetry(st, color, u.refined, branch); }))
+      continue;
     search(st, branch);
+    visited.push_back({i, std::move(branch)});
   }
 }
 
@@ -941,10 +1087,15 @@ CanonForm canonicalize_impl(const ComplexGraph& g, bool order_only) {
   // re-refine, and recurse; the canonical label is the lexicographically
   // minimal leaf render.  This is a true canonical form — see search()
   // and pick_cell() for why the leaf set is isomorphism-invariant.
-  SearchState st{&g,          &tab,  &refiner,      &comp_vertex,       n_mol,
-                 kLeafBudget, false, std::string{}, std::vector<int>{}, Scratch{}};
+  SearchState st{};
+  st.g = &g;
+  st.tab = &tab;
+  st.refiner = &refiner;
+  st.comp_vertex = &comp_vertex;
+  st.n_mol = n_mol;
   search(st, color);
-  return {std::move(st.best), /*fast_path=*/false, std::move(st.best_order)};
+  return {std::move(st.best), /*fast_path=*/false, std::move(st.best_order),
+          kLeafBudget - st.leaf_budget};
 }
 
 } // namespace
