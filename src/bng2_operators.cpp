@@ -660,14 +660,21 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
         }
         std::string spelled;
         try {
-            // A parameter starts at BNG2.pl's own number, so one RuleMonkey cannot
-            // read stops nothing until a change reaches it.
             spelled = reader == XmlReader::kRuleMonkey && !parameter && !has_operator(*written)
                           ? with_lost_brackets(*written)
                           : respell(*written, NotAs::kEqualsZero, negative_base);
+            if (parameter) {
+                // Checked for two readings, and left as BNG2.pl wrote it.
+                // RuleMonkey respells it, and has to see the `!`: BNG2.pl counts
+                // a zero written `0.0` as true, so that `!x` is 0 for `x 0.0`,
+                // where `(x==0)` is 1.
+                return;
+            }
         } catch (const OperatorError &e) {
             if (e.kind() == OperatorError::Kind::kNotRead) {
-                return; // the engine refuses it
+                // The engine refuses it: a parameter, which starts at BNG2.pl's
+                // own number, once a change reaches it.
+                return;
             }
             throw OperatorError(e.kind(), what + ": " + e.what());
         }

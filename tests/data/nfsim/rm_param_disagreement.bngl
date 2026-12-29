@@ -1,25 +1,40 @@
-# Parameters whose expression gives RuleMonkey another number than BNG2.pl
-# writes beside it in the XML.
+# Parameters that BNG2.pl's XML and its .net do not agree on, and ones that the
+# eight digits in the XML change.
 #
-#   p     BNG2.pl, a Perl program, counts a zero written `0.0` as true: it is 5,
-#         where RuleMonkey, and BNGsim in the .net, read 7.
-#   edge  third*3 is 1 in BNG2.pl, and 0.99999999 from the eight digits of
-#         `third` in the XML: 5, where RuleMonkey reads 7.
+#   p, y ... BNG2.pl, a Perl program, counts a zero written `0.0` as true where
+#            it works a parameter out, so `p` is 5 in the XML. run_network, and
+#            BNGsim in the .net, count it as false: 7. A function has no value in
+#            the XML, and every engine reads it as run_network does.
+#   and_c    BNG2.pl 2.9.4 and 2.9.5 give `x && y` the value of y: 5 there, and
+#            1 in the other versions and in BNGsim.
+#   edge ... BNG2.pl works from 1/3, and the XML has 0.33333333 for it.
 #
-# RuleMonkey 3.15.0 and earlier left them at the number they were loaded with
-# when `c` or `e` changed. BNG2.pl gives p = c and edge = e.
-#
-# Regenerate (BioNetGen 2.9.7): BNG2.pl rm_param_disagreement.bngl
+# Regenerate: BNG2.pl rm_param_disagreement.bngl with BioNetGen 2.9.7, and with
+# 2.9.5 for rm_param_disagreement_bng295.xml.
 begin model
 begin parameters
   x 0.0
+  z 0
+  a 2
+  one 1
   c 5
   e 5
   u 3
   p if(x,c,7)
   chain 2*p
+  y x
+  via if(y,c,7)
+  both if(x && z,c,7)
+  not_x 10+!x
+  off if(!x,c,7)
+  and_c (a>1) && c
+  and_one (a>1) && one
   third 1/3
+  sixth 1/6
+  big 1
   edge if(third*3==1,e,7)
+  rest 1-3*third
+  mag 1+(third-2*sixth)*big
   w 2*u
 end parameters
 begin molecule types
@@ -34,6 +49,12 @@ begin observables
   Molecules Atot A()
   Molecules Btot B()
 end observables
+begin functions
+  f_p() = p
+  f_x() = if(x,100,10)
+  f_edge() = if(third*3==1,100,10)
+  f_mag() = 100+(third-2*sixth)*big
+end functions
 begin reaction rules
   0 -> A() chain
   B() -> 0 0.1*w

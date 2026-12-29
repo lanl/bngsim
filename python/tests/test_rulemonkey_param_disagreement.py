@@ -1,16 +1,17 @@
-"""A parameter change on ``method="rm"`` that reaches a derived parameter whose
-value BNG2.pl and RuleMonkey work out differently is refused.
+"""A parameter change on ``method="rm"`` where BNG2.pl's XML and its ``.net`` do
+not agree on a derived parameter, or the XML's eight digits are not enough.
 
 BNG2.pl writes each parameter into the XML as its text and its number. In
 ``tests/data/nfsim/rm_param_disagreement.bngl`` it counts a zero written ``0.0``
-as true, so ``p if(x,c,7)`` is 5 there and 7 in RuleMonkey, and it has
-``third*3 == 1`` for ``third 1/3``, which the eight digits in the XML do not.
-RuleMonkey 3.15.0 left such a parameter at the number it was loaded with, with
-no error: after ``set_param("c", 4)``, ``p`` was 5 and ``chain = 2*p``, a rate,
-was 10, where BNG2.pl gives 4 and 8.
+as true, so ``p if(x,c,7)`` is 5 there, and it works from ``third`` = 1/3, for
+which the XML has 0.33333333. RuleMonkey 3.15.1 refused a change that reached
+such a parameter. 3.16.0 works it out as BNG2.pl does. The numbers here are
+BNG2.pl's own, from ``setParameter`` and ``writeXML``.
 
-Where the two agree at the loaded values by chance, RuleMonkey does not find it
-(third_party/rulemonkey/docs/model_semantics.md, "Parameter overrides").
+run_network and bngsim's ``Model``, which read the ``.net``, count ``0.0`` as
+false: ``p`` is 7 for them, whatever ``c`` is. So after ``set_param("c", 4)`` on a
+model, ``method="rm"`` would run on 4 and ``method="ode"`` on 7. Such a run is
+refused.
 """
 
 from __future__ import annotations
@@ -21,12 +22,18 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
-from bngsim import ParameterError, SimulationError
+from bngsim import ModelError, ParameterError, SimulationError
 
 DATA = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim"
-XML = DATA / "rm_param_disagreement.xml"
 NET = DATA / "rm_param_disagreement.net"
-LOADED = {"x": 0, "c": 5, "e": 5, "u": 3, "p": 5, "chain": 10, "edge": 5, "w": 6}
+XML = DATA / "rm_param_disagreement.xml"
+XML_295 = DATA / "rm_param_disagreement_bng295.xml"
+LOADED = {
+    **{"x": 0, "z": 0, "a": 2, "one": 1, "c": 5, "e": 5, "u": 3, "p": 5, "chain": 10, "y": 0},
+    **{"via": 5, "both": 7, "not_x": 10, "off": 7, "and_c": 1, "and_one": 1, "big": 1},
+    **{"third": 0.33333333, "sixth": 0.16666667, "edge": 5, "rest": 0, "mag": 1, "w": 6},
+}
+FUNCTIONS = ["f_p", "f_x", "f_edge", "f_mag"]
 
 
 def _has_rulemonkey() -> bool:
@@ -42,100 +49,273 @@ pytestmark = pytest.mark.skipif(not _has_rulemonkey(), reason="RuleMonkey not co
 LIVE = pytest.mark.parametrize("live", [False, True], ids=["before-initialize", "live"])
 
 
-def _refused(name: str, text: str) -> str:
-    return re.escape(
-        f"parameter '{name}' ({text}) depends on an overridden parameter and cannot be "
-        "worked out: at the loaded parameters its expression gives 7 in RuleMonkey, and "
-        'the XML has value="5"'
-    )
-
-
-P = _refused("p", "if(x,c,7)")
-EDGE = _refused("edge", "if(((third*3)==1),e,7)")
+def _name(value: object) -> str | None:
+    return "+".join(value) if isinstance(value, dict) else None
 
 
 def _values(session: bngsim.RuleMonkeySession) -> dict[str, float]:
     return {name: session.get_parameter(name) for name in LOADED}
 
 
-def _rest(session: bngsim.RuleMonkeySession, live: bool) -> np.ndarray:
-    if not live:
-        session.initialize(seed=1)
-    ran = session.simulate(0.0, 5.0, n_points=6).observables
-    return np.column_stack([ran["Atot"], ran["Btot"]])
+# What each change moves, by BNG2.pl 2.9.7. 2.9.6 gives the same.
+CHANGES = [
+    ({"c": 4}, {"p": 4, "chain": 8, "via": 4}),
+    ({"x": 1}, {"y": 1}),
+    ({"z": 1}, {"both": 5}),
+    ({"a": 0}, {"and_c": 0, "and_one": 0}),
+    ({"one": 3}, {}),
+    ({"e": 4}, {"edge": 4}),
+    ({"third": 0.5}, {"edge": 7, "rest": -0.5, "mag": 1.1666667}),
+    ({"third": 0.3}, {"edge": 7, "rest": 0.1, "mag": 0.96666667}),
+    ({"big": 1e9}, {}),
+    ({"u": 6}, {"w": 12}),
+    ({"u": 6, "c": 4}, {"p": 4, "chain": 8, "via": 4, "w": 12}),
+    ({"c": 4, "z": 1}, {"p": 4, "chain": 8, "via": 4, "both": 4}),
+    ({"c": 4, "p": 4}, {"chain": 8, "via": 4}),
+]
 
 
 @LIVE
-@pytest.mark.parametrize(
-    ("change", "refused"),
-    [
-        ({"c": 4}, P),
-        ({"x": 1}, P),
-        ({"u": 6, "c": 4}, P),
-        ({"e": 4}, EDGE),
-        ({"third": 0.5}, EDGE),
-    ],
-    ids=lambda v: "+".join(v) if isinstance(v, dict) else "",
-)
-def test_a_session_refuses_the_change_and_sets_nothing(live, change, refused):
-    """Not ``u`` either, which was set in the same call and reaches nothing the
-    two read differently. The session then runs as one never asked."""
+@pytest.mark.parametrize(("change", "moved"), CHANGES, ids=_name)
+def test_a_session_gives_what_bng2_gives(live, change, moved):
+    """Every parameter, those the change does not reach among them. 3.15.1
+    refused the changes of c, x, e and third."""
     with bngsim.RuleMonkeySession(str(XML)) as session:
         if live:
             session.initialize(seed=1)
-        with pytest.raises(ParameterError, match=refused):
-            session.set_params(change)
-        if len(change) == 1:
-            ((name, value),) = change.items()
-            with pytest.raises(ParameterError, match=refused):
-                session.set_param(name, value)
-        assert _values(session) == LOADED
-        assert session.initialized is live
-        after = _rest(session, live)
-    with bngsim.RuleMonkeySession(str(XML)) as session:
-        session.initialize(seed=1)
-        np.testing.assert_array_equal(after, _rest(session, live=True))
-
-
-@LIVE
-def test_a_session_takes_every_other_change(live):
-    """One that reaches no such parameter, and one that says what it is."""
-    with bngsim.RuleMonkeySession(str(XML)) as session:
-        if live:
-            session.initialize(seed=1)
-        session.set_param("u", 6)
-        assert _values(session) == LOADED | {"u": 6, "w": 12}
-        session.set_params({"c": 4, "p": 4})
-        assert _values(session) == LOADED | {"u": 6, "w": 12, "c": 4, "p": 4, "chain": 8}
+        session.set_params(change)
+        assert _values(session) == pytest.approx(LOADED | change | moved, rel=1e-7, abs=1e-12)
         session.clear_param_overrides()
         assert _values(session) == LOADED
 
 
-def test_a_run_refuses_the_change_until_the_model_says_what_it_is():
-    """``Simulator.run`` hands RuleMonkey the parameters whose value in the
-    model has moved. ``c`` moves, and bngsim's own ``p`` does not, since it reads
-    ``0.0`` as RuleMonkey does."""
+@pytest.mark.parametrize(
+    ("change", "moved"),
+    [
+        ({"c": 4}, {"p": 4, "chain": 8, "via": 4, "and_c": 4}),
+        ({"a": 0}, {"and_c": 0, "and_one": 0}),
+        ({"one": 3}, {"and_one": 3}),
+    ],
+    ids=_name,
+)
+def test_a_session_reads_and_as_the_bng2_that_wrote_the_xml(change, moved):
+    """BNG2.pl 2.9.5 gives ``x && y`` the value of y. ``and_one`` is 1 at load
+    either way, so only the version the XML names tells them apart."""
+    loaded = LOADED | {"and_c": 5}
+    with bngsim.RuleMonkeySession(str(XML_295)) as session:
+        assert _values(session) == loaded
+        session.set_params(change)
+        assert _values(session) == pytest.approx(loaded | change | moved)
+
+
+def _model(change: dict[str, float]) -> bngsim.Model:
     model = bngsim.Model.from_net(str(NET))
+    model.set_params(change)
+    return model
+
+
+def _first_row(result: bngsim.Result) -> dict[str, float]:
+    return {name: float(result.expressions[name][0]) for name in FUNCTIONS}
+
+
+def _rm(model: bngsim.Model, xml: Path = XML) -> bngsim.Result:
+    sim = bngsim.Simulator(model, method="rm", xml_path=str(xml))
+    return sim.run(t_span=(0, 5), n_points=6, seed=1)
+
+
+def _refused(name: str, text: str, ours: str, theirs: str) -> str:
+    return re.escape(
+        f"parameter '{name}' ({text}) reads a parameter the model has changed, and RuleMonkey "
+        f"and the model do not agree on what it is now: {ours} in RuleMonkey, which reads it "
+        f"as BNG2.pl does, and {theirs} in the model"
+    )
+
+
+@pytest.mark.parametrize(
+    ("xml", "change", "refused"),
+    [
+        (XML, {"c": 4}, _refused("p", "if(x,c,7)", "4", "7")),
+        (XML, {"z": 1}, _refused("both", "if((x&&z),c,7)", "5", "7")),
+        (XML_295, {"one": 3}, _refused("and_one", "(a>1)&&one", "3", "1")),
+    ],
+    ids=["zero", "zero-that-does-not-show-at-load", "and"],
+)
+def test_a_run_is_refused_where_the_model_holds_another_number(xml, change, refused):
+    """``method="ode"`` runs on the model's. On 3.15.1 the second and the third
+    ran, with no error, on the model's number too, which is not BNG2.pl's."""
+    with pytest.raises(SimulationError, match=refused):
+        _rm(_model(change), xml)
+
+
+def test_a_refused_run_leaves_the_simulator_usable():
+    """Saying what the parameter is gets past it: BNG2.pl's number, or the
+    model's own, which takes ``force_override`` since the model holds it."""
+    model = _model({})
     sim = bngsim.Simulator(model, method="rm", xml_path=str(XML))
 
-    def run() -> np.ndarray:
+    def run() -> bngsim.Result:
         model.reset()
-        ran = sim.run(t_span=(0, 5), n_points=6, seed=1).observables
-        return np.column_stack([ran["Atot"], ran["Btot"]])
+        return sim.run(t_span=(0, 5), n_points=6, seed=1)
 
     loaded = run()
     model.set_param("c", 4)
-    with pytest.raises(SimulationError, match=P):
+    with pytest.raises(SimulationError, match="parameter 'p'"):
         run()
-    model.set_param("p", 4)
-    told = run()
-    with bngsim.RuleMonkeySession(str(XML)) as session:
-        session.set_params({"c": 4, "p": 4})
-        np.testing.assert_array_equal(told, _rest(session, live=False))
-    assert not np.array_equal(told, loaded)
-
-    model = bngsim.Model.from_net(str(NET))
-    sim = bngsim.Simulator(model, method="rm", xml_path=str(XML))
-    model.set_param("c", 4)
+    model.set_params({"p": 4, "via": 4})
+    assert _first_row(run())["f_p"] == 4
+    model = _model({"c": 4})
+    for name in ("p", "via"):
+        model.set_param(name, 7, force_override=True)
+    assert _first_row(_rm(model))["f_p"] == 7
+    model = _model({"c": 4})
     model.set_param("c", 5)
-    np.testing.assert_array_equal(run(), loaded)
+    np.testing.assert_array_equal(_rm(model).observables, loaded.observables)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"x": 1},
+        {"a": 0},
+        {"e": 4},
+        {"u": 6},
+        {"third": 0.5},
+        {"third": 0.3},
+        {"third": 0.333333334},
+        {"third": 0.33333333},
+        {"third": 0.33333333, "big": 1e9},
+        {"sixth": 0.16666667, "big": 1e9},
+        {"third": 1 / 3, "big": 1e9},
+        {"big": 1e9},
+    ],
+    ids=lambda c: "+".join(f"{k}={v:.10g}" for k, v in c.items()) or "none",
+)
+def test_a_function_reads_the_models_number(change):
+    """``f_edge`` and ``f_mag`` turn on more than eight digits of ``third``. With
+    3.15.1 they were 10 and 90 at ``big`` = 1e9, for 100 and 100. A model set to
+    the XML's own eight digits has just those, as BNG2.pl has after
+    ``setParameter("third",0.33333333)``: RuleMonkey takes that for no change."""
+    model = _model(change)
+    ode = bngsim.Simulator(model.clone(), method="ode").run(t_span=(0, 1), n_points=2)
+    want = _first_row(ode)
+    got = _first_row(_rm(model))
+    if model.get_param("p") == 7:
+        got.pop("f_p"), want.pop("f_p")  # BNG2.pl's 5, which no change has reached
+    # 1e-9: such a value is handed over one step of a double off, times 1e9 here.
+    assert got == pytest.approx(want, rel=1e-9)
+
+
+def test_bng2s_numbers_for_those_functions():
+    """run_network's, from BNG2.pl 2.9.7: the model's are the same."""
+    for change, f_edge, f_mag in [
+        ({}, 100, 100),
+        ({"third": 0.3}, 10, 99.96666666667),
+        ({"third": 0.33333333}, 10, 99.99999999667),
+        ({"big": 1e9}, 100, 100),
+    ]:
+        row = _first_row(_rm(_model(change)))
+        assert (row["f_edge"], row["f_mag"]) == pytest.approx((f_edge, f_mag), rel=1e-12)
+
+
+def test_a_session_set_to_the_number_it_shows_does_not_move():
+    """``get_parameter`` gives the XML's eight digits. Written back, they are no
+    change, and the functions go on reading 1/3."""
+    with bngsim.RuleMonkeySession(str(XML)) as session:
+        session.set_param("third", session.get_parameter("third"))
+        session.initialize(seed=1)
+        assert session.evaluate("third*3 == 1") == 1
+        assert session.evaluate("f_edge()") == 100
+        assert _values(session) == LOADED
+
+
+# --------------------------------------------------------------------------- #
+# What is still refused
+# --------------------------------------------------------------------------- #
+
+
+def _edited(tmp_path: Path, old: str, new: str) -> str:
+    text = XML.read_text()
+    assert text.count(old) == 1, old
+    path = tmp_path / "edited.xml"
+    path.write_text(text.replace(old, new))
+    return str(path)
+
+
+@LIVE
+def test_a_number_edited_by_hand_is_refused_and_nothing_is_set(tmp_path, live):
+    """``edge`` is 5 at ``e`` = 5, and this XML has 6 for it. Not ``c`` either,
+    which was set in the same call. The session then runs as one never asked."""
+    xml = _edited(
+        tmp_path, 'id="edge" type="Constant" value="5"', 'id="edge" type="Constant" value="6"'
+    )
+    refused = re.escape(
+        "parameter 'edge' (if(((third*3)==1),e,7)) depends on an overridden parameter and cannot "
+        "be worked out: at the loaded parameters its expression gives 5 in RuleMonkey, and the "
+        'XML has value="6"'
+    )
+
+    def rest(session: bngsim.RuleMonkeySession) -> np.ndarray:
+        if not session.initialized:
+            session.initialize(seed=1)
+        return np.asarray(session.simulate(0.0, 5.0, n_points=6).observables)
+
+    with bngsim.RuleMonkeySession(xml) as session:
+        if live:
+            session.initialize(seed=1)
+        with pytest.raises(ParameterError, match=refused):
+            session.set_params({"e": 4, "c": 4})
+        with pytest.raises(ParameterError, match=refused):
+            session.set_param("e", 4)
+        assert _values(session) == LOADED | {"edge": 6}
+        assert session.initialized is live
+        after = rest(session)
+        session.destroy()
+    with bngsim.RuleMonkeySession(xml) as session:
+        np.testing.assert_array_equal(after, rest(session))
+        session.set_params({"e": 4, "edge": 4})
+        assert session.get_parameter("edge") == 4
+    # A run hands edge over with e, so RuleMonkey has nothing to work out.
+    _rm(_model({"e": 4}), Path(xml))
+
+
+BAD = "the exponent of the number '1D3' is not marked by e or E"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "subject"),
+    [
+        (
+            "<Expression> if(x,100,10) </Expression>",
+            "<Expression> 1D3*c </Expression>",
+            "function 'f_x'",
+        ),
+        (
+            'id="e" type="Constant" value="5"',
+            'id="e" type="Constant" value="1D3"',
+            "parameter 'e'",
+        ),
+    ],
+    ids=["function", "value"],
+)
+def test_a_number_only_bng2_reads_is_refused_at_load(tmp_path, old, new, subject):
+    """RuleMonkey read ``1D3`` as 1 times ``D3``: with a parameter of that name
+    in the model, 3.15.1 ran a function so at a wrong value, with no error."""
+    xml = _edited(tmp_path, old, new)
+    text = Path(xml).read_text()
+    D3 = '<Parameter id="D3" type="Constant" value="2" expr="2"/>'
+    Path(xml).write_text(text.replace("<ListOfParameters>", "<ListOfParameters>" + D3))
+    for load in (
+        lambda: bngsim.RuleMonkeySession(xml),
+        lambda: bngsim.Simulator(_model({}), method="rm", xml_path=xml),
+    ):
+        with pytest.raises(ModelError, match=f"{re.escape(subject)} .*{re.escape(BAD)}"):
+            load()
+
+
+def test_evaluate_refuses_a_number_only_bng2_reads():
+    with bngsim.RuleMonkeySession(str(XML)) as session:
+        session.initialize(seed=1)
+        with pytest.raises(ParameterError, match=re.escape(BAD)):
+            session.evaluate("1D3*c")
+        assert session.evaluate("1E3*c") == 5000

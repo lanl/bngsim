@@ -7758,7 +7758,13 @@ class Simulator:
                     **stops,
                 )
             elif self._method == "nfsim" or self._method == "rulemonkey":
-                from bngsim._network_free_params import parameter_overrides, species_amounts
+                from bngsim._network_free_params import (
+                    parameter_overrides,
+                    past_the_xmls_digits,
+                    refuse_parameters_read_two_ways,
+                    rulemonkey_loaded,
+                    species_amounts,
+                )
 
                 # The backend runs on the XML's parameters unless told otherwise:
                 # hand it every one the model has changed since it was loaded,
@@ -7767,7 +7773,9 @@ class Simulator:
                 # offset, which the clear would drop.
                 self._sim.clear_param_overrides()
                 overrides = parameter_overrides(self._model, self._xml_param_names)
-                if self._method == "rulemonkey":
+                if self._method == "rulemonkey" and overrides:
+                    loaded = rulemonkey_loaded(self._sim, self._model, self._xml_param_names)
+                    overrides = past_the_xmls_digits(overrides, loaded, self._model)
                     # As one change. RuleMonkey refuses a parameter that
                     # evaluates to NaN, and one at a time a valid point can
                     # pass through one: d = sqrt(b - a) does when a moves
@@ -7795,6 +7803,7 @@ class Simulator:
                         {name: value for name, value in overrides.items() if name not in later}
                     )
                     self._sim.set_params(later)
+                    refuse_parameters_read_two_ways(self._sim, self._model, overrides, loaded)
                 else:
                     for name, value in overrides.items():
                         self._sim.set_param(name, value)

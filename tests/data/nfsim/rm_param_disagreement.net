@@ -1,17 +1,37 @@
 # Created by BioNetGen 2.9.7
 begin parameters
     1 x              0.0  # Constant
-    2 c              5  # Constant
-    3 e              5  # Constant
-    4 u              3  # Constant
-    5 p              if(x,c,7)  # ConstantExpression
-    6 chain          2*p  # ConstantExpression
-    7 third          1/3  # Constant
-    8 edge           if(((third*3)==1),e,7)  # ConstantExpression
-    9 w              2*u  # ConstantExpression
-   10 _InitialConc1  5*w  # ConstantExpression
-   11 _rateLaw1      0.1*w  # ConstantExpression
+    2 z              0  # Constant
+    3 a              2  # Constant
+    4 one            1  # Constant
+    5 c              5  # Constant
+    6 e              5  # Constant
+    7 u              3  # Constant
+    8 p              if(x,c,7)  # ConstantExpression
+    9 chain          2*p  # ConstantExpression
+   10 y              x  # ConstantExpression
+   11 via            if(y,c,7)  # ConstantExpression
+   12 both           if((x&&z),c,7)  # ConstantExpression
+   13 not_x          10+(!x)  # ConstantExpression
+   14 off            if((!x),c,7)  # ConstantExpression
+   15 and_c          (a>1)&&c  # ConstantExpression
+   16 and_one        (a>1)&&one  # ConstantExpression
+   17 third          1/3  # Constant
+   18 sixth          1/6  # Constant
+   19 big            1  # Constant
+   20 edge           if(((third*3)==1),e,7)  # ConstantExpression
+   21 rest           1-(3*third)  # ConstantExpression
+   22 mag            1+((third-(2*sixth))*big)  # ConstantExpression
+   23 w              2*u  # ConstantExpression
+   24 _InitialConc1  5*w  # ConstantExpression
+   25 _rateLaw1      0.1*w  # ConstantExpression
 end parameters
+begin functions
+    1 f_p() p
+    2 f_x() if(x,100,10)
+    3 f_edge() if(((third*3)==1),100,10)
+    4 f_mag() 100+((third-(2*sixth))*big)
+end functions
 begin species
     1 A() 10
     2 B() _InitialConc1

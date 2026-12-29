@@ -134,8 +134,8 @@ _RULEMONKEY_PARAMETER_ERROR = re.compile(
 
 #: RuleMonkey's refusal, at load, of a function it cannot work out
 #: (third_party/rulemonkey/cpp/rulemonkey/simulator.cpp): one with a number such
-#: as ``1D3`` beside a negative number raised to a power, or with more than one
-#: ``tfun()``, since BNG2.pl writes only the first one's table into the XML.
+#: as ``1D3``, which BNG2.pl takes, or with more than one ``tfun()``, since
+#: BNG2.pl writes only the first one's table into the XML.
 _RULEMONKEY_FUNCTION_ERROR = re.compile(
     r"function '[^']*' (?:\(.*\) cannot be evaluated: |has \d+ tfun\(\) calls in one expression)",
     re.DOTALL,
@@ -329,7 +329,10 @@ class RuleMonkeySession:
         The value reaches every parameter whose BNG XML ``expr=`` reads *name*,
         and the rate constants and functions that read them. Before
         :meth:`initialize` it also reaches a seed species whose amount reads it,
-        when the session starts.
+        when the session starts. Each such parameter is worked out as BNG2.pl
+        does: from full values, where the XML has eight digits (1/3, not
+        0.33333333), and with a zero written ``0.0`` counted as true. Setting
+        *name* to the number :meth:`get_parameter` gives changes nothing.
 
         After :meth:`initialize` the live pool is kept, and the new value holds
         from :attr:`current_time` on, as for
@@ -354,10 +357,9 @@ class RuleMonkeySession:
         ParameterError
             If the model has no parameter *name*, if *value* is NaN, or if it
             makes a parameter evaluate to NaN or reaches one RuleMonkey cannot
-            evaluate, or one whose ``expr=`` does not give RuleMonkey the XML's
-            ``value=`` (BNG2.pl counts a zero written ``0.0`` as true, for
-            one). The parameters are left as they were, and a live session as
-            it was.
+            evaluate, or one whose ``value=`` was edited by hand and is not
+            what its ``expr=`` gives. The parameters are left as they were, and
+            a live session as it was.
         SimulationError
             If the live session's state cannot be saved, which leaves the
             session as it was, or loaded back, which leaves it uninitialized

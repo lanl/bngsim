@@ -94,20 +94,28 @@ def test_two_tables_in_one_expression_are_refused(tmp_path, index, beside):
     [
         "nosuch*__TFUN_VAL__",
         "nosuch(__TFUN_VAL__)",
-        "__TFUN_VAL__+1D3",
         "nosuch*__TFUN_VAL__+time()",
     ],
 )
 def test_an_expression_that_does_not_compile_is_refused(tmp_path, index, text):
     path = _xml(tmp_path, text, index)
-    unknown = "D3" if "1D3" in text else "nosuch"
     with (
         bngsim.RuleMonkeySession(path) as session,
-        pytest.raises(SimulationError, match=f"Undefined symbol: '{unknown}'"),
+        pytest.raises(SimulationError, match="Undefined symbol: 'nosuch'"),
     ):
         session.initialize(seed=1)
-    with pytest.raises(SimulationError, match=f"Undefined symbol: '{unknown}'"):
+    with pytest.raises(SimulationError, match="Undefined symbol: 'nosuch'"):
         _simulator(path).run(t_span=(0, 1), n_points=2, seed=1)
+
+
+@BY_THE_CLOCK
+def test_a_number_only_bng2_reads_is_refused_at_load(tmp_path, index):
+    path = _xml(tmp_path, "__TFUN_VAL__+1D3", index)
+    refused = r"function 'scaled' .*the number '1D3' is not marked by e or E"
+    with pytest.raises(ModelError, match=refused):
+        bngsim.RuleMonkeySession(path)
+    with pytest.raises(ModelError, match=refused):
+        _simulator(path)
 
 
 @pytest.mark.parametrize("clock", ["time()", "time", "t"])

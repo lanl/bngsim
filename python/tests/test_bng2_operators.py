@@ -560,8 +560,8 @@ def test_set_param_leaves_alone_what_does_not_read_it(tmp_path, data, method):
     """BNG2.pl 2.9.5 gives ``x && y`` the value of ``y``, 5 here, and bngsim
     gives it 1. A run starts from BNG2.pl's number, and setting a parameter that
     ``p`` does not read keeps it, before and after ``initialize``. A change that
-    does reach ``p`` gives it bngsim's value in an ``NfsimSession``, and is
-    refused by a ``RuleMonkeySession``, which leaves everything as it was."""
+    does reach ``p`` gives it bngsim's value in an ``NfsimSession``, and the value
+    of the BNG2.pl the XML names in a ``RuleMonkeySession``."""
     text = (data / "engine.xml").read_text()
     more = (
         '<Parameter id="c" type="Constant" value="5" expr="5"/>\n'
@@ -569,22 +569,18 @@ def test_set_param_leaves_alone_what_does_not_read_it(tmp_path, data, method):
         '<Parameter id="q" type="ConstantExpression" value="10" expr="2*p"/>'
     )
     first = '<Parameter id="_InitialConc1"'
+    text = re.sub("Created by BioNetGen [0-9.]+", "Created by BioNetGen 2.9.5", text, count=1)
+    assert "Created by BioNetGen 2.9.5" in text
     (tmp_path / "m.xml").write_text(text.replace(first, f"{more}\n      {first}"))
     shutil.copy(data / "ramp.tfun", tmp_path)
+    c4 = (4, 8) if method == "rm" else (1, 2)
     # `phi` is read by neither, `k` and `c` by `p` itself, and by `q` through it.
-    for name, value, p, q in (("phi", 0.25, 5, 10), ("k", 0.5, 0, 0), ("c", 4.0, 1, 2)):
+    for name, value, p, q in (("phi", 0.25, 5, 10), ("k", 0.5, 0, 0), ("c", 4.0, *c4)):
         for before in (True, False):
             with getattr(bngsim, SESSIONS[method])(tmp_path / "m.xml") as session:
                 if not before:
                     session.initialize(seed=1)
-                if method == "rm" and name != "phi":
-                    loaded = session.get_parameter(name)
-                    with pytest.raises(bngsim.ParameterError, match="parameter 'p' .* worked out"):
-                        session.set_param(name, value)
-                    assert session.get_parameter(name) == loaded
-                    p, q = 5, 10
-                else:
-                    session.set_param(name, value)
+                session.set_param(name, value)
                 if before:
                     session.initialize(seed=1)
                 assert (session.get_parameter("p"), session.get_parameter("q")) == (p, q)
