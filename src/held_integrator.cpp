@@ -299,8 +299,10 @@ bool CvodeSimulator::Impl::CvodesIntegrator::ends_past(double t) const {
                                  (std::fabs(t_internal_) + h);
 }
 
-// At the middle of what is left of the step, and at its end. The two can differ: a state that
-// turns back to the surface by the end of the step is farthest from it on the way.
+// Where the run stands, at the middle of what is left of the step, and at its end. The three can
+// differ: a burst that begins at the crossing (`if(X < thr, 100*exp(-100*(time - t0)), 0)`) can be
+// over by the middle, and a state that turns back to the surface by the end of the step is farthest
+// from it on the way.
 bool CvodeSimulator::Impl::CvodesIntegrator::flows_ahead(std::vector<double> &f) {
     if (!screen_ || columns_ || !stepped_ || roots_->sliding() || crossed_too_often() ||
         !ends_past(t_now_))
@@ -310,9 +312,10 @@ bool CvodeSimulator::Impl::CvodesIntegrator::flows_ahead(std::vector<double> &f)
     if (x == nullptr)
         return false;
     const auto n = static_cast<std::size_t>(n_);
-    f.resize(2 * n);
+    f.resize(3 * n);
     Integrator::flows(middle, x, f.data());
     Integrator::flows(t_internal_, x_internal_.data(), f.data() + n);
+    Integrator::flows(t_now_, state(), f.data() + 2 * n);
     screen_->read_at(t_internal_, x_internal_.data(), g_ahead_);
     return true;
 }

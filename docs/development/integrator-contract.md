@@ -1683,6 +1683,8 @@ the step, on the branches before the crossing and on those after it. The run goe
 where no flow differs, at either place, by more than 1e-10 of its species' tolerance
 over the length of the step. The middle is read because a state that turns back to
 the surface by the end of the step has no difference there.
+*Added 2026-12-29 (#2060):* the flows are read at the crossing as well, since a burst
+that begins there can be over by the middle.
 
 The bar is far below the tolerance because the solver's history keeps the bend. Where
 the steps grow in the few steps after it, they enlarge what the bend put in, until the

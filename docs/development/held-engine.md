@@ -989,9 +989,10 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 4. **No needless restart**: when a grazing touch or 1-ulp bounce changes no
    branch slot, the integrator does not restart CVODES and steps smoothly past
    the touch. Nor does it where the crossing changes the flows by next to nothing
-   (contract D19): `flows_ahead` reads them at the middle and at the end of what is
-   left of the step, before the branches change, and `goes_on_over` reads them again
-   after and compares. The run goes on where the difference over the length of the
+   (contract D19): `flows_ahead` reads them at the crossing, and at the middle and the end
+   of what is left of the step, before the branches change, and `goes_on_over` reads them
+   again after and compares. (Without the reading at the crossing, a burst that begins there
+   and is over by the middle was lost whole, #2060.) The run goes on where the difference over the length of the
    step is within `kHeldNoRestart` (1e-10) of every species' tolerance. The bar is that
    low because CVODES keeps the bend in its history, and enlarges it where its steps
    grow in the few steps after. It restarts anyway where an event fired, where there
