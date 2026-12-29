@@ -592,7 +592,7 @@ class _Build:
         texts: set[str] = set()
         for side in sides:
             texts |= self.past_texts.get((s.id, side), set())
-        out = self._substitute(s, arm, self._solve(s, g), texts)
+        out = self._substitute(s, arm, self._solve(s, g), texts, g)
         if len(to_exprtk(out)) > _MAX_PUT_TEXT:
             raise HeldCopyError(
                 f"switch {s.id}'s branch on its surface ({to_exprtk(s.node)!r} in "
@@ -704,12 +704,14 @@ class _Build:
         arm: Node,
         values: dict[tuple, Node],
         texts: AbstractSet[str] = frozenset(),
+        g: Node | None = None,
     ) -> Node:
         """``arm`` with each quantity in ``values`` put at its value: in it,
         and in every function it reads that reads one, put in whole. For an
         observable of one species, every observable of that species moves
         with it. An operation written as one of ``texts`` has its argument
-        held in its domain (:func:`_in_domain`)."""
+        held in its domain (:func:`_in_domain`). Where the arm holds ``g``
+        itself, which ``values`` make 0, it reads 0."""
         shifts: dict[str, list[Node]] = {}
         for leaf, value in values.items():
             if leaf[0] != "name" or leaf[1] not in self.observables:
@@ -739,6 +741,8 @@ class _Build:
 
         def put(tree: Node, opening: frozenset[str]) -> Node:
             def visit(n: Node, _p, kids: list[Node], _a) -> Node:
+                if n == g:
+                    return _ZERO
                 if isinstance(n, Time) and ("time",) in values:
                     return values[("time",)]
                 if _is_name(n):
