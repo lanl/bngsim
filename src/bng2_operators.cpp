@@ -679,7 +679,8 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
         copied = end;
     };
 
-    std::string function; // the id of the one whose <Expression> comes next
+    std::string function;     // the id of the one whose <Expression> comes next
+    bool in_function = false; // between a <Function …> and its end tag
     std::size_t i = 0;
     while ((i = text.find('<', i)) != std::string::npos) {
         if (text.compare(i, 4, "<!--") == 0) {
@@ -690,6 +691,11 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
         if (text.compare(i, 9, "<![CDATA[") == 0) {
             const std::size_t e = text.find("]]>", i + 9);
             i = e == std::string::npos ? text.size() : e + 3;
+            continue;
+        }
+        if (xml::tag_named_at(text, i, "Function", /*closing=*/true)) {
+            in_function = false;
+            ++i;
             continue;
         }
         const char *tag = nullptr;
@@ -714,19 +720,23 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
             if (!self_closing && end != std::string::npos &&
                 xml::tag_named_at(text, end, "Expression", /*closing=*/true)) {
                 respell_at(i, end, "function '" + function + "'");
-            } else if (!self_closing && reader == XmlReader::kRuleMonkey) {
-                // A comment or a CDATA section in the text, which RuleMonkey's
-                // reader joins to it or reads as it: the expression RuleMonkey
-                // would run is not the text up to here, so it has had no check
-                // for BNG2.pl's operators, and `-2^k` ran at the engine's
-                // reading with no error. NFsim refuses such a function itself.
+            } else if (!self_closing && in_function) {
+                // A comment, a processing instruction, a CDATA section or an
+                // element in the text. Both engines' readers take the text
+                // beside one, or in one, and it has had no check for BNG2.pl's
+                // operators: `-2^k` ran at the engine's reading with no error.
+                // With a comment first, NFsim reads no expression and reported
+                // the run without the function's column. (An <Expression>
+                // that is no function's is not an expression the engines run.)
                 throw OperatorError(OperatorError::Kind::kTwoReadings,
                                     "function '" + function +
                                         "': its <Expression> holds something other than "
-                                        "text (a comment or a CDATA section), so it "
-                                        "cannot be checked for the operators BNG2.pl and "
-                                        "the engine read differently. Write the "
-                                        "expression as plain text, as BNG2.pl does.");
+                                        "text (a comment, a CDATA section, an element, "
+                                        "or a < that is not written &lt;), or the file "
+                                        "ends inside it, so it cannot be checked for the "
+                                        "operators BNG2.pl and the engine read "
+                                        "differently. Write the expression as plain "
+                                        "text, as BNG2.pl does.");
             }
             continue;
         }
@@ -741,6 +751,7 @@ std::optional<std::filesystem::path> write_respelled_xml(const std::string &src_
         }
         if (named == "Function") {
             function = id;
+            in_function = !self_closing;
             continue;
         }
         if (named == "Parameter" && reader == XmlReader::kNfsim) {

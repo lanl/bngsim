@@ -59,8 +59,9 @@ def test_plain_text_is_read_and_checked(tmp_path):
         "<![CDATA[20+(-2^k)+0*(5%3)]]>",
         "<!-- c -->20+(-2^k)+0*(5%3)",
         "3*A_left<!-- c -->",
+        "3*A_left<?x y?>",
     ],
-    ids=["comment after", "CDATA", "comment before", "comment after a plain one"],
+    ids=["comment after", "CDATA", "comment before", "comment, plain", "instruction"],
 )
 def test_an_expression_holding_more_than_text_is_refused_by_name(tmp_path, body):
     with pytest.raises(ModelError, match=r"function 'f'.*<Expression>.*plain text"):

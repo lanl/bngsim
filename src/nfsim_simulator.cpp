@@ -1205,8 +1205,9 @@ struct NfsimSimulator::Impl {
     // Refuses an overridden parameter that NFsim read from the XML and bngsim's
     // own reading of the file does not hold: its expression is unknown here,
     // and so is what reads it, so a flat write would leave every dependent at
-    // its old value. (An id written with a character reference is one: NFsim's
-    // reader decodes it.) A name neither holds is NFsim's to ignore, as before.
+    // its old value. (NFsim takes the <ListOfParameters> that is the model's
+    // own child; bngsim takes the first in the file, which may be another.)
+    // A name neither holds is NFsim's to ignore, as before.
     void refuse_unread_parameters(const ::NFcore::System *system) const {
         for (const auto &override_ : param_overrides) {
             const std::string &name = override_.first;

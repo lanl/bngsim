@@ -328,8 +328,6 @@ write_param_overridden_xml(const std::string &src_xml_path,
                 edits.push_back(xmltags::set_value(*value, format_override_value(it->second)));
             }
         });
-    // In the order of the text: a tag's attributes come in any order, its tags
-    // do not.
     fs::path tmp_path = make_unique_tmp_xml_path();
     std::ofstream out(tmp_path, std::ios::binary);
     if (!out) {

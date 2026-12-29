@@ -128,11 +128,16 @@ def test_the_file_as_written_moves_with_its_parameters(as_written):
 
 
 @pytest.mark.parametrize("layout", REWRITTEN)
-@pytest.mark.parametrize("before", [True, False], ids=["before initialize", "after initialize"])
-@pytest.mark.parametrize("name, value", [("k", 1.0), ("n", 5.0)])
+@pytest.mark.parametrize(
+    "name, value, before",
+    [("k", 1.0, True), ("k", 1.0, False), ("n", 5.0, True)],
+    ids=["k before initialize", "k after initialize", "n before initialize"],
+)
 def test_a_parameter_change_reaches_what_depends_on_it(
     tmp_path, as_written, layout, before, name, value
 ):
+    """``n`` after ``initialize`` moves nothing a run shows (the seed is laid
+    down already), so it is not a case here."""
     xml = _written(tmp_path, layout)
     assert _session(xml, name, value, before=before) == as_written[(name, before)]
 
@@ -142,11 +147,70 @@ def test_the_unchanged_run_and_its_function_column(tmp_path, as_written, layout)
     assert _session(_written(tmp_path, layout), None, 0.0) == as_written[(None, True)]
 
 
-@pytest.mark.parametrize("layout", REWRITTEN)
-def test_a_seed_amount_from_a_parameter_is_rounded(tmp_path, layout):
-    """``A0 = 2*n`` at n = 2.25 is 4.5 molecules: 5, not NFsim's truncated 4."""
-    observed, _ = _session(_written(tmp_path, layout), "n", 2.25)
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_seed_amount_from_a_parameter_is_reported_as_rounded(tmp_path, layout):
+    """``A0 = 2*n`` at n = 2.25 is 4.5 molecules, seeded as 5. NFsim rounds half
+    up itself, so the count is 5 either way; what bngsim's reading of the seed
+    gives is the warning that says so, which a file it could not read lost."""
+    xml = _written(tmp_path, layout)
+    with pytest.warns(bngsim.SsaRoundingWarning, match=r"A\(s~0\)"):
+        observed, _ = _session(xml, "n", 2.25)
     assert observed[0] == 5
+
+
+def test_a_seed_token_by_character_reference_is_its_parameter(tmp_path):
+    """Ids are decoded as NFsim decodes them, and so is the seed's token."""
+    xml = tmp_path / "m.xml"
+    text = _swap('<Parameter id="A0"', '<Parameter id="A&#48;"')(XML.read_text())
+    xml.write_text(_swap('concentration="A0"', 'concentration="A&#48;"')(text))
+    with pytest.warns(bngsim.SsaRoundingWarning, match=r"A\(s~0\)"):
+        observed, _ = _session(xml, "n", 2.25)
+    assert observed[0] == 5
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "3*A_left<!-- c -->",
+        "<![CDATA[3*A_left]]>",
+        "<!-- c -->3*A_left",
+        "3*A_left<?x y?>",
+        "3*A_left <b/>",
+    ],
+    ids=["comment after", "CDATA", "comment before", "instruction after", "an element"],
+)
+def test_an_expression_holding_more_than_text_is_refused_by_name(tmp_path, body):
+    """NFsim's reader takes the text beside a comment, or in a CDATA section,
+    and bngsim's check of it for BNG2.pl's operators did not: ``20+(-2^k)``
+    ran at 16 with no message. With the comment first the function's column
+    went missing instead."""
+    xml = tmp_path / "m.xml"
+    written = "<Expression> 3*A_left </Expression>"
+    xml.write_text(_swap(written, f"<Expression>{body}</Expression>")(XML.read_text()))
+    refused = pytest.raises(SimulationError, match=r"function 'f'.*<Expression>.*plain text")
+    with bngsim.NfsimSession(str(xml)) as session, refused:
+        session.initialize(seed=1)
+
+
+def test_an_expression_that_is_no_functions_is_not_refused(tmp_path, as_written):
+    """NFsim reads a function's own <Expression>; one elsewhere in the file is
+    not an expression it runs."""
+    xml = tmp_path / "m.xml"
+    stray = "</ListOfFunctions>\n    <Annotation><Expression><b>x</b></Expression></Annotation>"
+    xml.write_text(_swap("</ListOfFunctions>", stray)(XML.read_text()))
+    assert _session(xml, None, 0.0) == as_written[(None, True)]
+
+
+def test_a_directory_for_the_xml_is_refused_as_a_file_that_cannot_be_opened(tmp_path):
+    with bngsim.NfsimSession(str(tmp_path)) as session, pytest.raises(SimulationError):
+        session.initialize(seed=1)
+
+
+def test_plain_text_over_several_lines_is_not_refused(tmp_path, as_written):
+    xml = tmp_path / "m.xml"
+    spread = "<Expression>\n          3*A_left\n        </Expression>"
+    xml.write_text(_swap("<Expression> 3*A_left </Expression>", spread)(XML.read_text()))
+    assert _session(xml, None, 0.0) == as_written[(None, True)]
 
 
 @pytest.mark.parametrize("layout", REWRITTEN)
@@ -164,6 +228,20 @@ def test_simulator_gives_the_same_numbers(tmp_path, layout, name, value, start):
     written = run(_written(tmp_path / "..", "as BNG2.pl writes it"))
     assert written[0] == start
     assert run(_written(tmp_path, layout)) == written
+
+
+@pytest.mark.parametrize("layout", ["as BNG2.pl writes it", "no line breaks"])
+def test_a_rule_at_rate_zero_at_load_can_be_switched_on(tmp_path, layout):
+    """NFsim keeps a rule whose rate is zero at the load only when its rate's
+    parameter is one bngsim names to it as able to change: the names come
+    from the same reading of the file."""
+    text = _swap(K, K.replace('"0.1"', '"0"'))(XML.read_text())
+    text = _swap(KD, KD.replace('"0.2"', '"0"'))(text)
+    xml = tmp_path / "m.xml"
+    xml.write_bytes(LAYOUTS[layout](text).encode())
+    assert _session(xml, None, 0.0)[0] == [2000.0, 2000.0]
+    switched_on, _ = _session(xml, "k", 1.0, before=False)
+    assert switched_on[0] == 2000 and 200 < switched_on[1] < 350
 
 
 def test_a_changed_file_is_not_what_the_layout_tests_compare(tmp_path, as_written):

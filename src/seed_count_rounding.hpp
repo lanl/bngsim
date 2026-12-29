@@ -220,7 +220,8 @@ write_seed_rounded_xml(const std::string &src_xml_path,
                 if (conc == nullptr) {
                     return;
                 }
-                const std::string tok = text->substr(conc->begin, conc->end - conc->begin);
+                // Decoded, as a parameter's id is and as the engine reads it.
+                const std::string tok = tag.value(*text, "concentration").value_or("");
                 auto pinned = species_amount_overlay.end();
                 if (auto id = tag.value(*text, "id")) {
                     pinned = species_amount_overlay.find(*id);
