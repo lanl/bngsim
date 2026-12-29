@@ -1,6 +1,6 @@
-// A smooth function of the time, read over whole stretches of it at once: where it stands still
-// and then moves (contract G2). python/bngsim/_smooth_terms.py says what such a term is, and
-// where the stops go.
+// A smooth function of the time, read over whole stretches of it at once: where it stands still,
+// or nearly so, and then moves (contract G2). python/bngsim/_smooth_terms.py says what such a term
+// is, and where the stops go.
 
 #pragma once
 
@@ -26,7 +26,7 @@ class SmoothTerm {
         std::vector<int> reads;
     };
 
-    // A move of a term that stood still: when it left, and when it was half way.
+    // A move of a term that was slow before it: when it began, and when it was half way.
     struct Move {
         double left;
         double half_way;
@@ -35,7 +35,7 @@ class SmoothTerm {
     struct Reading {
         std::vector<Move> moves;
         std::size_t stretches = 0; // read
-        std::size_t unread = 0;    // left as they were, past the most that are read
+        std::size_t unread = 0;    // that may hold a move, past the most that are read
     };
 
     // Each operation of `ops` after those it reads, the term last.

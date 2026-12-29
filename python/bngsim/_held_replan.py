@@ -155,6 +155,9 @@ class KeptPlan:
         self.checked = 0
         #: The instants the run has after the last replan, by time: kept only to check them.
         self.instants: dict[float, Any] = {}
+        #: The run's stops at smooth pulses, from its plan or the last replan: kept only to check
+        #: them.
+        self.pulses: list[float] | None = None
         #: The crossings it passes over, by line and time: kept only to check it.
         self.passed: frozenset[tuple[int, float]] = frozenset()
         self.learned = False
@@ -674,6 +677,21 @@ def _clocks(c) -> tuple:
     )
 
 
+def compare_stops(t_now: float, keep: KeptPlan, kept, full, exact: bool) -> None:
+    """Raise where the stops at smooth pulses the run has after the replan ``kept`` are not those
+    of a full one: their number alone, where they go by a clock and are not ``exact``."""
+    had, keep.pulses = keep.pulses, list(full.stops)
+    if kept.same_stops and had is not None:
+        has = [t for t in had if t > t_now]
+    else:
+        has = list(kept.stops) if not kept.same_stops else keep.pulses
+    if len(has) != len(keep.pulses) or (exact and has != keep.pulses):
+        raise RuntimeError(
+            f"held replan at t = {t_now!r}: the run's stops at smooth pulses differ from a full "
+            f"replan's: {has!r}, full {keep.pulses!r}"
+        )
+
+
 def compare(t_now: float, kept, instants, full) -> None:
     """Raise where the replan the kept plan gives differs from a full one in
     any field, naming the first difference. ``instants``: those the run has
@@ -681,7 +699,6 @@ def compare(t_now: float, kept, instants, full) -> None:
     parts = (
         ("immediate flips", lambda r: tuple(map(_flip, r.immediate_flips))),
         ("row flips", lambda r: tuple(map(_flip, r.row_flips))),
-        ("pulse stops", lambda r: tuple(map(_bits, r.stops))),
         ("clocks", lambda r: _clocks(r.clocks)),
     )
     for name, read in parts:

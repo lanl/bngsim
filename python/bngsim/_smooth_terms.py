@@ -16,8 +16,9 @@ A **term** is a part of a rate law that reads the time or a counter clock and no
 over a whole stretch of time at once, by interval arithmetic (``src/smooth_term.cpp``). A
 stretch over which it can change by next to nothing holds nothing, and any other is cut up. So
 no pulse is too narrow to be found, and nothing is recognized by how it is written. A stop then
-goes half way up (or down) each move that follows a stretch the term stood still over. A term
-that repeats is read over one period.
+goes half way up (or down) each move that follows a stretch the term was slow over, slow next to
+the move: a dose on top of a slow rise is found as one on a level is. A term that repeats is read
+over one period.
 
 A stop changes nothing but where the solver restarts, so one that was not needed costs a
 restart and no more.
@@ -178,12 +179,15 @@ def _kinds(ops: Sequence[Op], *, formulas: bool) -> list[_Kind]:
             out.append(_Kind(polynomial=1))
         else:
             args = [out[r] for r in reads]
-            exponent = ops[reads[1]] if what == "^" else None
-            out.append(_kind_of(what, args, [moves[r] for r in reads], exponent, formulas))
+            fixed = [ops[r][1] if ops[r][0] == _VALUE else None for r in reads]
+            out.append(_kind_of(what, args, [moves[r] for r in reads], fixed, formulas))
     return out
 
 
-def _kind_of(what: str, args: list[_Kind], moves: list[bool], exponent, formulas: bool) -> _Kind:
+def _kind_of(
+    what: str, args: list[_Kind], moves: list[bool], fixed: list, formulas: bool
+) -> _Kind:
+    """``fixed``: the number each argument is, ``None`` where it is none."""
     read = any(a.read for a in args)
     if what == "if":
         args = args[1:]
@@ -206,12 +210,13 @@ def _kind_of(what: str, args: list[_Kind], moves: list[bool], exponent, formulas
             return a._replace(read=read)
         return _Kind(a.degree, 0, bump, read or by.degree > 0 or by.bump != 1)
     if what == "^" and not moves[1]:
-        n = exponent[1] if exponent[0] == _VALUE else None
+        n = fixed[1]
         if n in (1.0, 2.0, 3.0):
             degree = a.degree * int(n)
             return _Kind(degree, a.polynomial, bump, read or degree > _PLAIN_DEGREE)
     if what == "^" and not moves[0]:
         a, what = args[1], "exp"
+        formulas = formulas and fixed[0] == math.e  # `_value_bump_calls` takes no other
     if what in ("exp", "sin", "cos") and a.polynomial and a.degree <= 1:
         return _Kind(1, 0, 0, read)
     if formulas and a.polynomial == 2:
@@ -457,7 +462,7 @@ _INF = math.inf
 
 
 class Move(NamedTuple):
-    """A move of a term that stood still: when it left, and when it was half way."""
+    """A move of a term that was slow before it: when it began, and when it was half way."""
 
     left: float
     half_way: float
@@ -522,7 +527,7 @@ class SmoothTerm:
                 if unread or count > most:
                     return int(min(max(count, most + 1), 1e15))
                 for move in moves:
-                    found.update(_stops_of(move, lo, hi, period, b))
+                    found.update(_stops_of(move, lo, hi, period, b, t_start - origin))
         stops = (t + origin for t in found)
         return sorted(t for t in stops if t_start < t <= t_end)
 
@@ -558,10 +563,13 @@ def _patterns(term: _Values, repeats, kept: dict, a: float, b: float, until: flo
         yield lo, hi, period, moves_in(first, first + period, True)
 
 
-def _stops_of(move: Move, lo: float, hi: float, period: float, end: float) -> Iterable[float]:
-    """The stops of a move that comes every ``period`` from ``lo`` to ``hi``. One that has left
-    where the run ends, and is not half way, has its stop at the end: the step that reaches the
-    last output is taken past it and read back, and would be over the pulse (#1286)."""
+def _stops_of(
+    move: Move, lo: float, hi: float, period: float, end: float, after: float
+) -> Iterable[float]:
+    """The stops of a move that comes every ``period`` from ``lo`` to ``hi``, those past ``after``
+    among them. One that has left where the run ends, and is not half way, has its stop at the
+    end: the step that reaches the last output is taken past it and read back, and would be over
+    the pulse (#1286)."""
     left, half_way = move
     if math.isinf(period):
         if lo < half_way <= hi:
@@ -569,7 +577,8 @@ def _stops_of(move: Move, lo: float, hi: float, period: float, end: float) -> It
         elif hi == end and left < end < half_way:
             yield end
         return
-    first, last = math.floor((lo - half_way) / period), math.ceil((hi - left) / period)
+    first = math.floor((max(lo, after) - half_way) / period)
+    last = math.ceil((hi - left) / period)
     for n in range(first, last + 1):
         t = half_way + n * period
         if lo < t <= hi:

@@ -15,6 +15,7 @@ import math
 import bngsim
 import numpy as np
 import pytest
+from bngsim import _smooth_terms as terms
 
 U = "(time - P*floor(time/P))"
 #: The area of a bell curve a width of 1 wide.
@@ -126,6 +127,37 @@ def test_at_a_time_an_event_moves(delay) -> None:
     assert _last(_run(text, 24.0 * 50)) == pytest.approx(50 * 0.05 * math.pi, rel=1e-5)
 
 
+@pytest.mark.parametrize(
+    ("base", "log"), [("2", math.log(2)), ("10", math.log(10)), ("k", math.log(3))]
+)
+def test_a_bell_curve_of_another_base(base, log) -> None:
+    out = _run(f"X = 0; k = 3; J1: -> X; {base}^(-((time - 50)/0.1)^2);", 100.0)
+    assert _last(out) == pytest.approx(0.1 * BELL / math.sqrt(log), rel=1e-6)
+
+
+@pytest.mark.parametrize("w", [0.1, 0.01])
+@pytest.mark.parametrize("at", [3.0, 9.0])
+def test_a_daily_dose_on_top_of_a_daily_wave(at, w) -> None:
+    """A saturating uptake of a wave with a dose on it: the wave and the dose are one term."""
+
+    def rate(t, dose):
+        signal = 5.0 + np.sin(2 * np.pi * t / 24) + dose * np.exp(-(((t - at) / w) ** 2))
+        return signal**2 / (25.0 + signal**2)
+
+    def area(t, dose):
+        v = rate(t, dose)
+        return float(np.sum(0.5 * (v[1:] + v[:-1]) * np.diff(t)))
+
+    near = np.linspace(at - 10 * w, at + 10 * w, 200_001)
+    day = np.linspace(0.0, 24.0, 200_001)
+    want = 20 * (area(day, 0.0) + area(near, 3.0) - area(near, 0.0))
+    text = (
+        f"X = 0; G := 5 + sin(2*pi*time/24) + 3*exp(-((time - 24*floor(time/24) - {at})/{w})^2);"
+        " J1: -> X; G^2/(25 + G^2);"
+    )
+    assert _last(_run(text, 480.0)) == pytest.approx(want, rel=1e-6)
+
+
 def test_from_a_late_start() -> None:
     law = TRAINS["bell curve by floor"][0]
     out = _run(
@@ -190,6 +222,28 @@ def test_the_columns_of_a_train() -> None:
     got = np.asarray(out.sensitivities)[-1, 0]
     x = 300 * 0.75 * BELL
     np.testing.assert_allclose(got, [x / 3, x / 0.75, 0.0], rtol=1e-5, atol=1e-4)
+
+
+def test_an_event_that_moves_no_pulse_asks_for_none(monkeypatch) -> None:
+    """Every fire of ``Y`` back to 0 listed each dose left in the run again: 26 s for 4,000 days
+    of them, and 1.2 s now. The run keeps the stops it has."""
+    asked = []
+    listed = terms.SmoothTerm.stops
+
+    def counted(self, *args):
+        out = listed(self, *args)
+        asked.append(len(out))
+        return out
+
+    monkeypatch.setattr(terms.SmoothTerm, "stops", counted)
+    monkeypatch.delenv("BNGSIM_HELD_CHECK_REPLANS", raising=False)
+    law = TRAINS["bell curve by floor"][0]
+    text = (
+        f"X = 0; Y = 0; P = 24; c = 12; w = 0.75; J1: -> X; {law}; J2: -> Y; 1;"
+        " E: at (Y > 5): Y = 0;"
+    )
+    assert _last(_run(text, 2400.0)) == pytest.approx(100 * 0.75 * BELL, rel=1e-5)
+    assert asked == [100]
 
 
 def test_a_run_after_a_parameter_is_set_has_stops_of_its_own() -> None:

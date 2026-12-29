@@ -70,7 +70,7 @@ import bngsim
 import numpy as np
 import pytest
 from bngsim import _bngsim_core as _core
-from bngsim import _crossing_schedule, _held_engine
+from bngsim import _held_engine
 from bngsim._held import held_model
 from bngsim._held_plan import Planner
 
@@ -1122,9 +1122,7 @@ def _against_central_differences(tmp_path, text, names) -> None:
         "run-on-past-an-output-on",
     ],
 )
-def test_a_frame_that_would_keep_another_windows_power_is_refused(
-    tmp_path, monkeypatch, text, param
-):
+def test_a_frame_that_would_keep_another_windows_power_is_refused(tmp_path, text, param):
     """A column of one window's parameter is in that window's frame at t = 7,
     which takes its own power out of the column and leaves the other's in it,
     unbounded: dX/dD2 came back -0.04 for 0.38, with no error. It is refused
@@ -1144,12 +1142,7 @@ def test_a_frame_that_would_keep_another_windows_power_is_refused(
     closes through a singular power: unrefused, that run makes no progress
     short of t = 7. A switch between the two that only an output reads does
     not end that frame: unrefused, the column came back 18% off after t = 7,
-    with no error.
-
-    Each window rises and falls as a smooth function of the time, and has stops
-    of its own that end the frame: they are left out here, as where a window
-    reads state (the next test has them)."""
-    monkeypatch.setattr(_crossing_schedule, "shapes_of", lambda ops, formulas: [])
+    with no error."""
     sim = _sim(_load(tmp_path, text, "two_edges"), sensitivity_params=["k1", param])
     with pytest.raises(
         bngsim.SensitivityRefusedForParametersError,
@@ -1158,28 +1151,16 @@ def test_a_frame_that_would_keep_another_windows_power_is_refused(
         sim.run(sample_times=TWO_EDGES_T, rtol=1e-8, atol=1e-10)
 
 
-@pytest.mark.parametrize("windows_stop", [True, False], ids=["windows-stop", "pulse-alone"])
 @pytest.mark.parametrize(
     "text",
     [RUN_ON_PAST_A_PULSE, RUN_ON_PAST_AN_OUTPUT_AND_A_PULSE],
     ids=["pulse", "output-and-pulse"],
 )
-def test_a_pulse_between_ends_the_frame_that_would_run_on(
-    tmp_path, monkeypatch, text, windows_stop
-):
+def test_a_pulse_between_ends_the_frame_that_would_run_on(tmp_path, text):
     """In RUN_ON, the column of ``on`` is refused: its frame from t = 3 runs on
     to t = 7. A smooth pulse's stop between restarts the run and ends that
     frame, so the column reaches t = 7 in no frame and is given, right, with
     a switch that only an output reads between too."""
-    if not windows_stop:
-        monkeypatch.setattr(_crossing_schedule, "shapes_of", lambda ops, formulas: [])
-    _against_central_differences(tmp_path, text, ["on", "k1"])
-
-
-@pytest.mark.parametrize("text", [RUN_ON, RUN_ON_PAST_AN_OUTPUT], ids=["run-on", "past-an-output"])
-def test_a_windows_own_stops_end_the_frame_too(tmp_path, text):
-    """RUN_ON's second window rises for 3.9 time units and falls in 1e-3 at its close, and has a
-    stop in each: the column that is refused without them is given, and right."""
     _against_central_differences(tmp_path, text, ["on", "k1"])
 
 

@@ -223,7 +223,11 @@ void StopSchedule::replace_after(double t_now, HeldRescheduleResult &&rr,
 
 void StopSchedule::splice(double t_now, HeldRescheduleResult &&rr) {
     if (rr.whole) {
-        stops_.clear();
+        for (auto it = stops_.begin(); it != stops_.end();) {
+            it->second.instant = nullptr;
+            it->second.clocks = nullptr;
+            it = it->second.pulse && it->first > t_now ? std::next(it) : stops_.erase(it);
+        }
         crossings_->clear();
     } else {
         for (auto &[t, in] : as_given_)
@@ -244,7 +248,8 @@ void StopSchedule::splice(double t_now, HeldRescheduleResult &&rr) {
             put(t, std::make_shared<const HeldInstant>(std::move(in)));
     }
     clocks_ = std::make_shared<const HeldClocks>(std::move(rr.clocks));
-    set_pulses(rr.stops, t_now);
+    if (!rr.same_stops)
+        set_pulses(rr.stops, t_now);
 }
 
 bool StopSchedule::place_timers(double t_now, const std::vector<int> &fired,

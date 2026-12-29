@@ -483,6 +483,7 @@ class HeldRefusal:
 class HeldRescheduleResult:
     clocks: HeldClocks
     may_place_timers: bool
+    same_stops: bool
     whole: bool
     def __init__(self) -> None:
         ...

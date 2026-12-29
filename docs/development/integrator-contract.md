@@ -261,10 +261,10 @@ or `%` of time steps its branch at each integer its argument passes. An event
 whose trigger is strict, as `time > 5` is, fires at the next double after its
 crossing, not on it (D17).
 
-A smooth function of the time or of a counter clock that stands still and then
-moves, such as a dose written as a bell curve at noon each day, has a scheduled
-stop on the way up or down each such move, though no branch flips there, however
-the function is written. Where that is more stops than a run may make, the run is
+A smooth function of the time or of a counter clock that stands still, or goes
+slowly, and then moves fast, such as a dose written as a bell curve at noon each
+day, has a scheduled stop on the way up or down each such move, though no branch
+flips there, however the function is written. Where that is more stops than a run may make, the run is
 refused by name. Today's engine places them at the middle of a bell curve, a
 `cosh` or a `tanh` of the time itself (#1286), and steps over the others.
 

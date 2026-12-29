@@ -131,22 +131,27 @@ A `CrossingSchedule` holds five model-level products built once per model:
    says that it never stands still (a line, a sine, a decay). At a run's parameter
    values its value and its slope are bounded over whole stretches of time, by
    interval arithmetic, in C++ (`src/smooth_term.cpp`). A stretch the term is a
-   straight line over, to within 1e-4 of all it changes by, is known, and any other
+   straight line over, to within 2.5e-4 of all it changes by, is known, and any other
    is cut in from two to eight parts, more the farther it is from known, and read
    again. So a pulse is found however narrow it is and however it is written. A
-   stop goes half way up (or down) each move that follows a stretch the term stood
-   still over, rounded to about a thousandth of that move, so that two rate laws
-   that read one dose have one stop at it. A term that repeats is read over one
-   period. An evaluation with more such stops than `stop_budget`, or with a term
-   that takes more than three million stretches to read, returns an `OverBudget`
+   stop goes half way up (or down) each move that follows a stretch the term was
+   slow over, rounded to about a thousandth of that move, so that two rate laws
+   that read one dose have one stop at it. A move is as long as the term goes one
+   way at more than a sixteenth of its steepest rate there, and what is below that
+   is slow. So a dose on top of a slow rise is found as one on a level is, and a
+   sine has no such move. A term that repeats is read over one period. An
+   evaluation with more such stops than `stop_budget`, or with a term in which
+   three million stretches leave room for a move not found, returns an `OverBudget`
    whose `switch_id` is `None`. The stops depend on the parameter values and the
    span alone, never on what an earlier run read.
 
-   Which stretches count as standing still (`kStill`, `kStoodFor`,
-   `kStoodFromAJump`) was set by runs of 6,400 random trains of pulses of eight
-   kinds against their exact areas: a move that follows a shorter stretch is seen
-   by the solver's own steps. On the 1,291 BioModels models that load, 33 have
-   these stops, most of them daily light or doses.
+   How slow, and for how long (`kSlow`, `kQuiet`, `kQuietFromAJump`), was set by
+   runs of 20,000 random trains of pulses of eight kinds, on a level and on a
+   drift, against their exact areas: a move that follows a shorter stretch is seen
+   by the solver's own steps. On the 1,291 BioModels models that load, 18 have
+   these stops, most of them daily light or doses. A move that is steepest where it
+   starts or ends has a corner there, such as where a window closes, and that is a
+   switch with a stop of its own.
 
 4. **What moves a schedule (`event_moves`) — for phase 3.9 (#2056).** For every
    event in the model, `EventMoves` lists:
