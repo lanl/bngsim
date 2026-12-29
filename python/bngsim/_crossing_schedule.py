@@ -21,6 +21,7 @@ Nothing in the integrator reads this yet; phase 3.5 (#2052), 3.7 (#2054),
 
 from __future__ import annotations
 
+import functools
 import math
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -28,8 +29,6 @@ from dataclasses import dataclass, field, replace
 from itertools import combinations, islice
 from types import MappingProxyType
 from typing import cast
-
-import numpy as np
 
 from bngsim._expr_tree import (
     CONSTANTS,
@@ -479,7 +478,7 @@ class CrossingSchedule:
             yield (f"pulse[{i}].guard", p.guard)
         for i, term in enumerate(self.terms):
             for name in sorted(term.reads):
-                yield (f"term[{i}].{name}", Sym(name))
+                yield (f"term[{i}].{name}", _leaf(name))
         for sp_i, dmap in sorted(self.ic_derivs.items()):
             for pname, node in sorted(dmap.items()):
                 yield (f"ic_deriv[{sp_i}][{pname}]", node)
@@ -5350,7 +5349,7 @@ def _evaluate_schedule_inner(
             if isinstance(stops, int):
                 over_budget.append(OverBudget(None, term.owner, stops, None))
             else:
-                pulse_times.update(stops.tolist())
+                pulse_times.update(stops)
 
     return EvaluatedSchedule(
         crossings=tuple(crossings),
@@ -5360,6 +5359,12 @@ def _evaluate_schedule_inner(
     )
 
 
+@functools.lru_cache(maxsize=4096)
+def _leaf(name: str) -> Sym:
+    """One node for each name, so that :meth:`CrossingSchedule._text` writes it once."""
+    return Sym(name)
+
+
 def _stops_of_terms(
     ev: _ExprTkEval,
     terms: Sequence[SmoothTerm],
@@ -5367,14 +5372,14 @@ def _stops_of_terms(
     t_start: float,
     t_end: float,
     most: int,
-) -> Iterator[tuple[SmoothTerm, np.ndarray | int]]:
+) -> Iterator[tuple[SmoothTerm, list[float] | int]]:
     """Each term with its stops (:meth:`SmoothTerm.stops`)."""
     values: dict[str, float] = {PLANNED_AT: ev.t_ref}
 
     def value(name: str) -> float:
         v = values.get(name)
         if v is None:
-            v = values[name] = ev.scalar(Sym(name))
+            v = values[name] = ev.scalar(_leaf(name))
         return v
 
     for term in terms:

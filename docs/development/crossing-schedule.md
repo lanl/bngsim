@@ -130,16 +130,20 @@ A `CrossingSchedule` holds five model-level products built once per model:
    and no other state is a `SmoothTerm` (`bngsim._smooth_terms`), unless its form
    says that it never stands still (a line, a sine, a decay). At a run's parameter
    values its value and its slope are bounded over whole stretches of time, by
-   interval arithmetic. A stretch the term is a straight line over, to within
-   1e-4 of all it changes by, is known, and any other is cut in four and read
+   interval arithmetic, in C++ (`src/smooth_term.cpp`). A stretch the term is a
+   straight line over, to within 1e-4 of all it changes by, is known, and any other
+   is cut in from two to eight parts, more the farther it is from known, and read
    again. So a pulse is found however narrow it is and however it is written. A
    stop goes half way up (or down) each move that follows a stretch the term stood
-   still over. A term that repeats is read over one period. An evaluation with more
-   such stops than `stop_budget` returns an `OverBudget` whose `switch_id` is
-   `None`.
+   still over, rounded to about a thousandth of that move, so that two rate laws
+   that read one dose have one stop at it. A term that repeats is read over one
+   period. An evaluation with more such stops than `stop_budget`, or with a term
+   that takes more than three million stretches to read, returns an `OverBudget`
+   whose `switch_id` is `None`. The stops depend on the parameter values and the
+   span alone, never on what an earlier run read.
 
-   Which stretches count as standing still (`_STILL`, `_STOOD_FOR`,
-   `_STOOD_FROM_A_JUMP`) was set by runs of 6,400 random trains of pulses of eight
+   Which stretches count as standing still (`kStill`, `kStoodFor`,
+   `kStoodFromAJump`) was set by runs of 6,400 random trains of pulses of eight
    kinds against their exact areas: a move that follows a shorter stretch is seen
    by the solver's own steps. On the 1,291 BioModels models that load, 33 have
    these stops, most of them daily light or doses.

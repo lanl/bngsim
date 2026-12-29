@@ -1,8 +1,9 @@
 """Where a smooth function of the time stands still and then moves (:mod:`bngsim._smooth_terms`).
 
-The module reads a term by the bounds of its value and of its slope over whole stretches of
-time. So each function's bounds are checked here against its values and its secants, and its
-values against the engine's own evaluator. ``test_held_smooth_pulses.py`` has the runs.
+A term is read by the bounds of its value and of its slope over whole stretches of time
+(``src/smooth_term.cpp``). So each function's bounds are checked here against its values and its
+secants, and its values against the engine's own evaluator. ``test_held_smooth_pulses.py`` has
+the runs.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ _TEXTS = {
     "logn": "logn(1.01 + (c*(t - d))^2, 3)",
     "root": "root(1.01 + (c*(t - d))^2, 3)",
     "roundn": "roundn(c*(t - d), 1)",
+    "roundn to digits that move": "roundn(c*t, 3*sin(t))",
     "hypot": "hypot(c*t, d*t - 1)",
     "mod": "mod(c*t, d)",
     "max": "max(c*t, d, 3 - t)",
@@ -67,6 +69,7 @@ _TEXTS = {
     "/": "sin(c*t)/(1 + (t - d)^2)",
     "/ by what passes 0": "1/(t - d)",
     "%": "(c*(t - d)) % 2.5",
+    "% by what moves": "(c*t) % (2.5 + sin(t))",
     "^2": "(t - d)^2",
     "^3": "(t - d)^3",
     "^-2": "(t - d)^(-2)",
@@ -84,9 +87,8 @@ def _term(text: str, **values: float) -> terms._Values:
 
 
 def test_every_function_a_rate_law_can_call_is_read_or_listed() -> None:
-    assert set(BUILTIN_FUNCTIONS) - set(terms._BOUNDS) == _WRITTEN_AS_OTHERS | _WITHOUT_BOUNDS
-    assert set(terms._SLOPES) <= set(terms._BOUNDS)
-    assert set(BUILTIN_FUNCTIONS) & set(terms._BOUNDS) <= set(_TEXTS)
+    assert set(BUILTIN_FUNCTIONS) - terms.FUNCTIONS == _WRITTEN_AS_OTHERS | _WITHOUT_BOUNDS
+    assert set(BUILTIN_FUNCTIONS) & terms.FUNCTIONS <= set(_TEXTS)
 
 
 @pytest.mark.parametrize("name", list(_TEXTS))
@@ -96,14 +98,15 @@ def test_the_bounds_hold_the_values_and_the_line_holds_within_its_error(name) ->
     rng = np.random.default_rng(7)
     checked = 0
     for _ in range(12):
-        term = _term(_TEXTS[name], c=rng.uniform(-3, 3), d=rng.uniform(-3, 3))
+        read = _term(_TEXTS[name], c=rng.uniform(-3, 3), d=rng.uniform(-3, 3)).read
+        at = np.vectorize(read.at)
         lo = rng.uniform(-6, 6, 60)
         width = 10.0 ** rng.uniform(-3, 1, 60)
-        off = term.off(lo, lo + width)
+        off = np.vectorize(read.off)(lo, lo + width)
         assert np.all(off >= 0.0)
-        a, b = term.at(lo), term.at(lo + width)
+        a, b = at(lo), at(lo + width)
         for part in np.linspace(0.0, 1.0, 41):
-            v = term.at(lo + part * width)
+            v = at(lo + part * width)
             line = a + part * (b - a)
             slack = 1e-9 * (1.0 + np.abs(a) + np.abs(b) + np.abs(v))
             wrong = np.isfinite(off) & (np.abs(v - line) > off + slack)
@@ -128,24 +131,53 @@ def test_the_values_are_the_engines(name) -> None:
         for i, ch in enumerate(text)
     )
     engine = np.asarray(model._core.evaluate_over_times(text, at.tolist(), 0.0))
-    np.testing.assert_allclose(
-        _term(_TEXTS[name], **values).at(at), engine, rtol=1e-12, atol=1e-12
-    )
+    read = _term(_TEXTS[name], **values).read
+    np.testing.assert_allclose([read.at(t) for t in at], engine, rtol=1e-12, atol=1e-12)
 
 
-def test_the_slope_makes_a_smooth_term_cheap_to_read() -> None:
-    """A bell curve 1e-6 of the span wide is found in a few thousand stretches."""
-    term = _term("exp(-((t - 0.3217)/w)^2)", w=1e-6)
-    t, v, jumps = terms._sketch(term, 0.0, 1.0)
-    assert len(t) < 3000 and not jumps.any()
-    (up,) = terms._moves(t, v, jumps)
-    assert up.half_way == pytest.approx(0.3217 - 1e-6 * math.sqrt(math.log(2.0)), abs=1e-8)
+def test_a_narrow_bell_curve_is_found_in_few_stretches() -> None:
+    """1e-6 of the span wide, by its slope: its values alone took a hundred times more."""
+    moves, stretches, unread = _term("exp(-((t - 0.3217)/w)^2)", w=1e-6).read.read(0.0, 1.0, False)
+    assert stretches < 2000 and not unread
+    ((_, half_way),) = moves
+    assert half_way == pytest.approx(0.3217 - 1e-6 * math.sqrt(math.log(2.0)), abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("text", "whole"),
+    [("t^4/(50^4 + t^4)", 1000), ("t*exp(-t)/(1 + t)", 1000), ("1/(1 + exp(-(t - 50)/5))", 1000),
+     ("exp(20*(cos(t) - 1))", 20_000)],
+)  # fmt: skip
+def test_a_term_costs_little_to_read(text, whole) -> None:
+    """A run in legs reads each term again for every leg, and a fit for every new value of a
+    parameter of it. Read in 64 stretches and more each time, a model of fifteen such terms took
+    80 times as long for a leg."""
+    read = _term(text).read
+    assert read.read(0.0, 100.0, False)[1] < whole
+    for lo in np.linspace(0.0, 99.0, 34):
+        assert read.read(lo, lo + 0.1, False)[1] <= 250
 
 
 def test_a_constant_with_rounding_in_it_has_no_moves() -> None:
     """BIOMD0000000342's rate was constant to 11 digits, and each of its last bits was a move."""
-    term = _term("5 + 1e-14*sin(1e6*t)")
-    assert not terms._moves(*terms._sketch(term, 0.0, 100.0))
+    assert _term("5 + 1e-14*sin(1e6*t)").read.read(0.0, 100.0, False) == ([], 8, 0)
+
+
+def test_the_moves_of_a_period_are_those_of_the_next_one() -> None:
+    """Read alone, the period from 0 starts half way up a pulse that began in the one before."""
+    read = _term("exp(-((mod(t + 12, 24) - 12)/0.75)^2)").read
+    ((_, half_way),) = read.read(0.0, 24.0, True)[0]
+    assert half_way == pytest.approx(48.0 - 0.75 * math.sqrt(math.log(2.0)), abs=1e-3)
+
+
+def test_what_cannot_be_read_is_refused_by_name() -> None:
+    for ops, message in (
+        ([("sinc", 0.0, [0])], "sinc"),
+        ([("t", 0.0, []), ("exp", 0.0, [1])], "not before it"),
+        ([], "no operations"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            terms._SmoothTerm(ops)
 
 
 @pytest.mark.parametrize(
@@ -164,6 +196,10 @@ def test_a_constant_with_rounding_in_it_has_no_moves() -> None:
 def test_the_period_of_a_term(text, values, period) -> None:
     found = terms._repeats(_term(text, **values))
     assert (found is None) if period is None else found[0] == pytest.approx(period, rel=1e-12)
+
+
+#: Constants a dose is taken by in one rate law after another.
+_SCALES = [(k, 0.37 * 1.9**k, 1e-6 * (k + 1)) for k in range(12)]
 
 
 def _schedule(law: str, extra: str = ""):
@@ -213,6 +249,31 @@ def test_more_pulses_than_a_run_may_stop_at_are_over_the_budget() -> None:
     (over,) = found.over_budget
     assert over.switch_id is None and over.owner == schedule.terms[0].owner
     assert over.estimated_count == pytest.approx(1e9, rel=0.01)
+
+
+def test_two_rate_laws_that_read_one_dose_have_one_stop_at_it() -> None:
+    dose = "exp(-((time - 24*floor(time/24) - 12)/0.75)^2)"
+    text = "\n".join(f"J{k}: -> X; {c}*{dose}/(1 + {d}*{dose});" for k, c, d in _SCALES)
+    model = bngsim.Model.from_antimony_string(f"model m\n X = 0;\n{text}\nend")
+    schedule = crossing_schedule(model)
+    assert len(schedule.terms) == len(_SCALES)
+    assert len(schedule.evaluate(model, 0.0, 240.0).pulses) == 10
+
+
+def test_a_term_too_long_to_read_is_over_the_budget() -> None:
+    """The pulses of 20,000 days, each a little wider than the last, so that no period reads them
+    all. They were read as far as the most stretches a reading takes, and the rest were lost with
+    no error."""
+    law = "exp(-((time - 24*floor(time/24) - 12)/(0.01 + 1e-9*time))^2)"
+    model, schedule = _schedule(law)
+    found = schedule.evaluate(model, 0.0, 24.0 * 20_000)
+    assert not found.pulses
+    (over,) = found.over_budget
+    assert over.switch_id is None and over.estimated_count > 1_000_000
+    assert len(schedule.evaluate(model, 0.0, 24.0 * 1000).pulses) == 1000
+    with pytest.raises(bngsim.NotSupportedError, match="too many for one run") as refused:
+        bngsim.Simulator(model, switches="held").run(t_span=(0.0, 24.0 * 20_000), n_points=2)
+    assert refused.value.code == "held.not_supported"
 
 
 def test_a_chain_of_functions_that_share_their_parts_is_read_part_by_part(tmp_path) -> None:

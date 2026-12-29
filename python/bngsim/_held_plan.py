@@ -67,9 +67,9 @@ def _refuse_over_budget(ev, t_start: float, t_end: float, stops: Stops) -> None:
     if ob.switch_id is None:
         raise _refuse(
             "held.not_supported",
-            f"switches='held' would stop at about {ob.estimated_count} smooth pulses of "
-            f"{ob.owner!r} over ({t_start!r}, {t_end!r}], past the run's budget of stops. "
-            f"{stops.shorter}, or leave switches out.",
+            f"switches='held' cannot stop at every smooth pulse of {ob.owner!r} over "
+            f"({t_start!r}, {t_end!r}], which has too many for one run. {stops.shorter}, or "
+            "leave switches out.",
             owner=ob.owner,
         )
     raise _refuse(

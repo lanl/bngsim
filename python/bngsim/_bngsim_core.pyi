@@ -2520,6 +2520,35 @@ class _MirJit:
         """
         The address of the compiled function `name`, or 0 if the source defines none. It stays valid while this object lives. Internal.
         """
+class _SmoothTerm:
+    """
+    A smooth function of the time, read over whole stretches of it at once. Internal.
+    """
+    @staticmethod
+    def functions() -> list[str]:
+        """
+        The names of the functions a term can hold.
+        """
+    def __init__(self, ops: collections.abc.Sequence[tuple[str, typing.SupportsFloat | typing.SupportsIndex, collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]]]) -> None:
+        """
+        Each operation as (what, value, reads) after those it reads, the term last: the time ('t'), a constant ('value'), or a function of the operations at the places reads.
+        """
+    def at(self, t: typing.SupportsFloat | typing.SupportsIndex) -> float:
+        """
+        The term's value at a time.
+        """
+    def constants(self) -> list[float]:
+        """
+        The value of each operation that does not read the time, and NaN for one that does.
+        """
+    def off(self, lo: typing.SupportsFloat | typing.SupportsIndex, hi: typing.SupportsFloat | typing.SupportsIndex) -> float:
+        """
+        How far the term can be, at most, from the line between its values at the ends of a stretch.
+        """
+    def read(self, a: typing.SupportsFloat | typing.SupportsIndex, b: typing.SupportsFloat | typing.SupportsIndex, repeats: bool) -> tuple[list[tuple[float, float]], int, int]:
+        """
+        The term's moves from a to b, each as when it left and when it was half way; in how many stretches the term was read; and how many were left unread. repeats: b - a is a period, and the moves are those of the next one.
+        """
 def _exprtk_literal(literal: str) -> str:
     """
     A spelling of the number literal `literal` that ExprTk reads as the double strtod gives: the literal itself where ExprTk reads it so, otherwise an exact form.

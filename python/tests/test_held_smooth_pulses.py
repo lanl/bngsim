@@ -233,7 +233,9 @@ def test_each_row_of_a_batch_has_its_own_stops() -> None:
 
 def test_more_pulses_than_a_run_may_stop_at_are_refused_by_name() -> None:
     text = "X = 0; J1: -> X; exp(500*(cos(2*pi*time/0.001) - 1));"
-    with pytest.raises(bngsim.NotSupportedError, match="stop at about 10+ smooth pulses of") as e:
+    with pytest.raises(
+        bngsim.NotSupportedError, match="cannot stop at every smooth pulse of"
+    ) as e:
         _run(text, 1e6)
     assert e.value.code == "held.not_supported"
     assert _last(_run(text, 0.02)) == pytest.approx(

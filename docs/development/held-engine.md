@@ -1479,6 +1479,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_host.hpp`, `held_host.cpp` | the model behind `held::run`'s questions, and how a row is recorded |
 | `src/held_columns_host.hpp`, `held_columns_host.cpp` | the questions only a run with sensitivity columns is asked |
 | `src/value_difference.hpp`, `value_difference.cpp` | the checks on the differenced derivative of what an event assigns, which the default engine makes too |
+| `src/smooth_term.hpp`, `smooth_term.cpp` | where a smooth function of the time stands still and then moves, for the stops at smooth pulses |
 | `src/held_run_parts.hpp`, `held_run.cpp` | what `held::run` is given for a run, put together, and a run over it |
 | `src/steady_march.hpp` | what the steady-state solver in `src/steady_state.cpp` asks of the engine under it |
 | `src/held_march.hpp`, `held_march.cpp` | the held engine's answers: a run taken a step at a time, and the branches the solver's own evaluations are read on |
