@@ -887,8 +887,9 @@ these cases, between 1 run in 25 and 1 in 440 shows one such point.
   (`event_clock_reset`).
 
 The ties behave as the contract would want: every tie that owes a refusal gets
-one, by name, and so does `coincident_and`'s, which may be refused. The additive pair, the rate columns at every tie, and an event
-that moves the state across a surface come back right on every run.
+one, by name, and so does `coincident_and`'s, which may be refused. The additive
+pair, the rate columns at every tie, and an event that moves the state across a
+surface come back right on every run.
 `event_state_reset` and `event_cross_switch` fail nowhere, and
 `coincident_state` only on its flips.
 

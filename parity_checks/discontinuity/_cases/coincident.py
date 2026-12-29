@@ -8,7 +8,8 @@ give it; where they have none (the order of the two decides them), the run owes
 a refusal of those columns, or, where both instants are switch times, may give
 the one-sided value for the parameter increasing (the contract's D20). An ulp
 from the tie it may decline them (``Permitted``): whether instants a double
-apart are kept apart is the contract's to say (#1916). The species have a value everywhere.
+apart are kept apart is the contract's to say (#1916). The species have a value
+everywhere.
 
 The references are closed forms read through exact indicators
 (``_closed_forms.coincident_time``, ``coincident_state``, ``switch_event``), so a

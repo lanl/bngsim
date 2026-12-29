@@ -519,7 +519,7 @@ class Model:
         # puts back the state AND its θ-derivative; a state restored without it
         # would be re-seeded as a fresh start (∂x(0)/∂θ = 0), which is wrong
         # rather than approximate. Labels with no seed are simply absent.
-        self._named_sens_seeds: dict[str, tuple[np.ndarray, list[str], float]] = {}
+        self._named_sens_seeds: dict[str, tuple[np.ndarray, list[str], Any]] = {}
         # Issue #1463: the labels whose snapshot is a state an SSA/PSA run left,
         # whose concentration species in a moving compartment hold counts over
         # the load-time size (NetworkModel::ssa_counts_stored), so a restore

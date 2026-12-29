@@ -223,7 +223,8 @@ def _warn_one_sided(result: Any, *, note: bool = True) -> None:
         which = ", ".join(f"'{p}' {direction}" for p, direction in named.items())
         why = (
             f"the run starts on a switch time, t={t:.6g}. A step of a parameter that moves the "
-            "switch later changes the run, and a step that moves it before the start does not"
+            "switch later leaves it for this run to take, and a step that moves it before the "
+            "start does not"
             if t == start
             else f"two or more switch times, or a switch time and the event that sets it, fall "
             f"together at t={t:.6g}. A step of a parameter that moves them apart puts them in "

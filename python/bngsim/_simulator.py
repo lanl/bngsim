@@ -8820,7 +8820,7 @@ class Simulator:
 
     def _resolve_scan_sens_carry(
         self, parameter: str, reset_conc: bool, reset_to: str | None
-    ) -> tuple[np.ndarray | None, list[str], float]:
+    ) -> tuple[np.ndarray | None, list[str], Any]:
         """Resolve the per-point ``∂x(0)/∂θ`` seed for a sensitivity scan.
 
         A scan point's initial condition is the reset snapshot (or the previous
