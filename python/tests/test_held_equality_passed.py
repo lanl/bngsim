@@ -127,6 +127,47 @@ def test_only_the_pool_that_has_emptied_stops(gone: str, later: str, params: lis
         np.testing.assert_allclose(slope, -np.arange(7) * x, rtol=1e-6)
 
 
+@pytest.mark.parametrize("x0, a, b", [(1.0, 1.0, 1.0), (0.7, 0.9, 0.3)])
+@pytest.mark.parametrize(
+    "later",
+    [
+        "",
+        "at (time >= 4): Z = Z;",
+        "-> G; piecewise(1, time >= 4, 0);",
+        "at (time >= 4): Y = Y + 1;",
+    ],
+)
+@pytest.mark.parametrize(
+    "gone",
+    [
+        "X*Y == 0",
+        "X*Y <= 0",
+        "!(X*Y > 0)",
+        "min(X, Y) == 0",
+        "X/Y == 0",
+        "X == 0 || Y == 0",
+        "X*Y + X == 0",
+    ],
+)
+@pytest.mark.parametrize("own", ["X == 0", "X <= 0", "!(X > 0)", "!(X != 0)"])
+def test_two_pools_stop_as_the_first_has_emptied(
+    own: str, gone: str, later: str, x0: float, a: float, b: float
+) -> None:
+    """X empties at t = x0/a under a guard of its own, and Y -> Z stops with it. X was left a
+    rounding off 0, or `X*Y` was read as it was before X stopped, so that Y went on or was taken
+    for the one that had emptied."""
+    text = (
+        f"a = {a}; b = {b}; species X = {x0}, Y = 5, Z = 0, G = 0;"
+        f"X -> ; piecewise(0, {own}, a); Y -> Z; piecewise(0, {gone}, b); {later}"
+    )
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), switches="held", codegen=False)
+    got = sim.run((0.0, 8.0), 5, rtol=1e-8, atol=1e-11, timeout=20)
+    x, y, z = np.asarray(got.species)[-1, :3]
+    assert x == 0.0
+    assert z == pytest.approx(b * x0 / a, rel=1e-8)
+    assert y == pytest.approx(5 - b * x0 / a + ("Y + 1" in later), rel=1e-8)
+
+
 def test_a_variable_with_a_sign_passes_0() -> None:
     """What a rate rule moves can be below 0, so nothing is written for it to stop there."""
     assert _end("v = 2; v' = piecewise(0, v == 0, -1);", 5.0, "v") == pytest.approx(-3.0, rel=1e-7)

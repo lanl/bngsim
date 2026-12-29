@@ -458,6 +458,8 @@ class Classifier {
         const auto chosen = [&]() -> const Flow & {
             return out.chosen_side == written ? on_written : on_other;
         };
+        if (out.parked && out.from_hit)
+            stop_the_emptied(k, chosen(), out.chosen_side == written ? on_other : on_written);
         if (out.parked && s.parked_exit_side != 0) {
             // Both speeds still read 0 where it left: it goes to the side it left for.
             out.chosen_side = s.parked_exit_side;
@@ -490,29 +492,75 @@ class Classifier {
         const int way = above.finite() ? sign_beyond_rounding(above.speed) : 0;
         if (way == 0 || !below.finite() || sign_beyond_rounding(below.speed) != way)
             return 0;
-        const Flow &on = way > 0 ? above : below;
-        SettledSurface &out = out_[k];
-        // The crossing was found to within a little of where it is, in time, and X is off 0 by what
-        // it moves in that: in `X*Y == 0` it is the one that empties, and not the other.
-        const double late = 2.0 *
-                            std::fabs(host_.eval_root(out.surface, t_, x_) - at_[k].boundary) /
-                            std::fabs(on.speed.value);
-        std::vector<double> x(x_, x_ + n_);
-        bool stays = false;
+        const std::vector<int> emptied = emptied_on(k, way > 0 ? above : below);
+        if (emptied.empty())
+            return way;
+        put_at_0(emptied);
+        return 0;
+    }
+
+    // The species that emptied as the state came to surface `k`, where `on` is its flow there. The
+    // crossing was found to within a little of where it is, in time, and X is off 0 by what it
+    // moves in that: in `X*Y == 0` it is the one that empties, and not the other. Where a guard of
+    // its own has stopped X, `X*Y` is off 0 by more than the flow makes up in so short a time.
+    std::vector<int> emptied_on(std::size_t k, const Flow &on) {
+        const SettledSurface &out = out_[k];
+        const double off = std::fabs(host_.eval_root(out.surface, t_, x_) - at_[k].boundary);
+        const double late = 2.0 * off / std::fabs(on.speed.value);
+        const double found_within =
+            4.0 * kHeldRootTolUlps * std::numeric_limits<double>::epsilon() * std::fabs(t_);
+        std::vector<int> emptied;
+        if (late > found_within)
+            for (std::size_t i = 0; i < out.sp.size(); ++i)
+                if (on.f[static_cast<std::size_t>(out.sp[i])] == 0.0 && stopped_at_0(k, i, off))
+                    emptied.push_back(out.sp[i]);
+        if (!emptied.empty())
+            return emptied;
         for (const int j : out.sp) {
             const double f = on.f[static_cast<std::size_t>(j)];
-            if (f < 0.0 && host_.stays_at_0(j) && std::fabs(x_[j]) <= -f * late) {
-                changed_.emptied.push_back(j);
-                x[static_cast<std::size_t>(j)] = 0.0;
-                stays = true;
-            }
+            if (f < 0.0 && host_.stays_at_0(j) && std::fabs(x_[j]) <= -f * late)
+                emptied.push_back(j);
         }
-        if (!stays)
-            return way;
-        x_emptied_ = std::move(x);
+        return emptied;
+    }
+
+    // Puts at 0 what emptied on the flow `came` of one side of surface `k`, and stands still on
+    // `now`: X, under `piecewise(k, X > 0, 0)`.
+    void stop_the_emptied(std::size_t k, const Flow &now, const Flow &came) {
+        if (!came.finite() || sign_beyond_rounding(came.speed) == 0)
+            return;
+        std::vector<int> emptied = emptied_on(k, came);
+        emptied.erase(
+            std::remove_if(emptied.begin(), emptied.end(),
+                           [&](int j) { return now.f[static_cast<std::size_t>(j)] != 0.0; }),
+            emptied.end());
+        if (!emptied.empty())
+            put_at_0(emptied);
+    }
+
+    // Whether the `i`-th species that surface `k` reads, which stands still, is 0 to within the
+    // errors of the run, and the state on the surface where it is 0.
+    bool stopped_at_0(std::size_t k, std::size_t i, double off) {
+        const SettledSurface &out = out_[k];
+        const int j = out.sp[i];
+        if (!host_.stays_at_0(j) ||
+            !(off <= host_.root_tolerance(out.surface, x_, {j}, {out.gx[i]})))
+            return false;
+        std::vector<double> x(x_, x_ + n_);
+        x[static_cast<std::size_t>(j)] = 0.0;
+        return host_.eval_root(out.surface, t_, x.data()) == at_[k].boundary;
+    }
+
+    // Goes on with `emptied` at 0, for this surface and those that come after it.
+    void put_at_0(const std::vector<int> &emptied) {
+        if (x_emptied_.empty())
+            x_emptied_.assign(x_, x_ + n_);
+        for (const int j : emptied)
+            x_emptied_[static_cast<std::size_t>(j)] = 0.0;
         x_ = x_emptied_.data();
-        host_.eval_root_grad(out.surface, t_, x_, out.sp, out.gx, out.gt);
-        return 0;
+        changed_.emptied.insert(changed_.emptied.end(), emptied.begin(), emptied.end());
+        for (SettledSurface &out : out_)
+            host_.eval_root_grad(out.surface, t_, x_, out.sp, out.gx, out.gt);
     }
 
     // Whether a species that surface `k` reads stands still on it, a rounding off 0 or anywhere.
@@ -564,11 +612,17 @@ class Classifier {
         }
         out.parked = out.chosen_side == 0;
         // Whether a branch off the surface differs, for the refusal of columns that start on it.
-        if (out.parked)
-            out.flow_jumps_on_surface =
-                differ(on_it, flow_on(k, +1)) || differ(on_it, flow_on(k, -1));
-        else
+        if (!out.parked) {
             out.flow_jumps_on_surface = differ(on_it, flow_on(k, out.chosen_side));
+            return;
+        }
+        const Flow above = flow_on(k, +1);
+        const Flow below = flow_on(k, -1);
+        out.flow_jumps_on_surface = differ(on_it, above) || differ(on_it, below);
+        if (out.from_hit) {
+            stop_the_emptied(k, on_it, above);
+            stop_the_emptied(k, on_it, below);
+        }
     }
 
     // Tasks on one surface: `way` is -1 for one whose residual falls as the first's rises.

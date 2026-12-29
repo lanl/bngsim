@@ -323,8 +323,8 @@ at one instant, and the first by the rule below.
 
 An event of any trigger can do this: `at (N > 3): N = 3`, where N grows. Its trigger
 is false at 3, the state leaves the surface on the side where it is true, and no
-crossing is found for the event to fire at. So `Firing::turned_itself_off` asks, a
-little past the crossing, whether what an event set turned its own trigger false.
+crossing is found for the event to fire at. So `Firing::execute` asks, where
+the trigger turned true, whether what an event sets turns that false.
 `RepeatGuard` then looks at the end of each step and at each row whether the trigger
 is true again with the event not fired for it, and what it set more than
 `kLeftBehind` tolerances from where it was put, or from what the event would set it
@@ -991,9 +991,12 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    the flows on both sides take it one way (`way_through`), and stays where that would
    take an empty species below 0 (`if(X == 0, 0, -k)`). The species is then set to 0
    (`SettledRoots::emptied`): a rounding off it, `X == 0` would read false at the next
-   event, and it would go on below 0. Of `X*Y == 0` it is the one that is as close to 0 as
-   the crossing was found in time; the other goes on. What a rate rule moves can be below 0, so it goes
-   through there as well (`HeldHost::stays_at_0`).
+   event, and it would go on below 0. So is one that stops under `if(X > 0, k, 0)`. Of
+   `X*Y == 0` it is the one that is as close to 0 as the crossing was found in time
+   (`emptied_on`); the other goes on, unless its own law stops it. The surfaces that come
+   after it are read with that species at 0, and `RootSettler::put_at_0` reads all of them
+   again. What a rate rule moves can be below 0, so it goes through there as well
+   (`HeldHost::stays_at_0`).
 2. **One-sided surface limit (D8)**: when a branch leaves a surface where its
    exact value has a removable singularity (`atan(1/X)` at `X = 0` leaving into
    `X < 0`), `flows_on_side` evaluates the one-sided limit by stepping a few

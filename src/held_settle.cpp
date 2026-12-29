@@ -22,6 +22,8 @@ class ResidualMove {
     ResidualMove(Integrator &integ, Host &host, double t, const double *x)
         : integ_(integ), host_(host), t_(t), x_(x) {}
 
+    void stand_at(const double *x) { x_ = x; }
+
     // How far apart two readings of surface `r` may be with no flip between.
     double band(int r, double u0, double u1) {
         const double size = std::fabs(u0) + std::fabs(u1);
@@ -330,7 +332,8 @@ class RootSettler {
                 taken_[r] = true;
                 u_read_[r] = u_now_[r];
             }
-        out_.emptied.insert(out_.emptied.end(), got.emptied.begin(), got.emptied.end());
+        if (!got.emptied.empty())
+            put_at_0(got.emptied);
         if (got.has_limit) {
             out_.limit = std::move(got.limit);
             out_.has_limit = true;
@@ -338,7 +341,25 @@ class RootSettler {
             // A slot a rate reads was flipped with no limit of its own: an earlier one is stale.
             out_.has_limit = false;
         }
-        return got.any;
+        return got.any || !got.emptied.empty();
+    }
+
+    // Reads every surface with the species that have emptied at 0. That moves a residual by a
+    // rounding, which is not what `moved` looks for.
+    void put_at_0(const std::vector<int> &emptied) {
+        out_.emptied.insert(out_.emptied.end(), emptied.begin(), emptied.end());
+        std::vector<double> u;
+        host_.eval_roots(t_, x_, u);
+        if (x_emptied_.empty())
+            x_emptied_.assign(x_, x_ + integ_.size());
+        for (const int j : emptied)
+            x_emptied_[static_cast<std::size_t>(j)] = 0.0;
+        x_ = x_emptied_.data();
+        host_.eval_roots(t_, x_, u_now_);
+        for (std::size_t r = 0; r < n_roots_; ++r)
+            if (!move_.moved(static_cast<int>(r), u_read_[r], u[r]))
+                u_read_[r] = u_now_[r];
+        move_.stand_at(x_);
     }
 
     void list_changes() {
@@ -371,6 +392,7 @@ class RootSettler {
     std::map<int, AsFound> as_found_;
     std::set<int> set_directly_;
     SettledRoots out_;
+    std::vector<double> x_emptied_; // what x_ is, once a species has emptied
 };
 
 } // namespace
