@@ -684,6 +684,33 @@ def test_a_run_that_a_stop_condition_ends_on_its_first_row(carried):
     assert _column(r) == pytest.approx(up, rel=1e-8, abs=1e-9)
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+def test_an_event_on_the_row_where_two_phases_meet(stopped):
+    """One of the limits of D20: the jump the first run made stands, that of a shorter lag, and is
+    not listed. What the event did to the columns stands too. The same goes after a run that a stop
+    condition ends on that row."""
+    m = bngsim.Model.from_antimony_string(
+        "species A, B, L; A = 0; B = 0; L = 4; c = 3; lag = 0\n"
+        f"J0: -> A; L*piecewise(1, time >= c + lag, 0)\nJ1: A -> ; {G}*A\n"
+        "J2: -> B; piecewise(5, time >= c - 2, 0)\nE: at (time >= 3): B = B/2\n"
+    )
+    sim = _held(m, ["lag", "c"])
+    sim.run((0.0, 3.0), 2, **TOL)
+    m.add_concentration("L", 10)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", OneSidedSensitivityWarning)
+        if stopped:
+            sim.add_stop_condition("L > 1")
+            with pytest.raises(bngsim.StopConditionMet):
+                sim.run((3.0, END), 2, carry_sensitivities=True, **TOL)
+            sim.clear_stop_conditions()
+        r = sim.run((3.0, END), 2, carry_sensitivities=True, **TOL)
+    shorter = -4 * math.exp(-G * (END - 3))
+    assert _column(r) == pytest.approx([shorter, shorter], rel=1e-8)
+    assert _column(r, 1) == pytest.approx([0, -2.5], rel=1e-8, abs=1e-9)
+    assert r.one_sided_sensitivities == []
+
+
 @pytest.mark.parametrize("on", [1.0, 3.0])
 @pytest.mark.parametrize("shape", [0.5, 1.5, 2.0])
 def test_a_dose_beside_a_pulse_that_rises_as_a_power(shape, on):
