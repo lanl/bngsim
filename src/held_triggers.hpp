@@ -48,6 +48,7 @@ struct EventModel {
         const int beside = roots != nullptr ? roots->trigger_beside_a_surface(ei) : -1;
         return eval.evaluate(beside >= 0 ? beside : event(ei).trigger_expr_idx) > 0.5;
     }
+    bool trigger_as_written(int ei) { return eval.evaluate(event(ei).trigger_expr_idx) > 0.5; }
     double residual(int ei) {
         const int gidx = model.event_trigger_residual_expr(ei);
         return gidx >= 0 ? eval.evaluate(gidx) : 0.0;
@@ -147,6 +148,14 @@ class Triggers {
     }
     // Every species trigger `ei` reads, through a held switch too.
     const std::vector<int> &reads(int ei) const { return reads_[static_cast<std::size_t>(ei)]; }
+    // Those that its own event sets.
+    std::vector<int> reads_of_its_own(int ei) const {
+        std::vector<int> own;
+        for (const auto &assigned : m_.event(ei).assignments)
+            if (std::find(reads(ei).begin(), reads(ei).end(), assigned.first) != reads(ei).end())
+                own.push_back(assigned.first);
+        return own;
+    }
     // What the events of an instant have done to a species: nothing, set it, or, after a delay,
     // given it back what it held as their strict trigger turned true (`S = S`).
     enum Write : char { UNTOUCHED, SET, GIVEN_BACK };
@@ -259,6 +268,9 @@ class Triggers {
     bool read_after_write(int ei, double t, const double *x, bool held,
                           const std::vector<char> &written, const std::vector<double> &moved_by,
                           bool itself);
+    // Whether the last read_after_write of trigger `ei`, of what its own event wrote as it turned
+    // true, found a clock of it back on the threshold: it held, and would fire without end.
+    bool put_back_by_itself(int ei) const { return put_back_[static_cast<std::size_t>(ei)] != 0; }
     // What a trigger that reads the state, and holds `held`, holds now that it reads `raw`: `held`
     // where keep_on_sides keeps it on that side.
     bool kept(int ei, bool raw, bool held) const {
@@ -327,6 +339,7 @@ class Triggers {
     std::vector<double> fell_in_batch_at_;
     std::vector<double> set_false_at_; // where a write last turned each false, or -inf
     std::vector<char> off_before_;     // note_those_off_their_value
+    std::vector<char> put_back_;       // put_back_by_itself
     std::vector<double> left_at_;      // the state the last leg left; empty where it is not known
     std::vector<char> set_since_;      // by species: a Write
     std::vector<double> moved_since_;  // by species: how far it was moved since that leg

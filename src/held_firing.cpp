@@ -77,9 +77,28 @@ bool Firing::fire() {
     while (step())
         ;
     settle_the_triggers();
+    note_those_that_turned_off();
     if (wrote_ && !risers.empty())
         run_.repeats.note(t_, x_before, x_, risers, at_.root_tol);
     return wrote_;
+}
+
+// Tells the guard which events have turned their own trigger false, and where they put what it
+// reads. One the schedule places by a clock is one only where that is its threshold again: each
+// other crossing of it is a stop of the run.
+void Firing::note_those_that_turned_off() {
+    m_.at(t_, x_);
+    m_.model.evaluate_deferred_functions();
+    for (const int ei : at_.fired) {
+        std::vector<std::pair<int, double>> set;
+        const bool off = std::find(turned_off_.begin(), turned_off_.end(), ei) != turned_off_.end();
+        if (off && !m_.trigger_as_written(ei) &&
+            (!triggers_.scheduled(ei) || triggers_.put_back_by_itself(ei) ||
+             !triggers_.reads_a_moving_species(ei)))
+            for (const int sp : triggers_.reads_of_its_own(ei))
+                set.emplace_back(sp, x_[static_cast<std::size_t>(sp)]);
+        run_.repeats.turned_itself_off(ei, t_, std::move(set));
+    }
 }
 
 // ─── Which turn true ────────────────────────────────────────────────────────
@@ -334,9 +353,11 @@ std::vector<double>
 Firing::as_it_turned(const Execution &one,
                      const std::function<std::vector<double>(const double *)> &read) {
     const std::vector<double> x = where_it_turned(one);
-    std::vector<double> here = read(x_);
     if (x.empty())
-        return here;
+        return read(x_);
+    const std::mt19937_64 draws = run_.draws;
+    std::vector<double> here = read(x_);
+    run_.draws = draws; // the same draws, for one execution
     m_.at(t_, x.data());
     const std::vector<double> there = read(x.data());
     m_.at(t_, x_);
@@ -347,10 +368,29 @@ Firing::as_it_turned(const Execution &one,
     return here;
 }
 
+bool Firing::turns_itself_off(const Execution &one) {
+    const auto &assigned = m_.event(one.event_idx).assignments;
+    if (one.from_delay || triggers_.reads_of_its_own(one.event_idx).empty())
+        return false;
+    std::vector<double> x = where_it_turned(one);
+    if (x.empty())
+        x.assign(x_, x_ + m_.ns);
+    const std::mt19937_64 draws = run_.draws;
+    m_.at(t_, x.data());
+    std::vector<double> values;
+    for (const auto &a : assigned)
+        values.push_back(m_.eval.evaluate(a.second));
+    run_.draws = draws;
+    for (std::size_t a = 0; a < values.size(); ++a)
+        x[static_cast<std::size_t>(assigned[a].first)] = values[a];
+    m_.at(t_, x.data());
+    const bool off = !m_.trigger_as_written(one.event_idx);
+    m_.at(t_, x_);
+    return off;
+}
+
 std::vector<double> Firing::where_it_turned(const Execution &one) {
-    const auto holds = [&] { // as it is written
-        return m_.eval.evaluate(m_.event(one.event_idx).trigger_expr_idx) > 0.5;
-    };
+    const auto holds = [&] { return m_.trigger_as_written(one.event_idx); };
     if (one.is_cascade || one.from_delay || !at_.on_crossing || holds())
         return {};
     // How far the crossing's rounding can have left what the trigger reads, in time, and the least
@@ -511,6 +551,8 @@ void Firing::execute(const Execution &one) {
         }
         return values_of(one);
     });
+    if (turns_itself_off(one))
+        turned_off_.push_back(ei);
     triggers_.note_those_held(t_);
     triggers_.note_those_off_their_value(ei, t_, holds_);
     note_writes(one, values);

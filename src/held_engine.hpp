@@ -441,6 +441,9 @@ class Host {
     // Tells the events that the run has come to (t, x): a trigger true at one time only falls once
     // it is past, and at an output row an event that sleeps may wake (GH #95).
     virtual void on_event_advance(double t, const double *x, bool at_output) = 0;
+    // The same at the end of a step and at an output row, with every event up to there fired:
+    // refuses an event that has left the state behind (RepeatGuard::refuse_one_left_behind).
+    virtual void on_event_step(double t, const double *x) = 0;
 
     // Whether event `ei`'s trigger turns at the time `row`, to the rounding of the counter clocks
     // it reads, which run on from (t, x) until then.

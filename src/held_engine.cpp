@@ -128,8 +128,10 @@ void Loop::go_by_crossings(double tout) {
         }
     } while (!ended_at && take_timers_at_the_row(tout));
     const double t = ended_at.value_or(tout);
-    if (has_events)
+    if (has_events) {
+        host.on_event_step(t, integ.state());
         host.on_event_advance(t, integ.state(), /*at_output=*/true);
+    }
     unless_closing_in(t, [&] {
         host.check_rest(t, t_prev_row, ended_at.value_or(t_last), integ.state(),
                         /*from_root=*/false);
@@ -153,8 +155,11 @@ bool Loop::go_on(double tout) {
             host.in_band(integ.time(), target, integ.state());
     } else {
         found = integ.advance(tout, next_stop);
-        if (found.outcome == AdvanceOutcome::Step)
+        if (found.outcome == AdvanceOutcome::Step) {
+            if (has_events)
+                host.on_event_step(integ.time(), integ.state());
             return false;
+        }
         if (found.outcome == AdvanceOutcome::Stopped) {
             ended_at = integ.time();
             return true;

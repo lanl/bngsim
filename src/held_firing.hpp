@@ -33,7 +33,11 @@ struct EventRun {
           triggers(model, plan, solver, t_start, columns), roots(plan, model.n_events),
           sides(model), unsettled(static_cast<std::size_t>(model.n_events), 1), jumps(model),
           repeats(model, solver, tol, t_start, t_end), with_columns(columns), draws(seed),
-          draw_binding(model.model, draws) {}
+          draw_binding(model.model, draws) {
+        for (int ei = 0; ei < model.n_events; ++ei)
+            for (const int sp : triggers.reads_of_its_own(ei))
+                repeats.watch(sp);
+    }
     EventRun(const EventRun &) = delete;
     EventRun &operator=(const EventRun &) = delete;
 
@@ -111,6 +115,8 @@ class Firing {
                  const std::function<std::vector<double>(const double *)> &read);
     // That state, or empty for the one the run is in.
     std::vector<double> where_it_turned(const Execution &one);
+    // Whether `one`, executed as its trigger turned true, turns that false by what it sets.
+    bool turns_itself_off(const Execution &one);
     double priority_of(const Execution &one);
     std::vector<std::size_t> next_in_order(bool a_jump_is_left);
     std::size_t draw(std::vector<std::size_t> equals);
@@ -129,6 +135,7 @@ class Firing {
     void arm(int ei, bool awaits_jumps);
     void disarm(int ei);
     void settle_the_triggers();
+    void note_those_that_turned_off();
 
     EventRun &run_;
     EventModel &m_;
@@ -145,6 +152,7 @@ class Firing {
     StrictTwins twins_;
     std::vector<char> written_;    // by species: a Triggers::Write
     std::vector<double> moved_by_; // by species: how far the largest single write moved it
+    std::vector<int> turned_off_;  // the events that turns_itself_off() was true of
     double priority_ = 0.0;        // of the last one taken from the queue
     int taken_ = 0;
     bool wrote_ = false;

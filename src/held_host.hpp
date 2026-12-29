@@ -193,6 +193,12 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
             events_->on_advance(t, x, at_output);
         }
     }
+    void on_event_step(double t, const double *x) override {
+        if (events_ != nullptr && events_->watches()) {
+            restore_nominal();
+            events_->refuse_one_left_behind(t, x);
+        }
+    }
     bool trigger_turns_on(int ei, double t, const double *x, double row) override {
         restore_nominal();
         return events_ != nullptr && events_->turns_on(ei, t, x, row);

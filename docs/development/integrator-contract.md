@@ -805,6 +805,12 @@ guard must never trip on crossings that are many but spread out:
 `event_state_reset`'s 16 firings and `periodic_window`'s periods. Events keep
 their own guards (D6).
 
+An event that sets what its own trigger reads back onto the threshold, where the
+flow makes the trigger true again at once, fires without end at one instant, and the
+run is refused (*added 2026-12-29, #2060*): `at (N > 3): N = 3` where N grows. A
+species that has decayed to 0 is below 0 by the solver's error alone, and a run
+goes on with `at (V < 0): V = 0`, as long as V stays within the errors of the run.
+
 **Today.** A rate-law switch has no count of its crossings: G1's holds and the
 slide band are the only defence, and a slide they miss chatters until the run's
 budget runs out, as a `SimulationTimeout` or too much work. Events have two

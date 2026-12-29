@@ -27,6 +27,7 @@ Triggers::Triggers(EventModel &model, const HeldPlan &plan, const SolverSteps &s
     fell_in_batch_at_.assign(n, never);
     set_false_at_.assign(n, never);
     off_before_.assign(n, 0);
+    put_back_.assign(n, 0);
     moves_schedule_.assign(n, false);
     is_scheduled_.assign(n, false);
     start_hold_.assign(n, 0);
@@ -121,13 +122,18 @@ void Triggers::note_those_off_their_value(int fired, double t, const std::vector
 bool Triggers::read_after_write(int ei, double t, const double *x, bool held,
                                 const std::vector<char> &written,
                                 const std::vector<double> &moved_by, bool itself) {
+    const auto ui = static_cast<std::size_t>(ei);
+    put_back_[ui] = 0;
     const bool raw = read(ei, t);
     if (raw == held)
         return held;
-    const auto ui = static_cast<std::size_t>(ei);
     const bool on_threshold = short_of_taken_crossing(ei, t, x, held);
-    if (on_threshold && ((itself && held) || as_it_was(ei, t, x, held, written, moved_by)))
+    if (on_threshold && as_it_was(ei, t, x, held, written, moved_by))
         return held;
+    if (on_threshold && itself && held) {
+        put_back_[ui] = 1;
+        return held;
+    }
     const std::optional<bool> &on_it = plan_.event_meta[ui].holds_on_threshold;
     if (held && !itself && on_it != true)
         set_false_at_[ui] = t;

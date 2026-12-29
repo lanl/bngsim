@@ -313,10 +313,23 @@ sets nothing. After a delay it gives S back the value S had at the event's
 trigger, unless the event reads its values as it executes. Where that one is strict, S is a hair past the threshold, and a
 trigger with the same threshold holds on: the event of `at 2 after (S > 1.5): S
 = S` fires once, as with `>=`. An event that fires as its own trigger
-turns true, and sets the clock back onto the threshold, fires once: `at (T >
-2): T = 2` would fire without end. After a delay it has no such trouble, and
-counts as any other event does. Two events that each set the other's clock back
-onto a strict threshold do fire without end, and the run is refused.
+turns true, and sets the clock back onto the threshold, fires without end: `at (T
+> 2): T = 2`. After a delay it has no such trouble, and counts as any other event
+does. Two events that each set the other's clock back onto a strict threshold fire
+without end too. Both runs are refused, the second once 100,000 batches have fired
+at one instant, and the first by the rule below.
+
+An event of any trigger can do this: `at (N > 3): N = 3`, where N grows. Its trigger
+is false at 3, the state leaves the surface on the side where it is true, and no
+crossing is found for the event to fire at. So `Firing::turns_itself_off` asks, a
+little past the crossing, whether what an event sets turns its own trigger false.
+`RepeatGuard` then looks at the end of each step and at each row whether the trigger
+is true again with the event not fired for it, and what it set more than
+`kLeftBehind` tolerances from where it was put, or from what the event would set it
+to now (`at (N > K): N = K`, where K falls). The run is refused there. The
+tolerance is that of the largest size the species has had, as a virus load that has
+decayed from 1e5 is below 0 by an error of that size. An event that sleeps (GH #95) is
+watched the same way, so a cap a hair below its threshold is refused as well.
 
 A write can also land where the clock already is: `at (time >= 12): T = 1.2`,
 where T comes to 1.2 at 12 by itself. The clock stood a rounding short of 1.2,
