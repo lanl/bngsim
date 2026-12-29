@@ -6,5 +6,7 @@
   error, and returned 0 with no warning in the other two, as today's engine still does.
   It now returns the slope for the parameter increasing, raises
   `bngsim.OneSidedSensitivityWarning`, and lists the column in
-  `Result.one_sided_sensitivities`. A switch time that falls on a crossing of the state
-  or on another event is refused as before.
+  `Result.one_sided_sensitivities`. It does the same where a run with
+  `carry_sensitivities=True` starts on a switch time that the run before it ended on, and
+  a dose or a new parameter value comes between them. A switch time that falls on a
+  crossing of the state or on another event is refused as before.
