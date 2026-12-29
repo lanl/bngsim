@@ -38,7 +38,7 @@ struct Changes {
 class Loop {
   public:
     Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out,
-         Ends *ends = nullptr);
+         Ends *ends = nullptr, const std::vector<double> *before_jump = nullptr);
 
     RunEnd run();
 
@@ -73,11 +73,26 @@ class Loop {
     // The columns `s` at `t` after the crossings the run or a replan starts on (start_jumps), which
     // it takes as past, and has left to come where a parameter moves them later. Of a replan's, a
     // crossing moves by what it does more than the events that set it: `fired` has the τ of each
-    // that fired of its own. Refuses a column that moves an event's trigger off them.
+    // that fired of its own. Refuses a column that moves an event's trigger off them. `before`: as
+    // jump_again has it, of a run that goes on.
     std::vector<double> jump_late(double t, const std::vector<double> &s,
                                   const std::vector<std::vector<double>> &fired,
                                   const std::vector<double> *lim,
-                                  const std::vector<SettledSurface> &surfaces);
+                                  const std::vector<SettledSurface> &surfaces,
+                                  const std::vector<double> *before = nullptr);
+    // The columns `s` of a run that goes on from one that jumped them at its end already, where
+    // `flips` cross. Nothing has changed since: they stay as they are. A dose or a parameter has:
+    // the crossing is in this run on one side of the parameter that moves it, and in the last on
+    // the other, and the jump is that run's. `before` are the columns before the last run's.
+    std::vector<double> jump_again(double t, const std::vector<double> &s,
+                                   const std::vector<double> &before, const Flips &flips,
+                                   const std::vector<double> &f_before,
+                                   const std::vector<double> &f_after);
+    // Keeps what the columns `before` were jumped from at `t`, where the run may end. `alone`: by
+    // the plan's switches, with no event there and no crossing of the state.
+    void note_jump(double t, bool alone, const std::vector<double> &before);
+    // What the run leaves of that jump, where it ended on it.
+    void say_last_jump(RunEnd &at) const;
     // The columns after the events `fires` at the start, their crossings not moving (tau = 0).
     std::vector<double> columns_after_start(const std::vector<HeldEventFireInfo> &fires,
                                             const std::vector<double> &s_before);
@@ -206,6 +221,12 @@ class Loop {
     // there (HeldPlan::start_jumps and start_triggers).
     std::vector<HeldFlip> start_jumps;
     std::vector<std::vector<double>> start_triggers;
+    const std::vector<double> *before_last_jump; // held::run's `before_jump`
+    struct LastJump {
+        double t = std::numeric_limits<double>::quiet_NaN();
+        bool alone = false;
+        std::vector<double> before;
+    } last_jump;
     double t_prev_row;
     // In a run with columns, for the order checks on an instant close after (D15), the latest last:
     // the scheduled instants that flipped a slot the right-hand side reads, the crossings, and the

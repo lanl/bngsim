@@ -1754,9 +1754,13 @@ derivative and is not listed. This covers:
   runs at a constant rate, or as the steps of a table over either one;
 - a switch time on the run's start, as with `time >= lag` at lag = 0 in a run from 0.
   A larger lag puts the crossing inside the run. A smaller one puts it before the
-  start, where it changes nothing. A run with `carry_sensitivities=True` that starts
-  where the last run ended goes on from that run, which made the jump already, so it
-  does not make the jump again;
+  start, where it changes nothing;
+- a switch time where two runs meet, as in a protocol that runs to T, gives a dose, and
+  runs on from T with `carry_sensitivities=True`, with the switch at T + lag. The first
+  run made the jump, on its last row. A larger lag puts the crossing in the second run,
+  with the dose, so the second run makes the jump in its place, and lists the column if
+  the two jumps differ. Where nothing changed between the runs they are the same, and
+  the column is an ordinary derivative;
 - a switch time on the event that sets it, as with `time >= P + lag` at lag = 0 where
   the event writes `P = time`. A parameter that moves the event moves the switch with
   it, and its column is an ordinary derivative.
@@ -1766,10 +1770,23 @@ These stay refused (D12):
   accuracy (D15);
 - a tie of an event with a switch, or with another event, that the column parts, and
   an event on the run's start that the column moves off it;
-- a time that one comparison works out from two, such as `time > max(c, e)` at c = e.
+- a time that one comparison works out from two, such as `time > max(c, e)` at c = e;
+- where two runs meet with a change between them, a parameter that moves one switch
+  later there and another earlier, as one that opens and closes a window does.
 
-Today's engine keeps (b) for the ties it can read and refuses the rest. In the second
-and third cases above it returns 0 for the column, with no warning.
+Three limits:
+- A row on a switch time holds the values just after the switch (D1), and its columns
+  are the derivatives of those.
+- Two times that are equal on paper but a rounding apart are two instants (D2), and no
+  column is listed there. `0.1 + 0.2` beside `0.3` is an example. So is a switch on
+  `time` beside one on a counter that runs at a rate other than 1, at some times.
+- Where two runs meet on a switch time, and an event or a crossing of the state falls on
+  that last row of the first run too, the second run keeps the first run's jump. After a
+  dose between the runs that is the slope for a shorter delay, and it is not listed.
+
+Today's engine keeps (b) for the ties it can read and refuses the rest. At a switch time
+on the run's start, or on the event that sets it, it returns 0 for the column. Where two
+runs meet it returns the first run's jump. It gives no warning in these three cases.
 
 `test_held_one_sided_columns.py` holds (c), against exact slopes.
 

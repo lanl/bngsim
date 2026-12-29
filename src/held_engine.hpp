@@ -534,13 +534,18 @@ class Ends {
 struct RunEnd {
     int row = 0;
     double t = 0.0;
+    // The columns before the plan's switches jumped them there: empty where none did. Not known
+    // where an event fired there as well, or the state crossed a surface.
+    bool knows_jump = false;
+    std::vector<double> before_jump;
 };
 
 // Runs a held plan over the output times `t_out`, the first at the start,
 // from the integrator as it stands there, or until one of `ends` (null: none)
 // ends it. Its last row is then where it ended, in place of the row it was on
-// its way to.
+// its way to. `before_jump` is what the run it goes on from (HeldPlan::goes_on) had for its
+// columns before its last jump, those it left where it made none; null where that is not known.
 RunEnd run(Integrator &integ, Host &host, const HeldPlan &plan, const std::vector<double> &t_out,
-           Ends *ends = nullptr);
+           Ends *ends = nullptr, const std::vector<double> *before_jump = nullptr);
 
 } // namespace bngsim::held

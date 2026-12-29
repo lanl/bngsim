@@ -2396,6 +2396,12 @@ PYBIND11_MODULE(_bngsim_core, m) {
         "model that happens to blow up (GH #389). Internal.");
 
     // ─── NetworkModel ────────────────────────────────────────────────────────
+    py::class_<bngsim::NetworkModel::SensSeedEnd>(
+        m, "SensitivitySeedEnd", "How the run that left a carry-over sensitivity seed ended.")
+        .def_readonly("time", &bngsim::NetworkModel::SensSeedEnd::t,
+                      "The time it ended at, or NaN where that is not known.")
+        .def_readonly("knows_jump", &bngsim::NetworkModel::SensSeedEnd::knows_jump,
+                      "Whether it says what its switches did to the columns at that time.");
     py::class_<bngsim::NetworkModel>(m, "NetworkModel")
         // Factory: from_net (static method)
         .def_static(
@@ -3030,14 +3036,16 @@ PYBIND11_MODULE(_bngsim_core, m) {
             &bngsim::NetworkModel::pending_sens_seed_param_names,
             "Parameter names labeling the columns of pending_sensitivity_seed() (GH #210).")
         .def_property_readonly(
-            "pending_sensitivity_seed_time", &bngsim::NetworkModel::pending_sens_seed_time,
-            "The time at which the run that left pending_sensitivity_seed() ended, or NaN "
-            "where that is not known or no seed is pending.")
+            "pending_sensitivity_seed_end",
+            [](const bngsim::NetworkModel &self) { return self.pending_sens_seed_end(); },
+            "How the run that left pending_sensitivity_seed() ended: a copy, to hand back "
+            "to set_pending_sensitivity_seed() with the seed.")
         .def(
             "set_pending_sensitivity_seed",
             [](bngsim::NetworkModel &self,
                py::array_t<double, py::array::c_style | py::array::forcecast> arr,
-               std::vector<std::string> param_names, std::optional<double> time) {
+               std::vector<std::string> param_names,
+               std::optional<bngsim::NetworkModel::SensSeedEnd> end) {
                 if (arr.ndim() != 2)
                     throw py::value_error("set_pending_sensitivity_seed expects a 2-D "
                                           "(n_species, n_params) array");
@@ -3057,9 +3065,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
                 const double *src = arr.data();
                 std::vector<double> seed(src, src + arr.size());
                 self.set_pending_sens_seed(std::move(seed), std::move(param_names),
-                                           time.value_or(self.pending_sens_seed_time()));
+                                           end.value_or(self.pending_sens_seed_end()));
             },
-            py::arg("seed"), py::arg("param_names"), py::arg("time") = py::none(),
+            py::arg("seed"), py::arg("param_names"), py::arg("end") = py::none(),
             "Install a carry-over forward-sensitivity seed dx/dθ from an "
             "(n_species, n_params) ndarray whose columns are ``param_names``, as a "
             "subsequent carry_sensitivities=True run would consume. This is the "
@@ -3067,8 +3075,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "primitive restore a species state TOGETHER WITH its θ-derivative — "
             "set_state()/restore_concentrations() alone drop the derivative, which "
             "is what blocked carrying sensitivities from a pre-equilibration into "
-            "a parameter scan (GH #81). ``time`` is the time at which the run that left "
-            "the seed ended, by default that of the seed already pending. An empty array "
+            "a parameter scan (GH #81). ``end`` is how the run that left the seed "
+            "ended, by default that of the seed already pending. An empty array "
             "with empty param_names clears the pending seed.")
         .def_property_readonly("has_baseline_sensitivity_seed",
                                &bngsim::NetworkModel::has_baseline_sens_seed,
@@ -4310,6 +4318,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("start_row_flips", &bngsim::HeldPlan::start_row_flips)
         .def_readwrite("start_jumps", &bngsim::HeldPlan::start_jumps)
         .def_readwrite("start_triggers", &bngsim::HeldPlan::start_triggers)
+        .def_readwrite("goes_on", &bngsim::HeldPlan::goes_on)
         .def_readwrite("start_over", &bngsim::HeldPlan::start_over)
         .def_readwrite("t_end", &bngsim::HeldPlan::t_end)
         .def_readwrite("instants", &bngsim::HeldPlan::instants)

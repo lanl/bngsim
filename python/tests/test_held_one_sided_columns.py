@@ -378,6 +378,28 @@ def test_a_run_that_goes_on_from_one_that_ended_on_the_switch(law, clock):
     assert r.one_sided_sensitivities == []
 
 
+def test_a_schedule_far_shorter_than_the_run_that_starts_on_a_switch():
+    """What it holds just before the start is that of its last crossing before it, 1.5e-4 back."""
+    every = 3e-4
+    text = "if(time()-lag-every*floor((time()-lag)/every)<w,a,0)"
+    m = _model(text, {"a": 2, "lag": 0, "every": every, "w": every / 2})
+
+    def end(lag):
+        total = mpmath.mpf(0)
+        for k in range(-1, round(1 / every) + 1):
+            on = lag + k * mpmath.mpf(every)
+            a, b = max(on, 0), min(on + mpmath.mpf(every / 2), 1)
+            total += mpmath.exp(-G * (1 - b)) - mpmath.exp(-G * (1 - a)) if b > a else 0
+        return 2 * total / G
+
+    with mpmath.workdps(50):
+        h = mpmath.mpf(10) ** -20
+        want = float((end(h) - end(0)) / h)
+    r = _run(m, ["lag"], (0.0, 1.0))
+    assert _column(r) == pytest.approx([want], rel=1e-6)
+    assert r.one_sided_sensitivities[0] == (0.0, {"lag": "increasing"})
+
+
 LAG = "b+a*if({t}>=lag,1,0)"
 
 
@@ -414,11 +436,17 @@ def test_a_measurement_from_0_after_an_equilibration(clock, t_eq):
     if clock == "T":
         m.set_concentration("T()", 0.0)
         m.declare_ic_sensitivity({"T()": {}})
-    with pytest.warns(OneSidedSensitivityWarning, match=r"starts.*'lag' increasing"):
-        r = sim.run((0.0, END), 2, carry_sensitivities=True, **TOL)
+    m.save_concentrations("equilibrated")
     want = _measured_after(params, names)
-    assert _column(r) == pytest.approx(want, rel=1e-7, abs=1e-9)
-    assert r.one_sided_sensitivities == [(0.0, {"lag": "increasing"})]
+    for how in ("at once", "from the saved state", "after a scan from it"):
+        if how != "at once":
+            m.restore_concentrations("equilibrated")
+        if how == "after a scan from it":
+            sim.parameter_scan("one", [1.0], t_span=(0.0, 1.0), n_points=2, **TOL)
+        with pytest.warns(OneSidedSensitivityWarning, match=r"starts.*'lag' increasing"):
+            r = sim.run((0.0, END), 2, carry_sensitivities=True, **TOL)
+        assert _column(r) == pytest.approx(want, rel=1e-7, abs=1e-9), how
+        assert r.one_sided_sensitivities == [(0.0, {"lag": "increasing"})], how
 
 
 def test_a_scan_after_an_equilibration():
@@ -462,6 +490,18 @@ def test_a_run_from_a_state_saved_on_the_switch():
     _goes_on(sim, up)
 
 
+def test_a_run_from_a_seed_given_with_no_time():
+    """Where nothing says at what time the run that left the seed ended, it is taken to end where
+    this one starts."""
+    m, sim, names, up = _at_the_tie()
+    core = m._core
+    seed = np.array(core.pending_sensitivity_seed())
+    core.set_pending_sensitivity_seed(np.zeros((0, 0)), [])
+    assert math.isnan(core.pending_sensitivity_seed_end.time)
+    core.set_pending_sensitivity_seed(seed, names)
+    _goes_on(sim, up)
+
+
 def test_a_run_of_a_clone_made_on_the_switch():
     m, _, names, up = _at_the_tie()
     _goes_on(_held(m.clone(), names), up)
@@ -474,6 +514,209 @@ def test_a_scan_from_a_run_that_ended_on_the_switch():
         points = sim.parameter_scan("one", [1.0, 1.0], t_span=(3.0, END), n_points=2, **TOL)
     for r in points:
         assert _column(r) == pytest.approx(up, rel=1e-8, abs=1e-9)
+
+
+# ── Two phases that meet on the switch time ───────────────────────────────────
+#
+# A usual protocol: a phase without the drug, a dose, and a measurement that goes on on the same
+# clock. A delay from the dose has its switch where the two meet, at a delay of 0. With a longer
+# delay the second phase makes the switch, with the dose, and with a shorter one the first did,
+# without it.
+
+PHASES = {"a": 1.0, "c": 3.0, "lag": 0.0}
+CHANGES = {
+    "nothing": lambda m: None,
+    "a dose": lambda m: m.add_concentration("L", 10),
+    "a wash-out": lambda m: _set(m, "L", 0),
+    "a parameter": lambda m: m.set_param("a", 3),
+    "the response is set": lambda m: _set(m, "A", 1),
+    "the response is added to": lambda m: m.add_concentration("A", 1),
+}
+
+
+def _set(m, species, value):
+    m.set_concentration(species, value)
+    m.declare_ic_sensitivity({species: {}})
+
+
+def _phases(law: str, drug: float):
+    text = "\n".join(f"{k} = {v}" for k, v in PHASES.items())
+    m = bngsim.Model.from_antimony_string(
+        f"species A, L; A = 0; L = {drug}\n{text}\nJ0: -> A; a*L*({law})\nJ1: A -> ; {G}*A\n"
+    )
+    sim = _held(m, ["lag", "c"])
+    sim.run((0.0, 3.0), 2, **TOL)
+    return m, sim
+
+
+def _over_two_phases(turned, m_before, m_after):
+    """The slopes of A(END) in lag and c: ``m_*`` are (a, L, A at the start or None for as it is,
+    what is added to it) of each phase."""
+
+    def end(p):
+        at = mpmath.mpf(0)
+        for (a, drug, start, more), t0, t1 in ((m_before, 0, 3), (m_after, 3, END)):
+            at = (at if start is None else mpmath.mpf(start)) + more
+            on = _end(lambda t, q, a=a, drug=drug: a * drug * turned(t, q), _switch, p, t0, t1)
+            at = at * mpmath.exp(-mpmath.mpf(G) * (mpmath.mpf(t1) - t0)) + on
+        return at
+
+    def _switch(p):
+        return (p["c"] + p["lag"], p["c"] - p["lag"])
+
+    with mpmath.workdps(60):
+        h = mpmath.mpf(10) ** -30
+        here = {k: mpmath.mpf(v) for k, v in PHASES.items()}
+        out = [
+            [float((end(dict(here, **{n: here[n] + e})) - end(here)) / e) for n in ("lag", "c")]
+            for e in (h, -h)
+        ]
+    return out
+
+
+SWITCHES = {
+    "later": ("piecewise(1, time >= c + lag, 0)", lambda t, p: t > p["c"] + p["lag"]),
+    "earlier": ("piecewise(1, time >= c - lag, 0)", lambda t, p: t > p["c"] - p["lag"]),
+    "off": ("piecewise(0, time >= c + lag, 1)", lambda t, p: t < p["c"] + p["lag"]),
+}
+
+
+@pytest.mark.parametrize("drug", [0, 4])
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("switch", SWITCHES)
+def test_a_change_between_two_phases_that_meet_on_the_switch(switch, change, drug):
+    law, turned = SWITCHES[switch]
+    m, sim = _phases(law, drug)
+    CHANGES[change](m)
+    after = {
+        "nothing": (1, drug, None, 0),
+        "a dose": (1, drug + 10, None, 0),
+        "a wash-out": (1, 0, None, 0),
+        "a parameter": (3, drug, None, 0),
+        "the response is set": (1, drug, 1, 0),
+        "the response is added to": (1, drug, None, 1),
+    }[change]
+    up, down = _over_two_phases(turned, (1, drug, 0, 0), after)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", OneSidedSensitivityWarning)
+        r = sim.run((3.0, END), 3, carry_sensitivities=True, **TOL)
+    assert _column(r) == pytest.approx(up, rel=1e-8, abs=1e-9)
+    sided = _two_sided(up, down, ["lag", "c"])
+    assert r.one_sided_sensitivities == ([(3.0, sided)] if sided else [])
+
+
+def _dosed(m, sim):
+    CHANGES["a dose"](m)
+    up, _ = _over_two_phases(SWITCHES["later"][1], (1, 4, 0, 0), (1, 14, None, 0))
+    with pytest.warns(OneSidedSensitivityWarning):
+        r = sim.run((3.0, END), 2, carry_sensitivities=True, **TOL)
+    assert _column(r) == pytest.approx(up, rel=1e-8, abs=1e-9)
+
+
+def test_a_dose_to_a_state_that_was_kept():
+    m, sim = _phases(SWITCHES["later"][0], 4)
+    m.save_concentrations("kept")
+    m.save_concentrations()
+    copy = m.clone()
+    _dosed(copy, _held(copy, ["lag", "c"]))
+    _dosed(m, sim)
+    m.reset()
+    _dosed(m, sim)
+    m.restore_concentrations("kept")
+    _dosed(m, sim)
+    copy = m.clone()
+    copy.reset()
+    _dosed(copy, _held(copy, ["lag", "c"]))
+
+
+def test_a_scan_of_a_parameter_from_the_switch():
+    _, sim = _phases(SWITCHES["later"][0], 4)
+    with pytest.warns(OneSidedSensitivityWarning):
+        points = sim.parameter_scan("a", [1.0, 3.0], t_span=(3.0, END), n_points=2, **TOL)
+    for a, r in zip((1, 3), points, strict=True):
+        up, _ = _over_two_phases(SWITCHES["later"][1], (1, 4, 0, 0), (a, 4, None, 0))
+        assert _column(r) == pytest.approx(up, rel=1e-8, abs=1e-9)
+        both = {"lag": "increasing", "c": "increasing"}
+        assert r.one_sided_sensitivities == ([] if a == 1 else [(3.0, both)])
+
+
+@pytest.mark.parametrize("carried", [False, True])
+def test_a_run_that_a_stop_condition_ends_on_its_first_row(carried):
+    """The run after it makes the jump, or finds it made."""
+    law, turned = SWITCHES["later"]
+    m, sim = _phases(law, 4)
+    first = (1, 4, 0, 0)
+    if not carried:
+        m.reset()
+        first = (0, 0, 0, 0)
+    CHANGES["a dose"](m)
+    up, _ = _over_two_phases(turned, first, (1, 14, None, 0))
+    sim.add_stop_condition("L > 1")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", OneSidedSensitivityWarning)
+        with pytest.raises(bngsim.StopConditionMet):
+            sim.run((3.0, END), 2, carry_sensitivities=carried, **TOL)
+        sim.clear_stop_conditions()
+        r = sim.run((3.0, END), 2, carry_sensitivities=True, **TOL)
+    assert _column(r) == pytest.approx(up, rel=1e-8, abs=1e-9)
+
+
+@pytest.mark.parametrize("on", [1.0, 3.0])
+@pytest.mark.parametrize("shape", [0.5, 1.5, 2.0])
+def test_a_dose_beside_a_pulse_that_rises_as_a_power(shape, on):
+    """The column of ``on`` is integrated in a frame that moves with the pulse."""
+    names = ["lag", "c", "on"]
+    m = bngsim.Model.from_antimony_string(
+        f"species A, L; A = 0; L = 4\nc = 3; lag = 0; on = {on}; h = {shape}\n"
+        "J0: -> A; L*(piecewise(1, time >= c + lag, 0)"
+        f" + piecewise(((time - on)/2)^h, time >= on, 0))\nJ1: A -> ; {G}*A\n"
+    )
+    sim = _held(m, names)
+    sim.run((0.0, 3.0), 2, **TOL)
+    m.add_concentration("L", 10)
+    with pytest.warns(OneSidedSensitivityWarning):
+        r = sim.run((3.0, END), 2, carry_sensitivities=True, **TOL)
+
+    # From the pulse, a slope in `on` of -L*dg/dt, for the L there is then.
+    def rise(t0, t1, more):
+        def part(t):
+            u = (t - on) / 2
+            return mpmath.exp(-G * (END - t)) * mpmath.mpf(shape) / 2 * u ** (shape - 1)
+
+        return -(4 + more) * mpmath.quad(part, [t0, t1]) if t1 > t0 else 0
+
+    switch = -14 * math.exp(-G * (END - 3))
+    pulse = float(rise(on, 3, 0) + rise(3, END, 10))
+    assert _column(r) == pytest.approx([switch, switch, pulse], rel=2e-7)
+    both = {"lag": "increasing", "c": "increasing"}
+    assert r.one_sided_sensitivities == [(3.0, both)]
+
+
+def test_doses_whose_time_is_written_between_the_runs():
+    """Each dose is one run, and each run starts on its own dose time."""
+    m = bngsim.Model.from_antimony_string(
+        "species A, L; A = 0; L = 0\nT0 = 0; lag = 0\n"
+        f"J0: -> A; L*piecewise(1, time >= T0 + lag, 0)\nJ1: A -> ; {G}*A\n"
+    )
+    sim = _held(m, ["lag"])
+    slope = 0.0
+    for i, t0 in enumerate((0.0, 3.0, 6.0)):
+        m.set_param("T0", t0)
+        m.add_concentration("L", 4)
+        with pytest.warns(OneSidedSensitivityWarning):
+            r = sim.run((t0, t0 + 3), 2, carry_sensitivities=i > 0, **TOL)
+        slope = (slope - 4 * (i + 1)) * math.exp(-G * 3)
+        assert _column(r) == pytest.approx([slope], rel=1e-8)
+        assert r.one_sided_sensitivities == [(t0, {"lag": "increasing"})]
+
+
+def test_a_dose_where_one_parameter_opens_and_closes_a_window():
+    """Each phase makes one of its two crossings, and neither run knows the other's part."""
+    law = "piecewise(1, (time >= c - lag) && (time < c + lag), 0)"
+    m, sim = _phases(law, 4)
+    CHANGES["a dose"](m)
+    with pytest.raises(SensitivityRefusedForParametersError, match="column of lag"):
+        sim.run((3.0, END), 2, carry_sensitivities=True, **TOL)
 
 
 @pytest.mark.parametrize("engine", ["held", "live"])
@@ -588,6 +831,55 @@ def test_a_dose_a_lag_after_each_of_many_events(lag, monkeypatch):
     assert marked == ([(1.0 + 2 * k, {"lag": "increasing"}) for k in range(5)] if lag == 0 else [])
 
 
+@pytest.mark.parametrize("lag", [0, 0.5])
+def test_a_switch_on_the_instant_of_the_event_that_no_event_moves(lag):
+    """It crosses with the event, at a time of its own, and has jumped before the switch that the
+    event sets is looked at."""
+    params = {"a": 2, "b": 5, "t1": 3, "c": 3, "lag": lag}
+    m = bngsim.Model.from_antimony_string(
+        "species A; A = 0; P = 1e9\n"
+        + "".join(f"{n} = {v}\n" for n, v in params.items())
+        + "J0: -> A; piecewise(a, time >= P + lag, 0) + piecewise(b, time >= c, 0)\n"
+        f"J1: A -> ; {G}*A\nE: at (time >= t1): P = time\n"
+    )
+    names = list(params)
+    up, _ = _slopes(
+        lambda t, p: (p["a"] if t > p["t1"] + p["lag"] else 0) + (p["b"] if t > p["c"] else 0),
+        lambda p: (p["t1"], p["t1"] + p["lag"], p["c"]),
+        params,
+        names,
+    )
+    r = _run(m, names, warned=lag == 0)
+    assert _column(r) == pytest.approx(up, rel=1e-7, abs=1e-8)
+    assert r.one_sided_sensitivities == ([(3.0, {"lag": "increasing"})] if lag == 0 else [])
+
+
+@pytest.mark.parametrize("height", [0, 0.5])
+def test_a_smooth_pulse_centered_on_the_event_that_sets_its_time(height):
+    """The run stops at a pulse's center (D8's smooth pulses): here the replan starts on it. A
+    switch turns there too, unless its height is 0."""
+    switch = f" + piecewise({height}, time >= P + lag, 0)" if height else ""
+    m = bngsim.Model.from_antimony_string(
+        "species A; A = 0; P = 1e9; lag = 0; a = 2; t1 = 3; w = 0.05\n"
+        f"J0: -> A; a*exp(-((time - P - lag)/w)^2){switch}\n"
+        f"J1: A -> ; {G}*A\nE: at (time >= t1): P = time\n"
+    )
+
+    def end(lag, t1):
+        def rate(t):
+            return 2 * mpmath.exp(-(((t - t1 - lag) / 0.05) ** 2) - G * (END - t))
+
+        return mpmath.quad(rate, [t1, t1 + 0.1, t1 + 0.3, t1 + 1])
+
+    of_switch = -height * math.exp(-G * (END - 3))
+    want = [
+        float(mpmath.diff(lambda lag: end(lag, 3), 0)) + of_switch,
+        float(mpmath.diff(lambda t1: end(0, t1), 3)) + of_switch,
+    ]
+    r = _run(m, ["lag", "t1"], warned=bool(height))
+    assert _column(r) == pytest.approx(want, rel=1e-6)
+
+
 def test_an_event_at_the_start_that_moves_the_switch_off_it():
     """The plan had the switch on the start. The event there puts it at 2, where it has an
     ordinary slope."""
@@ -645,6 +937,73 @@ def test_a_switch_at_the_start_that_no_column_moves_gives_no_warning():
 
 # ── What stays refused ────────────────────────────────────────────────────────
 
+
+@pytest.mark.parametrize("by", ["time >= te), t0=false", "N > 0.5), t0=false"])
+def test_a_time_that_moves_the_event_and_more_of_the_switch(by):
+    """``te`` moves the event, and the switch by half as much again: 1.5 later, and only 1 earlier.
+    The event that sets the time fires on ``te`` itself, or as the one on ``te`` fires."""
+    m = bngsim.Model.from_antimony_string(
+        f"species A; A = 0; N = 0; P = 99; te = 2; w = 0.5\nJ1: A -> ; {G}*A\n"
+        "J0: -> A; piecewise(1, time >= P + w*(te - 2), 0)\n"
+        f"D: at (time >= te), t0=false: N = 1\nE: at ({by}: P = time\n"
+    )
+    r = _run(m, ["te", "w"], (0.0, END))
+    assert _column(r) == pytest.approx([-1.5 * math.exp(-G * (END - 2)), 0], rel=1e-8)
+    assert r.one_sided_sensitivities == [(2.0, {"te": "increasing"})]
+
+
+# A model whose rate turns on where A leaves 0, and what starts it: `lag` then moves the instant A
+# leaves by, and so when its own switch turns, which no column can follow from the start.
+AT_REST = {
+    "at 0": ("A = 0", True),
+    "put there by an event": ("A = 5\nE: at (time >= 0), t0=false: A = 0", True),
+    "taken off it by an event": ("A = 0\nE: at (time >= 0), t0=false: A = 5", False),
+}
+
+
+@pytest.mark.parametrize("start", AT_REST)
+def test_a_start_where_the_state_rests_on_a_switch_of_its_own(start):
+    text, refused = AT_REST[start]
+    m = bngsim.Model.from_antimony_string(
+        f"species A; {text}\nlag = 0\nJ1: A -> ; {G}*A\n"
+        "J0: -> A; piecewise(1, time >= lag, 0) + piecewise(1, A > 0, 0)\n"
+    )
+    if refused:
+        with pytest.raises(SensitivityRefusedForParametersError, match="column of lag"):
+            _run(m, ["lag"], (0.0, END))
+        return
+    r = _run(m, ["lag"], (0.0, END), warned=True)
+    assert _column(r) == pytest.approx([-math.exp(-G * END)], rel=1e-8)
+
+
+@pytest.mark.parametrize("to", [5, -5])
+def test_an_event_at_the_start_that_moves_one_of_two_switches(to):
+    """The one it moves is on from the start, or later. The other turns on at the start still."""
+    m = bngsim.Model.from_antimony_string(
+        f"species A, B; A = 0; B = 0; P = 0; lag = 0; on = 0\nJ1: A -> ; {G}*A\nJ3: B -> ; {G}*B\n"
+        "J0: -> A; piecewise(1, time >= P + lag, 0)\nJ2: -> B; piecewise(1, time >= on, 0)\n"
+        f"E: at (time >= 0), t0=false: P = {to}\n"
+    )
+    r = _run(m, ["lag", "on"], (0.0, END), warned=True)
+    moved = -math.exp(-G * (END - 5)) if to == 5 else 0
+    assert _column(r, 0) == pytest.approx([moved, 0], rel=1e-8, abs=1e-12)
+    assert _column(r, 1) == pytest.approx([0, -math.exp(-G * END)], rel=1e-8, abs=1e-12)
+    assert r.one_sided_sensitivities == [(0.0, {"on": "increasing"})]
+
+
+def test_a_crossing_of_the_state_on_the_very_instant_of_a_tie():
+    """X follows the time to a rounding, so some of these fall on the tie's own instant."""
+    for k in range(1, 21):
+        c = 0.05 * k
+        m = bngsim.Model.from_antimony_string(
+            f"species A, X, B; A = 0; X = 0; B = 1; d = {c!r}; t1 = {c!r}; t2 = {c!r}\n"
+            "J0: -> A; piecewise(1, (X >= d) && (time >= t1) && (time >= t2), 0)\n"
+            "Jx: -> X; B\nJb: -> B; 0*B\n"
+        )
+        with pytest.raises(SensitivityRefusedForParametersError, match="t1 and t2"):
+            _run(m, ["t1", "t2"], (0.0, 2.0))
+
+
 REFUSED = {
     "a crossing of the state": "species X, Y; X = 1; Y = 0; t1 = 1; a = 2\n"
     "J0: X -> ; X\nJ1: -> Y; piecewise(a, (X < exp(-1)) && (time >= t1), 0)\n",
@@ -652,6 +1011,17 @@ REFUSED = {
     "J1: X -> Y; piecewise(a*X, time >= t1, 0)\nE: at (time >= te): X = 1\n",
     "one comparison with two times": "species Y; Y = 0; t1 = 1; t2 = 1; a = 2\n"
     "J1: -> Y; piecewise(a, time >= max(t1, t2), 0)\n",
+    # A longer t1 opens a window, and the condition is what it was on either side of the instant.
+    "one comparison that touches its level": "species Y; Y = 0; t1 = 1; t2 = 1; a = 2\n"
+    "J1: -> Y; piecewise(a, (time - t1)*(time - t2) < 0, 0)\n",
+    "one that touches it on the run's start": "species Y; Y = 0; t1 = 0; t2 = 0; a = 2\n"
+    "J1: -> Y; piecewise(a, (time - t1)*(time - t2) < 0, 0)\n",
+    "one that touches it on the event that sets it": "species Y; Y = 0; t1 = 0; P = 9; a = 2\n"
+    "J1: -> Y; piecewise(a, (time - P)*(time - P - t1) < 0, 0)\nE: at (time >= 2): P = time\n",
+    "two events that set it, and move apart": "species Y; Y = 0; a = 2\n"
+    "t1 = 2; t2 = 2; P = 9; Q = 9\n"
+    "J1: -> Y; piecewise(a, time >= (P + Q)/2, 0)\n"
+    "E: at (time >= t1): P = time\nF: at (time >= t2): Q = time\n",
 }
 
 

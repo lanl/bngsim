@@ -105,7 +105,7 @@ std::vector<double> Jump::after(double t, const double *x, const std::vector<dou
             continue;
         const double *sj = s_before_.data() + static_cast<std::size_t>(j) * n_;
         std::vector<double> got;
-        if (groups.size() == 1 && place_ == FlipsAt::kOnTheWay) {
+        if (groups.size() == 1 && place_ != FlipsAt::kStart) {
             got = step(sj, f_before_, f_after, groups.begin()->first);
         } else {
             const Sides sides = both_orders(t, x, sj, groups, f_after, got);
@@ -120,7 +120,7 @@ std::vector<double> Jump::after(double t, const double *x, const std::vector<dou
     }
     if (!at_a_tie.empty() || !no_tau.empty())
         host_.columns().refuse_columns(t, at_a_tie, no_tau);
-    if (!one_sided.empty())
+    if (!one_sided.empty() && place_ != FlipsAt::kGoneOver)
         host_.columns().note_one_sided(t, one_sided);
     return s;
 }

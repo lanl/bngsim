@@ -761,10 +761,20 @@ So the plan lists each slot that crosses on the start and that some column moves
 row is taken, the run jumps the columns there (`Loop::jump_at_start`): the two orders
 are composed as at any instant, but a τ below 0 counts as 0 where the parameter
 increases, and one above 0 where it decreases (`FlipsAt::kStart`). A run that carries
-its columns on from the last one, and starts at the time that run ended
-(`pending_sensitivity_seed_time`), makes no such jump: the last run made it on its
-last row. One that starts at another time, as a measurement from 0 after an
-equilibration to 400 does, begins a clock of its own, and makes it.
+its columns on from the last one, but starts at another time than that run ended at, as
+a measurement from 0 after an equilibration to 400 does, begins a clock of its own, and
+makes the jump too.
+
+A run that starts where the last one ended (`HeldPlan::goes_on`) finds the jump made,
+on that run's last row. But a dose or a new parameter value between the two can change
+what the switch does. So the seed keeps the columns from just before that jump
+(`NetworkModel::SensSeedEnd`, noted by `Loop::note_jump`), and the run makes the jump
+again from those (`Loop::jump_again`). If it comes out as the seed has it, the run goes
+on from the seed. If not, a column whose crossing comes later as its parameter increases
+takes the new jump, one whose crossing comes earlier keeps the seed, and both are listed.
+A column that has crossings of both kinds there is refused: each run would make a part of
+its jump. A row of the seed that was written between the runs, as
+`declare_ic_sensitivity` does, is left as written.
 
 **A switch time on the event that sets it** (D20). After `at (D > 1): P = time`, a
 condition `time >= P + lag` at lag = 0 crosses at the event's own instant. The replan

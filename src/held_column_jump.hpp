@@ -27,8 +27,9 @@ bool moves_columns(const Integrator &integ, double t, const std::vector<HeldFlip
 
 // Where switches flip. Of a crossing on the run's start, a run sees only the parameter values that
 // move it past the start: with the others it is over before the run begins, and changes nothing. A
-// crossing at the time of the event that sets its switch's time is the same.
-enum class FlipsAt { kOnTheWay, kStart };
+// crossing at the time of the event that sets its switch's time is the same. Gone over: as on the
+// way, where the caller notes which columns are one-sided.
+enum class FlipsAt { kOnTheWay, kStart, kGoneOver };
 
 // The columns' jump where switches flip and no event fires (G5, G7 step 6, D12, D20).
 //

@@ -6,7 +6,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldComparison', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'HeldTimer', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
+__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldComparison', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'HeldTimer', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SensitivitySeedEnd', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
 class CvodeSimulator:
     def __init__(self, model: NetworkModel) -> None:
         """
@@ -363,6 +363,7 @@ class HeldPartial:
 class HeldPlan:
     check_timers: bool
     clocks: HeldClocks
+    goes_on: bool
     def __init__(self) -> None:
         ...
     @property
@@ -1068,9 +1069,9 @@ class NetworkModel:
         """
         Set multiple parameters from a dict
         """
-    def set_pending_sensitivity_seed(self, seed: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], param_names: collections.abc.Sequence[str], time: typing.SupportsFloat | typing.SupportsIndex | None = None) -> None:
+    def set_pending_sensitivity_seed(self, seed: typing.Annotated[numpy.typing.ArrayLike, numpy.float64], param_names: collections.abc.Sequence[str], end: SensitivitySeedEnd | None = None) -> None:
         """
-        Install a carry-over forward-sensitivity seed dx/dθ from an (n_species, n_params) ndarray whose columns are ``param_names``, as a subsequent carry_sensitivities=True run would consume. This is the write half of pending_sensitivity_seed(): it lets a protocol primitive restore a species state TOGETHER WITH its θ-derivative — set_state()/restore_concentrations() alone drop the derivative, which is what blocked carrying sensitivities from a pre-equilibration into a parameter scan (GH #81). ``time`` is the time at which the run that left the seed ended, by default that of the seed already pending. An empty array with empty param_names clears the pending seed.
+        Install a carry-over forward-sensitivity seed dx/dθ from an (n_species, n_params) ndarray whose columns are ``param_names``, as a subsequent carry_sensitivities=True run would consume. This is the write half of pending_sensitivity_seed(): it lets a protocol primitive restore a species state TOGETHER WITH its θ-derivative — set_state()/restore_concentrations() alone drop the derivative, which is what blocked carrying sensitivities from a pre-equilibration into a parameter scan (GH #81). ``end`` is how the run that left the seed ended, by default that of the seed already pending. An empty array with empty param_names clears the pending seed.
         """
     def set_pole_guards(self, guards: collections.abc.Sequence[tuple[collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]], str, str, str, collections.abc.Sequence[collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]]]]]) -> None:
         """
@@ -1281,14 +1282,14 @@ class NetworkModel:
         Per-parameter flag, parallel to ``param_names``: True for the residue of compartment sizes issue #170 could NOT make live, whose value-changing write ``set_param`` still refuses — an assignment-rule compartment, or one whose storage divide a mass-action reaction shares across two compartments. A subset of ``param_is_compartment_size``; all False for .net models.
         """
     @property
+    def pending_sensitivity_seed_end(self) -> SensitivitySeedEnd:
+        """
+        How the run that left pending_sensitivity_seed() ended: a copy, to hand back to set_pending_sensitivity_seed() with the seed.
+        """
+    @property
     def pending_sensitivity_seed_param_names(self) -> list[str]:
         """
         Parameter names labeling the columns of pending_sensitivity_seed() (GH #210).
-        """
-    @property
-    def pending_sensitivity_seed_time(self) -> float:
-        """
-        The time at which the run that left pending_sensitivity_seed() ended, or NaN where that is not known or no seed is pending.
         """
     @property
     def pole_guards(self) -> list:
@@ -1773,6 +1774,20 @@ class RuleMonkeySimulator:
     def xml_path(self) -> str:
         """
         Path to the XML file
+        """
+class SensitivitySeedEnd:
+    """
+    How the run that left a carry-over sensitivity seed ended.
+    """
+    @property
+    def knows_jump(self) -> bool:
+        """
+        Whether it says what its switches did to the columns at that time.
+        """
+    @property
+    def time(self) -> float:
+        """
+        The time it ended at, or NaN where that is not known.
         """
 class SolverOptions:
     carry_sensitivities: bool

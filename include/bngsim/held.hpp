@@ -324,6 +324,9 @@ struct HeldPlan {
     std::vector<HeldFlip> start_jumps;
     // In a replan's: the τ of each crossing at its start that turns an event's trigger.
     std::vector<std::vector<double>> start_triggers;
+    // Whether the run goes on from the one that left its columns, which has taken what crosses at
+    // the start already. It takes start_jumps again only where they are not what they were then.
+    bool goes_on = false;
     // Where the run goes on from another, a time by which the crossings that run ended on are over,
     // as a counter clock's rounding has them here again.
     double start_over = -std::numeric_limits<double>::infinity();

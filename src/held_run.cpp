@@ -445,11 +445,23 @@ void CvodeSimulator::Impl::refuse_held_columns_ahead(SensitivityState &sens, con
 void CvodeSimulator::Impl::leave_held_columns_at(double final_t, const TimeSpec &times,
                                                  const SolverOptions &opts, const double *last_row,
                                                  const CvodeUserData &user_data,
-                                                 SensitivityState &sens, HeldRunParts &parts) {
+                                                 SensitivityState &sens, HeldRunParts &parts,
+                                                 const std::vector<double> *before_jump) {
     const int ns = model.n_species();
     std::vector<double> y_final(last_row, last_row + ns);
     comoving_finish(sens, ns, final_t, y_final.data());
-    write_final_state_back(opts, ns, y_final.data(), final_t, sens);
+    // How the columns jumped at the end, for a run that goes on from it.
+    NetworkModel::SensSeedEnd end;
+    end.knows_jump = before_jump != nullptr;
+    if (end.knows_jump && !before_jump->empty()) {
+        const auto np = static_cast<std::size_t>(sens.n_p);
+        const auto un = static_cast<std::size_t>(ns);
+        end.before.resize(un * np);
+        for (std::size_t j = 0; j < np; ++j)
+            for (std::size_t i = 0; i < un; ++i)
+                end.before[i * np + j] = (*before_jump)[j * un + i];
+    }
+    write_final_state_back(opts, ns, y_final.data(), final_t, sens, std::move(end));
     // Issue #1298, as run() carries them.
     if (sens.n_p > 0) {
         const bool kept =
@@ -465,6 +477,32 @@ void CvodeSimulator::Impl::leave_held_columns_at(double final_t, const TimeSpec 
         const bool continued = model.event_carry_for(times.t_start, 0) != nullptr;
         model.publish_event_carry(std::move(carry), continued);
     }
+}
+
+// The columns `seeded` of a run that goes on from the last, as they were before that run's switches
+// jumped them at its end: those of the species whose columns it left as they are. Empty where it
+// does not go on, or that is not known.
+static std::vector<double> before_the_last_jump(const NetworkModel &model, const HeldPlan &plan,
+                                                const SensitivityState &sens,
+                                                const double *seeded) {
+    const NetworkModel::SensSeedEnd &end = model.pending_sens_seed_end();
+    const std::vector<double> &seed = model.pending_sens_seed();
+    if (!plan.goes_on || !end.knows_jump)
+        return {};
+    const auto ns = static_cast<std::size_t>(model.n_species());
+    const auto np = static_cast<std::size_t>(sens.n_p);
+    std::vector<double> out(seeded, seeded + ns * static_cast<std::size_t>(sens.n_total));
+    if (end.before.size() != ns * np || end.after.size() != seed.size())
+        return out;
+    for (std::size_t i = 0; i < ns; ++i) {
+        const auto row = static_cast<std::ptrdiff_t>(i * np);
+        if (!std::equal(seed.begin() + row, seed.begin() + row + static_cast<std::ptrdiff_t>(np),
+                        end.after.begin() + row))
+            continue; // set since, to what these columns do not move
+        for (std::size_t j = 0; j < np; ++j)
+            out[j * ns + i] = end.before[i * np + j];
+    }
+    return out;
 }
 
 // A held run with forward-sensitivity columns (issue #2052): run()'s setup
@@ -548,7 +586,9 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
                        /*before=*/nullptr, &sens, std::move(columns));
     require_the_plans_start(model, plan, sens, parts.integrator().sensitivities());
     HeldEnds ends(*this, solver, opts, rows, rows.observables());
-    const held::RunEnd end = parts.run(t_out, ends);
+    const std::vector<double> before =
+        before_the_last_jump(model, plan, sens, parts.integrator().sensitivities());
+    const held::RunEnd end = parts.run(t_out, ends, before.empty() ? nullptr : &before);
     parts.integrator().finish();
 
     record_solver_stats(cvode_mem, LS_guard, result);
@@ -556,7 +596,7 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
         result.add_one_sided_switch(entry);
     ends.report(result);
     leave_held_columns_at(ended_at(end, times, t_out, result), times, opts, rows.last(), user_data,
-                          sens, parts);
+                          sens, parts, end.knows_jump ? &end.before_jump : nullptr);
     return result;
 }
 

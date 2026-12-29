@@ -509,6 +509,11 @@ void ColumnsBatch::finish(bool changed) {
     for (std::size_t i = 0; !any_fired && i < s_after.size(); ++i)
         if (std::find(emptied.begin(), emptied.end(), static_cast<int>(i) % n) != emptied.end())
             s_after[i] = 0.0;
+    if (s_after != at.s)
+        loop.note_jump(at.t,
+                       !any_fired && switch_hits.empty() && emptied.empty() &&
+                           host.one_instant(at.t, loop.t_last),
+                       at.s);
     if (steps_on && changed) {
         given = loop.check_flows(at.t, s_after.data(), has_lim ? &lim : nullptr);
         watch_columns_past_surfaces(integ, host, plan, at.t, integ.state(), s_after.data(),

@@ -770,11 +770,23 @@ It does this where:
 - a switch time falls on the start of the run, as with `time >= lag` at `lag = 0` in
   a run from 0;
 - a switch time falls on the event that sets it, as with `time >= T_dose + lag` at
-  `lag = 0`, where the event writes `T_dose = time`.
+  `lag = 0`, where the event writes `T_dose = time`;
+- a switch time falls where two runs meet, with `carry_sensitivities=True`, and you
+  gave a dose or changed a parameter between the two.
 
-**Today's engine returns 0 in the last two cases, with no warning.** If a fitted
-switch time can reach the start of the run, or the event it is counted from, use
-`switches="held"`, or keep its bound a little away from that value.
+**Today's engine gives no warning in the last three cases.** It returns 0 in the first
+two of them, and the slope for a shorter delay in the last. If a fitted switch time can
+reach one of these places, use `switches="held"`, or keep its bound a little away from
+that value.
+
+Two things to know when you read the result:
+
+- A row exactly on a switch time reports the values just after the switch, and their
+  slopes.
+- Two times that are equal on paper can differ in the last digit, as `0.1 + 0.2` and
+  `0.3` do. They then count as two times, one after the other, and no column is listed.
+  Write the two times in the same way where you can. A switch on `time` beside one on a
+  counter species that runs at a rate other than 1 can differ like this too.
 
 These are refused by name on `switches="held"`:
 
@@ -783,7 +795,9 @@ These are refused by name on `switches="held"`:
 - a parameter that moves an event off the start of the run, or off the event that
   sets its time;
 - a time that one comparison works out from two, such as `time > max(c, e)` at
-  `c = e`.
+  `c = e`;
+- where two runs meet with a dose between them, a parameter that moves one switch
+  later and another one earlier.
 
 ### Crossings that nearly fall together
 

@@ -377,7 +377,8 @@ class Planner:
     """One plan of the model of ``eng`` (``HeldEngine``), over ``(t_start, t_end]`` from the
     state ``y``. ``check``, ``columns``, ``n_ic`` and ``start`` are ``HeldEngine.plan``'s.
 
-    ``at_run_start``: the run starts here, and does not go through. ``from_replan``: an event
+    ``at_run_start``: the run starts here, and does not go through. ``start_jumps``: whether it
+    lists what crosses on the start (:meth:`_add_start_jumps`). ``from_replan``: an event
     has just moved the schedule. ``held_now``: the
     value each trigger slot holds where a replan or a continued leg starts,
     and ``unwritten`` the trigger slots nothing has written a value of
@@ -407,6 +408,7 @@ class Planner:
         n_ic: int = 0,
         start: Mapping[int, Sequence[float]] | None = None,
         at_run_start: bool = True,
+        start_jumps: bool = True,
         from_replan: bool = False,
         held_now: Mapping[int, float] | None = None,
         unwritten: frozenset[int] = frozenset(),
@@ -423,6 +425,7 @@ class Planner:
         self.columns, self.n_ic, self.start = columns, n_ic, start or {}
         self.n_cols = len(columns) + n_ic
         self.at_run_start, self.from_replan = at_run_start, from_replan
+        self.start_jumps = start_jumps
         self.held_now, self.unwritten = held_now, unwritten
         self.standing, self.focus, self.turned = standing, focus, turned
         self.passed, self.pulses, self.moved = passed, pulses, moved
@@ -502,7 +505,8 @@ class Planner:
         self._hold_at_crossings()
         self.check()
         self._make_instants()
-        if self.n_cols and (self.moved if self.from_replan else self.at_run_start):
+        out.goes_on = not (self.at_run_start or self.from_replan)
+        if self.n_cols and (self.moved if self.from_replan else self.start_jumps):
             self._add_start_jumps()
         return out
 

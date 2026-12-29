@@ -489,6 +489,7 @@ class HeldEngine:
         n_ic: int = 0,
         start: Mapping[int, Sequence[float]] | None = None,
         carried: bool = False,
+        knows_jump: bool = False,
     ):
         """The plan of a run over ``(t_start, t_end]`` from ``state``: a
         :class:`bngsim._bngsim_core.HeldPlan`. ``check`` is called as the plan
@@ -507,7 +508,9 @@ class HeldEngine:
         A run that goes on from the last with its columns (``carried``) goes
         through its start: a trigger crossing there is no run's start, and is
         not refused (``Planner._refuse_start_crossings``), and the last run's
-        columns have jumped at a switch's (``Planner._jumps_at_start``).
+        columns have jumped at a switch's. Where it is known from what
+        (``knows_jump``), the plan lists it again (``HeldPlan.start_jumps``), as a dose
+        since then can have changed the jump.
 
         A run that goes on where the last left off, its events carried on
         (``event_carry``), starts its trigger slots where that run left them
@@ -522,6 +525,7 @@ class HeldEngine:
         columns = list(columns)
         start = {int(i): tuple(float(v) for v in row) for i, row in (start or {}).items()}
         carried = bool(carried) and bool(columns or n_ic)
+        start_jumps = not carried or knows_jump
         leg_end = self._leg_end(float(t_start), y)
         left, unwritten, written = leg_end or ({}, frozenset(), frozenset())
         held_now = {k: v for k, v in left.items() if k in self._trigger_slots}
@@ -537,6 +541,7 @@ class HeldEngine:
                 n_ic,
                 start,
                 carried,
+                start_jumps,
                 held_now,
                 unwritten,
                 standing,
@@ -559,6 +564,7 @@ class HeldEngine:
         n_ic,
         start,
         carried,
+        start_jumps,
         held_now,
         unwritten,
         standing,
@@ -568,7 +574,7 @@ class HeldEngine:
         gives them."""
         key = self._plan_key(float(t_start), float(t_end), y, columns, n_ic, start)
         if key is not None:
-            key = (key, carried)
+            key = (key, carried, start_jumps)
             if held_now:
                 key += (tuple(sorted(held_now.items())), tuple(sorted(unwritten)))
             if standing:
@@ -590,6 +596,7 @@ class HeldEngine:
         how: dict[str, Any] = {}
         if carried:
             how["at_run_start"] = False
+            how["start_jumps"] = start_jumps
         if held_now:
             how["held_now"] = held_now
             how["unwritten"] = unwritten
@@ -1243,6 +1250,7 @@ class HeldEngine:
                 start=start,
                 carried=bool(opts.carry_sensitivities)
                 and self._goes_on_from_the_last_run(float(times.t_start)),
+                knows_jump=self.model._core.pending_sensitivity_seed_end.knows_jump,
             )
             check()
         except BaseException:
@@ -1316,6 +1324,7 @@ class HeldEngine:
                     0,
                     {},
                     False,
+                    True,
                     {},
                     frozenset(),
                     frozenset(),
@@ -1344,7 +1353,7 @@ class HeldEngine:
         """Whether a run that carries its columns on starts at the time the run that left them
         ended at, and so has taken what crosses there. One that starts at another time, as a
         measurement from 0 after an equilibration to 400, begins its own clock."""
-        ended = self.model._core.pending_sensitivity_seed_time
+        ended = self.model._core.pending_sensitivity_seed_end.time
         return math.isnan(ended) or _same_instant(ended, t_start)
 
     def _start_columns(

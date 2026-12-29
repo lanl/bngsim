@@ -96,6 +96,11 @@ void Loop::fire_at_start() {
         any_fired = as_written.fire(
             t0, {}, {}, firing, 0.0, /*on_crossing=*/false,
             [&](int ei) { after_fire(t0, ei, after); }, fired, nc > 0 ? &fires : nullptr);
+        if (any_fired && before_last_jump != nullptr) {
+            // The events change the columns that jump is of: it is left as the last run made it.
+            before_last_jump = nullptr;
+            start_jumps.clear();
+        }
         if (after.has_lim) {
             start_lim = std::move(after.lim);
             has_start_lim = true;
@@ -173,7 +178,10 @@ void Loop::jump_at_start() {
     const std::vector<double> s(integ.sensitivities(),
                                 integ.sensitivities() +
                                     static_cast<std::size_t>(n) * static_cast<std::size_t>(nc));
-    const std::vector<double> s_after = jump_late(t0, s, {}, lim, start_surfaces);
+    const std::vector<double> *before = before_last_jump;
+    const std::vector<double> s_after = jump_late(t0, s, {}, lim, start_surfaces, before);
+    if (before != nullptr || s_after != s)
+        note_jump(t0, before != nullptr || !plan.goes_on, before != nullptr ? *before : s);
     if (s_after == s)
         return;
     const bool given = check_flows(t0, s_after.data(), lim);
@@ -185,7 +193,8 @@ void Loop::jump_at_start() {
 std::vector<double> Loop::jump_late(double t, const std::vector<double> &s,
                                     const std::vector<std::vector<double>> &fired,
                                     const std::vector<double> *lim,
-                                    const std::vector<SettledSurface> &surfaces) {
+                                    const std::vector<SettledSurface> &surfaces,
+                                    const std::vector<double> *before) {
     const auto from_events = [&](std::vector<double> tau) {
         for (std::size_t j = 0; j < tau.size(); ++j)
             tau[j] = tau_from_events(tau[j], fired, j, host.columns().event_jump_rel_tol());
@@ -219,9 +228,43 @@ std::vector<double> Loop::jump_late(double t, const std::vector<double> &s,
     take_limits(t, lim, /*to_start=*/false, f_after);
     host.require_finite(t, x, f_after.data(), nullptr);
     std::vector<double> s_after =
-        Jump(integ, host, flips, s, f_before, FlipsAt::kStart).after(t, x, f_after, {}, {});
+        before != nullptr
+            ? jump_again(t, s, *before, flips, f_before, f_after)
+            : Jump(integ, host, flips, s, f_before, FlipsAt::kStart).after(t, x, f_after, {}, {});
     refuse_columns_off_surfaces(t, surfaces, s_after.data());
     return s_after;
+}
+
+std::vector<double> Loop::jump_again(double t, const std::vector<double> &s,
+                                     const std::vector<double> &before, const Flips &flips,
+                                     const std::vector<double> &f_before,
+                                     const std::vector<double> &f_after) {
+    const std::vector<double> anew = Jump(integ, host, flips, before, f_before, FlipsAt::kGoneOver)
+                                         .after(t, integ.state(), f_after, {}, {});
+    const std::vector<double> x(integ.state(), integ.state() + n);
+    std::vector<double> out = s;
+    std::vector<int> one_sided;
+    std::vector<int> at_a_tie;
+    for (int j = 0; j < nc; ++j) {
+        bool later = false;
+        bool earlier = false;
+        for (const HeldFlip &fl : flips.after) {
+            later = later || tau_of(fl, j) > 0.0;
+            earlier = earlier || tau_of(fl, j) < 0.0;
+        }
+        const auto from = static_cast<std::ptrdiff_t>(j) * n;
+        const std::vector<double> col(anew.begin() + from, anew.begin() + from + n);
+        if ((!later && !earlier) || host.columns().is_the_same(j, x, x, s.data() + from, col))
+            continue;
+        (later && earlier ? at_a_tie : one_sided).push_back(j);
+        if (later)
+            std::copy(col.begin(), col.end(), out.begin() + from);
+    }
+    if (!at_a_tie.empty())
+        host.columns().refuse_columns(t, at_a_tie, {});
+    if (!one_sided.empty())
+        host.columns().note_one_sided(t, one_sided);
+    return out;
 }
 
 void Loop::restart_at_start(const double *s) {

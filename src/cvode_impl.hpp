@@ -1895,7 +1895,8 @@ struct CvodeSimulator::Impl {
                                    double *y, CvodeUserData &user_data);
     void leave_held_columns_at(double final_t, const TimeSpec &times, const SolverOptions &opts,
                                const double *last_row, const CvodeUserData &user_data,
-                               SensitivityState &sens, HeldRunParts &parts);
+                               SensitivityState &sens, HeldRunParts &parts,
+                               const std::vector<double> *before_jump);
     // What every cold run clears of the records an earlier run kept, and the
     // largest the species have been, from the start (issue #1025).
     void begin_run_records(const double *y_start, int ns);
@@ -2019,8 +2020,11 @@ struct CvodeSimulator::Impl {
 
     // Publish the final state (and the forward-sensitivity carry-over seed)
     // back onto the model for the next action in a multi-action sequence.
+    // `end` is what the run says of its end beyond the time (its `before` alone, where the
+    // switches there jumped the columns).
     void write_final_state_back(const SolverOptions &opts, int ns, const double *y_data,
-                                double final_t, const SensitivityState &sens);
+                                double final_t, const SensitivityState &sens,
+                                NetworkModel::SensSeedEnd end = {});
 
     // ─── Forward-sensitivity jumps at a discontinuity ───────────────────────
     // The two places a sensitivity column has to jump rather than be
