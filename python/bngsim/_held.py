@@ -73,10 +73,8 @@ from ._expr_tree import (
     Arith,
     Call,
     Compare,
-    Delay,
     Func,
     If,
-    Logic,
     Neg,
     Node,
     Num,
@@ -86,6 +84,7 @@ from ._expr_tree import (
     parse,
     to_exprtk,
 )
+from ._expr_tree import with_children as _with_children
 from ._switch_table import (
     ModelText,
     Switch,
@@ -160,31 +159,6 @@ class Refusal:
 
 
 # ─── Trees ────────────────────────────────────────────────────────────────────
-
-
-def _with_children(n: Node, kids: Sequence[Node]) -> Node:
-    """``n`` with ``kids`` in place of its children."""
-    if not kids:
-        return n
-    if isinstance(n, Neg):
-        return Neg(kids[0])
-    if isinstance(n, Arith):
-        return Arith(n.op, kids[0], kids[1])
-    if isinstance(n, Compare):
-        return Compare(n.op, kids[0], kids[1])
-    if isinstance(n, Logic):
-        return Logic(n.op, kids[0], kids[1])
-    if isinstance(n, If):
-        return If(kids[0], kids[1], kids[2])
-    if isinstance(n, Func):
-        return Func(n.name, tuple(kids))
-    if isinstance(n, Call):
-        return Call(n.name, tuple(kids))
-    if isinstance(n, Delay):
-        return Delay(kids[0], kids[1])
-    if isinstance(n, TableFunction):
-        return TableFunction(kids[0], n.file, n.xs, n.ys, n.method)
-    raise TypeError(f"no children to put in a {type(n).__name__}")
 
 
 def _rebuild(
@@ -946,6 +920,26 @@ def _read_probe(construct: str, node: Node) -> Node:
     return Func("round", (q,))
 
 
+def _stands_for(s: Switch) -> Node | None:
+    """What switch ``s``'s slot stands for in the model as loaded: a comparison
+    where it holds 1 or 0, and a value where it holds one. ``None`` for a table's
+    piece, which is no value a model writes."""
+    node, c = s.node, s.construct
+    if c in _VALUED or isinstance(node, Compare):
+        return node
+    if c == "table":
+        return None
+    if c == "frac":
+        return Func("trunc", (node.children[0],))
+    if c == "mod":
+        return Func("trunc", (Arith("/", *node.children),))
+    if c == "truth":
+        return Compare("!=", node, _ZERO)
+    if c in ("equal", "not_equal"):
+        return Compare("==" if c == "equal" else "!=", *node.children)
+    return Compare(s.holds, s.residual, _ZERO)
+
+
 def _probe(s: Switch, parts: list[Switch], tables: dict[str, TableSpec]) -> str:
     """The text whose value at a state is switch ``s``'s ``b`` there, read on
     the model as loaded."""
@@ -1129,6 +1123,12 @@ class HeldModel:
         self.slots: tuple[Slot, ...] = tuple(slots)
         self.refusals: tuple[Refusal, ...] = tuple(refusals)
         self.model = Model(held_core)
+        self.model._branch_reads = {
+            s.name: reads
+            for s in self.slots
+            if table[s.switch].where in _HELD_WHERE
+            and (reads := _stands_for(table[s.switch])) is not None
+        }
         self._live = live_core
         self.held_residuals: dict[int, Node] = dict(held_residuals or {})
         self.held_probes: dict[int, Node] = dict(held_probes or {})

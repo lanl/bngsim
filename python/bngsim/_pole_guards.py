@@ -45,10 +45,18 @@ it reads the numerator in a rate's place. A condition that turns exactly where t
 (``if(X > -1, k*X/(1 + X), 0)``) leaves a run that the other branch holds at
 the pole unrefused. Not listed: a quotient under a value read as a truth
 (``if(X, a, b)``); one inside a condition, a comparison or a logical operator;
-one whose denominator has an ``if`` or a comparison in it, which jumps where
-the engine looks for a zero by a change of sign; and, where a chain of
+one whose denominator has an ``if`` or a comparison in it that the state or the
+time decides, which jumps where the engine looks for a zero by a change of
+sign; and, where a chain of
 functions each read the next in both branches of an ``if``, those past the
 first _MAX_REACHED ways a rate reaches them.
+
+**On the held engine** (issue #2060) a rate law is read in the held copy
+(``bngsim._held``), where each comparison is a branch slot: a parameter that is
+1 or 0, and changes only at a crossing, where the run starts again and the
+watch with it. A slot is a truth as its comparison is, and ``if(X, a, b)`` has
+one too. A denominator with an ``if`` or a ``max`` in it jumps nowhere between
+two crossings, so it is watched there.
 
 **What the engine reads.** Each ``N`` and ``D`` is a program for a stack
 machine over the state, the observables, the parameters (their values at
@@ -106,6 +114,7 @@ from bngsim._expr_tree import (
     fold,
     parse,
     to_exprtk,
+    with_children,
 )
 
 # The operations of a guard's program, as include/bngsim/types.hpp
@@ -145,6 +154,7 @@ _UNARY = {
     "sin": _SIN,
     "cos": _COS,
 }
+_ONE_OPERAND = frozenset((_NEG, *_UNARY.values()))
 _FOLDED = {"min": _MIN, "max": _MAX}
 
 # Comparisons as the two the engine has: (operation, whether the sides swap).
@@ -209,7 +219,9 @@ class _Model:
     a function's value over an observable's, over a parameter's (codegen's
     order, ``_codegen._c_names``)."""
 
-    def __init__(self, data: Mapping) -> None:
+    def __init__(self, data: Mapping, branches: Mapping[str, Node] | None = None) -> None:
+        #: What each branch slot of a held copy stands for (pole_guards).
+        self.branches = dict(branches or {})
         self.functions = {f["name"]: f["expression"] for f in data["functions"]}
         self.observables = {o["name"]: i for i, o in enumerate(data["observables"])}
         self.parameters = {p["name"]: i for i, p in enumerate(data["parameters"])}
@@ -292,7 +304,7 @@ class _Model:
                 out = kids[0]
                 for k in kids[1:]:
                     out = out + k + op
-            elif not _is_truth(n) and not (isinstance(n, If) and _is_truth(n.cond)):
+            elif not self.is_truth(n) and not (isinstance(n, If) and self.is_truth(n.cond)):
                 return None
             elif isinstance(n, Compare) and n.op in _EQUALITY:
                 # Equal is at or above both ways (the engine compares the two
@@ -331,7 +343,9 @@ class _Model:
         operator and an ``if`` whose condition is no truth the engine reads.
         Inside one it does not: no guard is listed for it, and counted, it kept
         the rest of the rate from being read, where that part is otherwise
-        dropped as a stimulus is."""
+        dropped as a stimulus is. Nor does one whose denominator has an ``if``
+        in it, though a guard may be listed for it (_plain), for the same
+        reason."""
         stack: list[tuple[Node, bool]] = [(node, False)]
         seen: set[tuple[str, bool]] = set()
         while stack:
@@ -358,7 +372,7 @@ class _Model:
                 d = self.program(denominator)
                 if (
                     d is not None
-                    and _plain(d)
+                    and not _decides(d)
                     and _reads_state(d)
                     and not (unlisted and _reads_clock(d))
                 ):
@@ -377,8 +391,41 @@ class _Model:
 
     def _truth(self, cond: Node) -> tuple | None:
         """An ``if``'s condition as a program that is 1 or 0; None where it is
-        no truth the engine reads (_is_truth) or no program."""
-        return self.program(cond) if _is_truth(cond) else None
+        no truth the engine reads (is_truth) or no program."""
+        return self.program(cond) if self.is_truth(cond) else None
+
+    def is_truth(self, n: Node) -> bool:
+        """Whether ``n`` is a truth the engine's program can say, 1 or 0: a
+        comparison of two values, a held copy's branch slot that stands for
+        one, and ``and``, ``or`` and ``not`` of those. A value read as a truth
+        (``if(X, a, b)``) is not."""
+        stack = [n]
+        while stack:
+            m = stack.pop()
+            if isinstance(m, Compare) and (m.op in _COMPARE or m.op in _EQUALITY):
+                continue
+            if isinstance(m, Sym) and isinstance(self.branches.get(m.name), Compare):
+                continue
+            if isinstance(m, Logic) and m.op in _AND + _OR:
+                stack.extend(m.children)
+            elif isinstance(m, Func) and m.name == "not" and len(m.args) == 1:
+                stack.append(m.args[0])
+            else:
+                return False
+        return True
+
+    def text(self, node: Node) -> str:
+        """``node`` as a refusal names it: with what each branch slot stands
+        for in its place."""
+        if not self.branches:
+            return to_exprtk(node)
+
+        def put(n: Node, kids: list) -> Node:
+            if isinstance(n, Sym):
+                return self.branches.get(n.name, n)
+            return with_children(n, kids)
+
+        return to_exprtk(fold(node, put))  # type: ignore[arg-type]
 
     def rate_program(self, node: Node) -> tuple | None:
         """A rate ``node`` as the engine reads it for a pole: its program
@@ -503,33 +550,36 @@ class _Model:
         return fold(node, combine)  # type: ignore[return-value]
 
 
-def _is_truth(n: Node) -> bool:
-    """Whether ``n`` is a truth the engine's program can say, 1 or 0: a
-    comparison of two values, and ``and``, ``or`` and ``not`` of those. A
-    value read as a truth (``if(X, a, b)``) is not."""
-    stack = [n]
-    while stack:
-        m = stack.pop()
-        if isinstance(m, Compare) and (m.op in _COMPARE or m.op in _EQUALITY):
-            continue
-        if isinstance(m, Logic) and m.op in _AND + _OR:
-            stack.extend(m.children)
-        elif isinstance(m, Func) and m.name == "not" and len(m.args) == 1:
-            stack.append(m.args[0])
-        else:
-            return False
-    return True
-
-
 def _not(truth: tuple) -> tuple:
     return _ONE + truth + ((_SUB, 0, 0.0),)
 
 
+def _decides(program: tuple) -> bool:
+    """Whether a program has a comparison or an ``if`` in it."""
+    return any(op[0] in (_GT, _GE, _GATE) for op in program)
+
+
 def _plain(program: tuple) -> bool:
-    """Whether a program is continuous in what it reads: no comparison and no
-    ``if``. A denominator's zero is looked for by its sign, which a jump
-    changes with no zero."""
-    return not any(op[0] in (_GT, _GE, _GATE) for op in program)
+    """Whether a program is continuous in what it reads: every comparison and
+    every ``if`` in it is decided by numbers and parameters alone, a held
+    copy's branch slots among them, which stand still between two restarts. A
+    denominator's zero is looked for by its sign, which a jump changes with no
+    zero."""
+    if not _decides(program):
+        return True
+    moves: list[bool] = []  # of each value on the stack, whether it does in a run
+    for kind, _, _ in program:
+        if kind in (_CONST, _PARAM):
+            moves.append(False)
+        elif kind in (_OBSERVABLE, _SPECIES, _TIME):
+            moves.append(True)
+        elif kind not in _ONE_OPERAND:
+            b = moves.pop()
+            a = moves.pop()
+            if a and kind == _GATE or (a or b) and kind in (_GT, _GE):
+                return False
+            moves.append(a or b)
+    return True
 
 
 def _odd_negative_integer(x: float | None) -> bool:
@@ -625,11 +675,15 @@ def _rate(model: _Model, reaction: Mapping) -> Program:
     return program if len(program) <= _MAX_PROGRAM else ()
 
 
-def pole_guards(core) -> list[PoleGuard]:
+def pole_guards(core, branches: Mapping[str, Node] | None = None) -> list[PoleGuard]:
     """The quotients the right-hand side of a loaded model (its core) can be
-    carried across a pole of, as the engine watches them."""
+    carried across a pole of, as the engine watches them.
+
+    ``branches``, for a held copy (:mod:`bngsim._held`): what each of its
+    branch slots stands for, by the parameter's name, a comparison where the
+    slot holds 1 or 0."""
     data = core.codegen_data()
-    model = _Model(data)
+    model = _Model(data, branches)
     reactions = [
         r
         for r in data["reactions"]
@@ -678,8 +732,8 @@ def pole_guards(core) -> list[PoleGuard]:
                 (n, d),
                 {
                     "owner": _owner(name),
-                    "text": to_exprtk(Arith("/", numerator, denominator)),
-                    "denominator_text": to_exprtk(denominator),
+                    "text": model.text(Arith("/", numerator, denominator)),
+                    "denominator_text": model.text(denominator),
                     "numerator": n,
                     "denominator": d,
                     "rates": {},  # in the order first read, each once

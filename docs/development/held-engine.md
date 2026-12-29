@@ -1078,6 +1078,17 @@ before, since another event may move the instant first. An equality with no form
 (`sqrt(time) == 2`) is refused when the engine is made: the root finder finds crossings, and
 at an equality the trigger does not cross.
 
+## A pole inside a branch (#2060)
+
+A run that steps across a zero of a rate law's denominator is refused
+(`solver.pole_crossed`, #1339). Python lists the quotients to watch
+(`bngsim._pole_guards`), each under the conditions of the `if`s it is in, and reads the held
+copy's texts, where a condition is a branch slot's name. `HeldModel` says what each slot
+stands for (`_stands_for`), so a slot that holds 1 or 0 is a condition there, and a refusal
+names the model's own condition in its place. Every flip of a slot that a rate reads starts
+the solver again, and the watch reads the parameters again with it. A denominator that has an
+`if` or a `max` in it does not jump between two crossings, so it is watched too.
+
 ## Conditions on the time (#2057)
 
 A condition such as `sin(time()^2) > 0` reads no state, and the planner cannot

@@ -95,7 +95,7 @@ from __future__ import annotations
 import math
 import re
 import struct
-from collections.abc import Callable, Container, Iterator, Mapping
+from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -654,6 +654,31 @@ def fold(node: Node, combine: Callable[[Node, list], object]) -> object:
             stack.append((n, True))
             stack.extend((k, False) for k in reversed(kids))
     return results[0]
+
+
+def with_children(n: Node, kids: Sequence[Node]) -> Node:
+    """``n`` with ``kids`` in place of its children."""
+    if not kids:
+        return n
+    if isinstance(n, Neg):
+        return Neg(kids[0])
+    if isinstance(n, Arith):
+        return Arith(n.op, kids[0], kids[1])
+    if isinstance(n, Compare):
+        return Compare(n.op, kids[0], kids[1])
+    if isinstance(n, Logic):
+        return Logic(n.op, kids[0], kids[1])
+    if isinstance(n, If):
+        return If(kids[0], kids[1], kids[2])
+    if isinstance(n, Func):
+        return Func(n.name, tuple(kids))
+    if isinstance(n, Call):
+        return Call(n.name, tuple(kids))
+    if isinstance(n, Delay):
+        return Delay(kids[0], kids[1])
+    if isinstance(n, TableFunction):
+        return TableFunction(kids[0], n.file, n.xs, n.ys, n.method)
+    raise TypeError(f"no children to put in a {type(n).__name__}")
 
 
 def walk_shared(node: Node) -> Iterator[Node]:
