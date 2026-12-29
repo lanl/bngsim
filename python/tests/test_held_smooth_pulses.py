@@ -246,6 +246,18 @@ def test_an_event_that_moves_no_pulse_asks_for_none(monkeypatch) -> None:
     assert asked == [100]
 
 
+def test_an_event_a_rounding_after_a_stop_passes_the_replan_check(monkeypatch) -> None:
+    """The clock's pulse at 53 has its stop there, and an unrelated event fires 2e-14 later. The
+    clock then reads a rounding short of the pulse, so a full replan lists its stop again, and the
+    check said the run had lost it."""
+    monkeypatch.setenv("BNGSIM_HELD_CHECK_REPLANS", "1")
+    text = (
+        "X = 0; Y = 0; T = 0; T' = 1; J1: -> X; 1/cosh((T-5)/0.05); J2: -> Y; 1;"
+        " E: at (T >= 24): T = 0; F: at (Y > 5.3): Y = 0;"
+    )
+    assert _last(_run(text, 96.0)) == pytest.approx(4 * 0.05 * math.pi, rel=1e-3)
+
+
 def test_a_run_after_a_parameter_is_set_has_stops_of_its_own() -> None:
     """A run is given the plan of an earlier one where it reads the same. The plan did not know
     that it read these, so the doses of a run with a new width were stepped over."""

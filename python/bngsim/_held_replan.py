@@ -61,6 +61,7 @@ from ._held_plan import (
     LineCrossings,
     SlotCrossings,
     _reach,
+    _same_instant,
 )
 
 #: Whether a run keeps its plan between fires. Off, each fire that moves the
@@ -679,13 +680,15 @@ def _clocks(c) -> tuple:
 
 def compare_stops(t_now: float, keep: KeptPlan, kept, full, exact: bool) -> None:
     """Raise where the stops at smooth pulses the run has after the replan ``kept`` are not those
-    of a full one: their number alone, where they go by a clock and are not ``exact``."""
+    of a full one: their number alone, where they go by a clock and are not ``exact``. A full
+    plan may then list again the stop the run is at, a rounding later."""
     had, keep.pulses = keep.pulses, list(full.stops)
     if kept.same_stops and had is not None:
         has = [t for t in had if t > t_now]
     else:
         has = list(kept.stops) if not kept.same_stops else keep.pulses
-    if len(has) != len(keep.pulses) or (exact and has != keep.pulses):
+    ahead = [sum(not _same_instant(t, t_now) for t in at) for at in (has, keep.pulses)]
+    if ahead[0] != ahead[1] or (exact and has != keep.pulses):
         raise RuntimeError(
             f"held replan at t = {t_now!r}: the run's stops at smooth pulses differ from a full "
             f"replan's: {has!r}, full {keep.pulses!r}"

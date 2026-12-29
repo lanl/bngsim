@@ -145,6 +145,14 @@ A `CrossingSchedule` holds five model-level products built once per model:
    whose `switch_id` is `None`. The stops depend on the parameter values and the
    span alone, never on what an earlier run read.
 
+   Two kinds of dose get no stop, and only the solver's own steps can find them. The
+   first is one dose on a drift inside the same term, such as `G/(100 + G)` with `G`
+   a dose on a line, where the drift goes at more than a sixteenth of the dose's
+   steepest rate: the drift and the dose are then one move. The second is a dose
+   smaller than about a five-hundredth of all its term changes by, such as one branch
+   of an `if` whose other branch has a dose a thousand times as large. A sum at the top
+   of a rate law is no such case, since each part of it is a term of its own.
+
    How slow, and for how long (`kSlow`, `kQuiet`, `kQuietFromAJump`), was set by
    runs of 20,000 random trains of pulses of eight kinds, on a level and on a
    drift, against their exact areas: a move that follows a shorter stretch is seen
