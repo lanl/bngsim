@@ -5,6 +5,7 @@ is looked for as often as it is crossed (BIOMD0000000696, issue #2060)."""
 from __future__ import annotations
 
 import math
+import time
 import warnings
 from pathlib import Path
 
@@ -75,62 +76,82 @@ def _wave_exact(size: float, t_end: float) -> float:
 
 
 def test_a_run_goes_on_over_crossings_that_change_next_to_nothing(tmp_path):
-    """The corners of a wave 1e-18 high change the flows by some 1e-8 of the tolerance. Each of
+    """The corners of a wave 1e-21 high change the flows by some 1e-11 of the tolerance. Each of
     the 27 restarted the solver, which took 596 steps where C alone takes some 60."""
-    got = _run(_wave(tmp_path, 1e-18), 40.0)
+    got = _run(_wave(tmp_path, 1e-21), 40.0)
     assert got.solver_stats["n_steps"] <= 150
 
 
 @pytest.mark.parametrize(
-    ("size", "most"),
-    [(1e-17, 1e-5), (1e-16, 1e-5), (1e-14, 1e-4), (1e-12, 0.01), (1e-10, 1), (1e-8, 10), (1, 500)],
+    ("size", "most"), [(1e-14, 1e-4), (1e-12, 0.01), (1e-10, 1), (1e-8, 10), (1, 500)]
 )
-def test_the_answer_is_as_good_whether_or_not_the_run_restarts(tmp_path, size, most):
-    """The same wave from far below the tolerance to far above it. (Where it is large the bound is
-    the solver's own error, which every crossing's restart adds to on the same side.)"""
+def test_a_wave_that_restarts_the_run_is_added_up_right(tmp_path, size, most):
+    """The same wave from far below the tolerance to far above it, where each corner does restart
+    the solver. (Where it is large the bound is the solver's own error, which every restart adds to
+    on the same side.)"""
     got = _run(_wave(tmp_path, size), 40.0)
     exact = _wave_exact(size, 40.0)
     assert abs(_final(got, "P") - exact) <= most * (RTOL * exact + ATOL)
 
 
 @pytest.mark.parametrize(("rtol", "atol"), [(1e-4, 1e-8), (1e-6, 1e-10)])
-@pytest.mark.parametrize("part", [1e-5, 1e-4, 1e-3, 0.01, 0.1, 0.3])
-def test_a_crossing_gone_over_stays_small_as_the_steps_grow(tmp_path, rtol, atol, part):
-    """P takes a little while X = sin(t) + 0.3·sin(2.3·t) is above 0. X's tolerance is least where
-    it passes 0, so the steps are short there and grow at once, and the solver's own history spans
-    the bend. Where a crossing that changed the flows by a hundredth of the tolerance was gone
-    over, P was 2.5 tolerances off after one of them, and below 0."""
+@pytest.mark.parametrize(
+    ("a", "w", "f", "g"),
+    [(0.3, 2.3, 0.0, 0.0), (0.7073258700028133, 4.947998078128777, 3.95076556061, 1.27713840619)],
+    ids=["as it passes 0", "as the run starts"],
+)
+@pytest.mark.parametrize("part", [1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 8e-5, 1e-3, 0.01, 0.1, 0.3])
+def test_a_crossing_gone_over_stays_small_as_the_steps_grow(
+    tmp_path, rtol, atol, a, w, f, g, part
+):
+    """P takes a little while X = sin(t + f) + a·sin(w·t + g), less what that is at 0, is above 0.
+    X's tolerance is least where it passes 0, so the steps are short there and grow at once, and
+    the solver's own history spans the bend. The same happens as a run starts. Where a crossing
+    that changed the flows by a hundredth of the tolerance was gone over, P was 2.5 tolerances off
+    after one of them, and below 0. At a ten-millionth it was still 0.6 of one off."""
     size = part * atol
     model = _net(
         tmp_path,
-        parameters=[f"e {size!r}"],
-        functions=["dx() cos(time())+0.69*cos(2.3*time())", "p() if(Xo>0,e,0)"],
+        parameters=[f"e {size!r}", f"a {a!r}", f"w {w!r}", f"f {f!r}", f"g {g!r}"],
+        functions=["dx() cos(time()+f)+a*w*cos(w*time()+g)", "p() if(Xo>0,e,0)"],
         species=["X() 0", "P() 0"],
         reactions=["0 1 dx", "0 2 p"],
         groups=["Xo 1"],
     )
     got = _run(model, 60.0, 601, rtol=rtol, atol=atol)
     fine = np.linspace(0.0, 60.0, 600_001)
-    above = np.sin(fine) + 0.3 * np.sin(2.3 * fine) > 0
+    above = np.sin(fine + f) + a * np.sin(w * fine + g) > math.sin(f) + a * math.sin(g)
     exact = size * np.concatenate([[0.0], np.cumsum(above[1:]) * 1e-4])[::1000]
     off = np.abs(np.asarray(got.species)[:, 1] - exact)
-    assert np.max(off / (rtol * exact + atol)) <= 0.01
+    # Above that the restarts' own error, in proportion to the size, is the larger one.
+    assert np.max(off / (rtol * exact + atol)) <= (0.001 if part <= 1e-4 else 0.01)
 
 
 def test_a_crossing_gone_over_counts_for_all_that_comes_after_it(tmp_path):
-    """P takes G while X > 0.37. G is 1e-25 at the crossing, too little to restart for, and 60 at
-    the end of the run: what P has then came after the crossing."""
-    model = _net(
-        tmp_path,
-        parameters=["one 1", "e 1e-3", "th 0.37", "g 8"],
-        functions=["dx() one-e*Xo", "dg() g*Go", "p() if(Xo>th,Go,0)"],
-        species=["X() 0", "G() 1e-26", "P() 0"],
-        reactions=["0 1 dx", "0 2 dg", "0 3 p"],
-        groups=["Xo 1", "Go 2"],
-    )
-    got = _run(model, 8.0, atol=1e-12)
-    exact = 1e-26 * math.exp(64) / 8
-    assert _final(got, "P") == pytest.approx(exact, rel=1e-4)
+    """P takes G while X is above a threshold, and G grows as exp(8·t). G is 1e-26 at the
+    crossing, too little to restart for, and 8 at the end of the run: what P has then came after
+    the crossing, and is G/8. Two thresholds make no difference to the steps, as neither is a
+    restart."""
+    runs = [
+        _run(
+            _net(
+                tmp_path,
+                f"{th}.net",
+                parameters=["s 1e-26", f"th {th}", "g 8"],
+                functions=["dx() 2+cos(5*time())", "dg() s+g*Go", "p() if(Xo>th,Go,0)"],
+                species=["X() 0", "G() 0", "P() 0"],
+                reactions=["0 1 dx", "0 2 dg", "0 3 p"],
+                groups=["Xo 1", "Go 2"],
+            ),
+            8.0,
+            atol=1e-12,
+        )
+        for th in (0.37, 0.7)
+    ]
+    for got in runs:
+        assert _final(got, "G") > 1
+        assert _final(got, "P") == pytest.approx(_final(got, "G") / 8, rel=1e-9)
+    assert abs(runs[0].solver_stats["n_steps"] - runs[1].solver_stats["n_steps"]) <= 3
 
 
 def test_a_sensitivity_run_restarts_at_every_crossing(tmp_path):
@@ -156,18 +177,18 @@ def _jump(tmp_path, eps: float) -> bngsim.Model:
     )
 
 
-@pytest.mark.parametrize("eps", [1e-15, 1e-13, 1e-12, 5e-12, 1e-11, 2e-11, 1e-9, 1e-6, 1e-3])
+@pytest.mark.parametrize("eps", [1e-15, 1e-14, 1e-13, 5e-13, 5e-12, 2e-11, 1e-9, 1e-6, 1e-3])
 def test_pin_kHeldNoRestart(tmp_path, eps):
-    """Pins ``kHeldNoRestart`` (= 1e-7 in src/held_engine.hpp): the most that a crossing
+    """Pins ``kHeldNoRestart`` (= 1e-10 in src/held_engine.hpp): the most that a crossing
     gone over with no restart may change the flows by, as a part of the tolerance over the step.
-    The step over 0.4321 is some 0.6 long and the tolerance there is 4.4e-5, so the largest jump
-    gone over is near 7e-12."""
-    rtol, atol = 1e-4, 1e-6
+    The step over 0.4321 is some 0.8 long and the tolerance at its end is some 0.01, so the largest
+    jump gone over is near 1.5e-12."""
+    rtol, atol = 1e-2, 1e-2
     got = _run(_jump(tmp_path, eps), 0.9, rtol=rtol, atol=atol)
     exact = 0.4321 - (1 - eps) * (0.9 - (1 - 0.4321))
     assert abs(_final(got, "X") - exact) <= 1e-6 * (rtol * exact + atol)
     n_steps = got.solver_stats["n_steps"]
-    assert n_steps <= 4 if eps < 7e-12 else n_steps >= 5
+    assert n_steps <= 4 if eps < 1.5e-12 else n_steps >= 5
 
 
 @pytest.mark.parametrize("back", [0.25, 0.225], ids=["zero at the end", "zero in the middle"])
@@ -219,7 +240,7 @@ def test_a_switch_only_the_outputs_read_does_not_move_the_run(tmp_path):
     np.testing.assert_array_equal(flag, np.asarray(runs[0].time) < math.log(2))
 
 
-@pytest.mark.parametrize("size", [0.0, 1e-15, 1.0])
+@pytest.mark.parametrize("size", [0.0, 1e-21, 1.0])
 @pytest.mark.parametrize("bend", [0.0, 1e-3])
 def test_every_row_is_on_its_branch_where_the_steps_are_long(tmp_path, size, bend):
     """Contract D14. C is a straight line, or nearly one, so nothing but the crossings of
@@ -269,6 +290,32 @@ def test_the_time_to_the_first_crossing_says_how_often_to_look(tmp_path):
     assert not _wrong_rows(
         tmp_path, "(sin(2*Co)-0.9)", lambda c: np.sin(2 * c) - 0.9, 1000.0, rtol=1e-4
     )
+
+
+def test_a_crossing_just_after_the_start_does_not_slow_the_rest_of_the_run(tmp_path):
+    """X is over 0 from t = 1e-5 to t = 1, and never again. The time from the start to the first
+    crossing stayed one of the two that say how often to look, so each step was read at up to
+    1,000 points: BIOMD0000000401 took 4.1 ms where it takes 0.6."""
+
+    def least(start: float) -> float:
+        model = _net(
+            tmp_path,
+            parameters=["w 40"],
+            functions=["dx() 1-2*time()/(1+1e-5)", "dy() w*Zo", "dz() -w*Yo", "p() if(Xo>0,1,0)"],
+            species=[f"X() {start!r}", "Y() 1", "Z() 0", "P() 0"],
+            reactions=["0 1 dx", "0 2 dy", "0 3 dz", "0 4 p"],
+            groups=["Xo 1", "Yo 2", "Zo 3"],
+        )
+        sim = _sim(model)
+        times = []
+        for _ in range(6):
+            model.reset()
+            began = time.process_time()
+            sim.run(t_span=(0.0, 10.0), n_points=2, rtol=RTOL, atol=ATOL)
+            times.append(time.process_time() - began)
+        return min(times)
+
+    assert least(-1e-5) < 2 * least(1e-5)
 
 
 @pytest.mark.parametrize("threshold", [0.8, 0.9, 0.95])
@@ -334,9 +381,9 @@ def test_crossings_that_come_ever_closer_together_are_all_found(tmp_path, rtol, 
 
 
 def test_rows_and_a_stop_condition_do_not_move_a_run_that_goes_on(tmp_path):
-    plain = _run(_wave(tmp_path, 1e-14), 40.0)
-    rows = _run(_wave(tmp_path, 1e-14), 40.0, 4001)
-    sim = _sim(_wave(tmp_path, 1e-14))
+    plain = _run(_wave(tmp_path, 1e-21), 40.0)
+    rows = _run(_wave(tmp_path, 1e-21), 40.0, 4001)
+    sim = _sim(_wave(tmp_path, 1e-21))
     sim.add_stop_condition("Co < 1", label="never")
     stopped = sim.run(t_span=(0.0, 40.0), n_points=2, rtol=RTOL, atol=ATOL)
     for other in (rows, stopped):
@@ -347,13 +394,13 @@ def test_rows_and_a_stop_condition_do_not_move_a_run_that_goes_on(tmp_path):
 
 
 def test_an_event_at_a_crossing_that_changes_next_to_nothing_keeps_what_it_sets(tmp_path):
-    """X falls through 0.5 at t = ln 2, where the rate of P changes by 1e-15 and an event adds 1
+    """X falls through 0.5 at t = ln 2, where the rate of P changes by 1e-21 and an event adds 1
     to N and to Y. Y's rate does not read N."""
     got = _run(
         _antimony(
             """
   species X = 1, Y = 0, N = 0, P = 0;
-  X' = -X;  Y' = -Y;  N' = 0;  P' = piecewise(1e-15, X < 0.5, 0);
+  X' = -X;  Y' = -Y;  N' = 0;  P' = piecewise(1e-21, X < 0.5, 0);
   E1: at (X < 0.5): N = N + 1, Y = Y + 1;"""
         ),
         3.0,

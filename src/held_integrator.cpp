@@ -211,7 +211,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::count_a_crossing(const RootHit &hit
                                         : surfaces + events];
     if (t > c.last) {
         const double gap = t - c.last;
-        c.gap_before = c.gap;
+        c.gap_before = ++c.times == 2 ? std::numeric_limits<double>::infinity() : c.gap;
         c.gap = came_back(c, hit, t, gap) ? std::numeric_limits<double>::infinity() : gap;
         c.last = t;
     }

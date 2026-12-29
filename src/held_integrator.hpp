@@ -232,14 +232,15 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // The crossings of each root: the switch surfaces, the events, and last the roots that leave no
     // branch. When the last one was, the two times between the last three, the partials at the
     // last, and how many there were on the last step. The start of the run stands for the one
-    // before the first, and a time after which the run only came back (came_back) is not one of the
-    // two.
+    // before the first until there is a second: a run can start just before a crossing. A time
+    // after which the run only came back (came_back) is not one of the two either.
     struct Crossings {
         explicit Crossings(double start) : last(start) {}
         double last;
         double gap = std::numeric_limits<double>::infinity();
         double gap_before = std::numeric_limits<double>::infinity();
         HeldNormal normal;
+        std::size_t times = 0;
         int on_step = 0;
     };
     std::vector<Crossings> crossings_;

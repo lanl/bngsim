@@ -936,7 +936,7 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
    (contract D19): `flows_ahead` reads them at the middle and at the end of what is
    left of the step, before the branches change, and `goes_on_over` reads them again
    after and compares. The run goes on where the difference over the length of the
-   step is within `kHeldNoRestart` (1e-7) of every species' tolerance. The bar is that
+   step is within `kHeldNoRestart` (1e-10) of every species' tolerance. The bar is that
    low because CVODES keeps the bend in its history, and enlarges it where its steps
    grow in the few steps after. It restarts anyway where an event fired, where there
    is a scheduled stop, a slide or a one-sided limit, in a run with columns, and where
@@ -1413,7 +1413,7 @@ The held engine's constants live in `src/held_engine.hpp` and are
 pinned under "The new engine's constants" in the
 [tolerance table](tolerance-table.md): `kHeldScreenPoints` (15),
 `kHeldPointsPerCrossing` (8), `kHeldMostScreenPoints` (1000), `kHeldScreenGolden` (24),
-`kHeldNoRestart` (1e-7), `kHeldCrossingsPassed` (5), `kHeldRootTolUlps` (100.0),
+`kHeldNoRestart` (1e-10), `kHeldCrossingsPassed` (5), `kHeldRootTolUlps` (100.0),
 `kHeldRestBand` (4.0), `kHeldOrderBand` (50.0) and `kHeldTimerApart` (1e-12). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
 `kPlainInstantFloor`, as today's warm run does. How far it moves a counter clock
 at an instant is one instant of `kSwitchInstantUlps` too (the run loop, above). `_held_engine._NAMED` is how many

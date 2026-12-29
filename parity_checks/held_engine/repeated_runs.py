@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import subprocess
 import sys
@@ -52,7 +53,18 @@ def _parameters(model) -> dict[str, float]:
     core = model._core
     free = zip(model.param_names, core.param_is_internal, core.param_is_expression, strict=True)
     values = {p: model.get_param(p) for p, internal, law in free if not internal and not law}
-    return {p: v for p, v in values.items() if v not in (0.0, 1.0) and abs(v) < float("inf")}
+    return {p: v for p, v in values.items() if v not in (0.0, 1.0) and _moves(model, p, v)}
+
+
+def _moves(model, name: str, value: float) -> bool:
+    """Whether a parameter can change once the model is loaded. (Some are read for a starting
+    value or a size alone.)"""
+    try:
+        model.set_param(name, value * 1.001)
+        model.set_param(name, value)
+    except (ValueError, RuntimeError):
+        return False
+    return math.isfinite(value)
 
 
 def _simulator(model, engine: str, sens: bool, parameters: dict[str, float]):
