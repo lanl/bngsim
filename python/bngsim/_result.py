@@ -762,8 +762,9 @@ class Result:
         self._stop_condition: str | None = None
 
         # What ended the run before its last time, other than a stop condition:
-        # "max_sim_steps" where the cap on an SSA or PSA run's firings did
-        # (issue #2352); None for a run that went to its end.
+        # "max_sim_steps" where the cap on an SSA or PSA run's firings did,
+        # "stop_if" where its stop_if held (issue #2352); None for a run that
+        # went to its end.
         self._ended_by: str | None = (
             (getattr(core.ssa_diagnostics, "ended_by", "") or None) if core is not None else None
         )
@@ -852,7 +853,10 @@ class Result:
         firings (``run(max_sim_steps=)``, issue #2352). The run returned
         without raising; the last row of the result is at the time of the
         last firing, after the rows at the grid's times before it, and the
-        model was left at that row's state and time. ``None`` for a run that
+        model was left at that row's state and time. ``"stop_if"`` where the
+        run's condition held (``run(stop_if=)``): after a firing, with the
+        last row at that firing's time in the same way, or before the first
+        firing, with the first row the only one. ``None`` for a run that
         went to the end of its span, and for one a stop condition cut
         (:attr:`stop_condition` names that). :meth:`save` and
         :meth:`to_xarray` carry it.
@@ -1081,7 +1085,8 @@ class Result:
             ``sample_times``, ``seed``, ``rtol``, ``atol``, ``max_steps``,
             ``max_step``, ``timeout``, ``steady_state``, ``steady_state_tol``,
             ``method``, ``poplevel``, ``jacobian``, ``codegen``,
-            ``max_sim_steps`` (``None`` for no cap); and
+            ``max_sim_steps`` (``None`` for no cap), ``stop_if`` (``None``
+            for no condition); and
             ``linear_solver`` (an ODE run's: ``"dense"``, ``"klu"``, or
             ``"auto"`` for the Simulator's own rule; the Simulator's
             ``force_dense_linear_solver`` and ``force_sparse_linear_solver``:

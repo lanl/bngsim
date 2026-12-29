@@ -52,6 +52,7 @@ SETTINGS = (
     "linear_solver",
     "codegen",
     "max_sim_steps",
+    "stop_if",
 )
 
 #: The settings that are a :class:`Simulator`'s, not a run's.
@@ -65,8 +66,17 @@ LINEAR_SOLVERS = {"auto": (False, False), "dense": (True, False), "klu": (False,
 
 #: The settings ``None`` is a value of: a fresh seed, no wall-clock budget, no
 #: step bound, the default steady-state tolerance, codegen as the method
-#: chooses, no cap on a stochastic run's firings. For the rest it says nothing.
-_NONE_TAKEN = ("seed", "timeout", "max_step", "steady_state_tol", "codegen", "max_sim_steps")
+#: chooses, no cap on a stochastic run's firings, no condition it ends at. For
+#: the rest it says nothing.
+_NONE_TAKEN = (
+    "seed",
+    "timeout",
+    "max_step",
+    "steady_state_tol",
+    "codegen",
+    "max_sim_steps",
+    "stop_if",
+)
 
 #: The settings that are an ODE run's alone, left out where a rerun changes
 #: the method away from ``"ode"`` and does not name them.
@@ -419,6 +429,9 @@ def _run_options(run: dict[str, Any], method: str, changes: dict[str, Any]) -> d
     # the run was; a record from before it has none. An ODE rerun fires nothing.
     if run.get("max_sim_steps") is not None and method in ("ssa", "psa"):
         opts["max_sim_steps"] = run["max_sim_steps"]
+    # ...and the condition it ends at, likewise.
+    if run.get("stop_if") is not None and method in ("ssa", "psa"):
+        opts["stop_if"] = run["stop_if"]
     if method == "ode" and run["method"] == "ode":
         opts["rtol"] = run["rtol"]
         atol = run["atol"]

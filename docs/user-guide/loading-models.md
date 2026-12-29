@@ -321,8 +321,17 @@ the run ends once it has fired that many reactions, and the next action starts
 from there. `"INFINITY"` is no cap, and a fraction is floored, as `run_network`
 floors it.
 
+An SSA or PSA `simulate` takes `stop_if` too, as `run(stop_if=)` does: the run
+ends at the firing after which the condition holds, or at its start, and the
+next action starts from there. A `stop_if` that is false in Perl (empty, 0 or
+`"0"`) is not given, as BNG2.pl reads it, and `print_on_stop` without a
+`stop_if` is ignored. With one, `print_on_stop` changes nothing: the result
+keeps the row the run ended at, where BNG2.pl leaves it out of the `.gdat`
+file for a value such as -1.
+
 These are refused before anything runs: a network-free (NFsim) step; PLA;
-run arguments such as `stop_if`, or a `max_sim_steps` that is below 1 once
+run arguments such as `output_step_interval`, a `stop_if` that an ODE run or
+a scan gives, or a `max_sim_steps` that is below 1 once
 floored, that is not a number, or that an ODE run or a scan gives; an action that changes
 results but has no step to run, such as `setVolume`; and an argument the
 protocol can only hold approximately. `allow_lossy=True` runs the last two as

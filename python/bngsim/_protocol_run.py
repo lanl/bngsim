@@ -37,6 +37,19 @@ The semantics are BNG2.pl's (``Perl2/BNGModel.pm`` and ``BNGAction.pm``, 2.9.3):
   ``run_network`` reads them. A value below 1 once floored, or text that is not
   a number, is refused (``run_network`` fires nothing there), as is the
   argument on an ODE run or a scan.
+* ``stop_if`` ends an SSA or PSA ``simulate`` where its condition holds, as
+  ``run_network --stop_cond`` does (issue #2352): it is asked before the first
+  firing and after each one, the run ends there with its result's last row at
+  that time, and the next action starts from that state and time. A
+  ``stop_if`` that is false in Perl (empty, 0 or ``"0"``) is not given, as
+  BNG2.pl reads it, and ``print_on_stop`` without a ``stop_if`` is ignored, as
+  BNG2.pl ignores it. With one, ``print_on_stop`` is taken and changes nothing
+  here: the result keeps the row the run ended at whatever it says, where
+  BNG2.pl leaves that row out of the ``.gdat`` file (and not out of the
+  ``.cdat``) for a value that is true in Perl and that ``run_network`` reads
+  as a whole number of 0 or less. BNG2.pl also adds the condition to the
+  model as a function, ``_stop_if()``, which the replay's model does not get.
+  The argument is refused on an ODE run or a scan.
 
 What bngsim cannot run as written is refused before anything runs: a
 network-free (NFsim) step, which needs a live NFsim session; PLA, which bngsim
@@ -65,7 +78,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from bngsim import _notices
-from bngsim._exceptions import ConversionError, ConversionWarning, ModelError, NotFoundError
+from bngsim._exceptions import (
+    ConversionError,
+    ConversionWarning,
+    ModelError,
+    NotFoundError,
+    UsageError,
+)
 from bngsim._seed import derived_seeds
 
 if TYPE_CHECKING:
@@ -118,8 +137,6 @@ _OUTPUT_KEYS = frozenset(
 )
 # Hash keys that change what a run does, which a replay does not do here.
 _REFUSED_KEYS = {
-    "stop_if": "stop_if ends a run when a condition holds",
-    "print_on_stop": "print_on_stop goes with stop_if",
     "output_step_interval": "output_step_interval writes rows between the grid's times",
     "netfile": "netfile runs a different network file",
     "argfile": "argfile reads the run's arguments from a file",
@@ -135,6 +152,12 @@ _MAX_SIM_STEPS_WORDS: dict[str, int | None] = {
     "LONG_MAX": 2**63 - 1,
     "INFINITY": None,
 }
+# ``stop_if`` (issue #2352): read for an SSA or PSA ``simulate``, where it is
+# ``Simulator.run(stop_if=)``, and refused for any other run, unless it is
+# false in Perl, which BNG2.pl reads as not given. ``print_on_stop`` goes with
+# it and changes only what BNG2.pl prints.
+_STOP_IF = "stop_if"
+_PRINT_ON_STOP = "print_on_stop"
 # Hash keys a scan reads here: ``parallel=>1`` runs its points in ``num_cores``
 # forked processes (issue #2261), which :meth:`_Runner._scan` replays.
 _SCAN_KEYS = frozenset({"parallel", "num_cores"})
@@ -293,8 +316,9 @@ def run_protocol(
     ------
     ConversionError
         Before anything runs, if a step cannot be run here: a network-free or PLA
-        run, a run argument such as ``stop_if``, a ``max_sim_steps`` that is not
-        a number of 1 or more or that an ODE run or a scan gives, an action
+        run, a run argument such as ``output_step_interval``, a ``max_sim_steps``
+        that is not a number of 1 or more or that an ODE run or a scan gives, a
+        ``stop_if`` that an ODE run or a scan gives, an action
         that changes results but carries no step (unless ``allow_lossy``), or an
         argument the protocol holds only approximately (unless ``allow_lossy``).
         While running, if a
@@ -481,6 +505,10 @@ def _check_runnable(protocol: ProtocolSpec, *, allow_lossy: bool) -> None:
                 why = _max_sim_steps_problem(step, step.extra[key])
                 if why is not None:
                     problems.append(f"{where}: {why}")
+            elif low == _STOP_IF:
+                why = _stop_if_problem(step, step.extra[key])
+                if why is not None:
+                    problems.append(f"{where}: {why}")
         if step.is_scan:
             problems.extend(f"{where}: {why}" for why in _parallel_problems(step))
         if step.is_scan and not step.scan_parameter:
@@ -591,6 +619,64 @@ def _max_sim_steps_problem(exp: Experiment, raw: Any) -> str | None:
         _max_sim_steps(raw)
     except ValueError as e:
         return str(e)
+    return None
+
+
+def _stop_if(raw: Any) -> str | None:
+    """A ``stop_if`` hash value as :meth:`Simulator.run` takes it: the
+    condition's text, or ``None`` where BNG2.pl reads the value as not given.
+
+    BNG2.pl tests the value for truth (``if ($stop_if)``, ``BNGAction.pm``)
+    before it does anything with it, so one that is false in Perl, the empty
+    string, the number 0 or the string ``"0"``, is a run with no condition.
+    Any other value is handed to ``run_network --stop_cond`` as text: a number
+    other than 0 is then a condition that always holds (issue #2352)."""
+    from bngsim.convert._protocol import _perl_false
+
+    if _perl_false(raw):
+        return None
+    if isinstance(raw, bool):
+        return "1"
+    if isinstance(raw, float) and raw.is_integer():
+        return str(int(raw))  # as Perl prints a whole number
+    return str(raw)
+
+
+def _stop_if_problem(exp: Experiment, raw: Any) -> str | None:
+    """Why a replay does not run *exp* with its ``stop_if`` (issue #2352), or
+    ``None`` where it does: an SSA or PSA ``simulate``, or a value BNG2.pl
+    reads as not given. Whether the text is an expression of the model is the
+    run's to say (:meth:`_Runner._run`)."""
+    text = _stop_if(raw)
+    if text is None:
+        return None
+    if not text.strip():
+        return (
+            f"stop_if=>{raw!r} is blank but true in Perl, so BNG2.pl takes it for a "
+            "condition, and it is not an expression"
+        )
+    if exp.is_scan:
+        return (
+            "stop_if ends a run when a condition holds, which a replay does not do for "
+            "the runs of a scan"
+        )
+    method = _method_of(exp)
+    if method not in ("ssa", "psa"):
+        return (
+            "stop_if ends a run when a condition holds, which a replay does only for an "
+            "SSA or PSA run"
+            + (
+                ": run_network asks an ODE run's condition after each CVODE step, which "
+                "bngsim's solver does not take one for one"
+                if method == "ode"
+                else ""
+            )
+        )
+    if exp.output_start is not None:
+        return (
+            "stop_if is asked from a run's start, and the part before the output start "
+            "is run apart from the part that is output"
+        )
     return None
 
 
@@ -1383,6 +1469,7 @@ class _Runner:
                 and low not in _REFUSED_KEYS
                 and low not in _SCAN_KEYS
                 and low != _MAX_SIM_STEPS
+                and low not in (_STOP_IF, _PRINT_ON_STOP)
             ):
                 warnings.warn(
                     f"{_describe(exp)}: {key} is not an argument this replay reads; it is ignored",
@@ -1443,15 +1530,28 @@ class _Runner:
                     cap = _max_sim_steps(raw)
                     if cap is not None:
                         kwargs["max_sim_steps"] = cap
+                elif str(key).lower() == _STOP_IF:
+                    # The condition the run ends at, where BNG2.pl reads one
+                    # (issue #2352). print_on_stop changes no row here.
+                    condition = _stop_if(raw)
+                    if condition is not None:
+                        kwargs["stop_if"] = condition
         self._resolve_symbolic()
         # A simulate action runs from the state the protocol left, as BNG2.pl's
         # does, from whatever time it names; the first was asked above (#1701).
-        if times is not None:
-            result = sim.run(sample_times=times, start="live", **kwargs)
-        else:
-            result = sim.run(
-                t_span=(t0, t_end), n_points=int(exp.n_points), start="live", **kwargs
-            )
+        try:
+            if times is not None:
+                result = sim.run(sample_times=times, start="live", **kwargs)
+            else:
+                result = sim.run(
+                    t_span=(t0, t_end), n_points=int(exp.n_points), start="live", **kwargs
+                )
+        except UsageError as e:
+            # A stop_if the model cannot read is the protocol's to answer for
+            # (issue #2352); BNG2.pl refuses it too, at this action.
+            if "stop_if" in kwargs and "stop_if" in str(e):
+                raise ConversionError(f"{_describe(exp)}: {e}") from None
+            raise
         if steady and not result.solver_stats.get("steady_state_reached"):
             message = (
                 f"{_describe(exp)} did not reach a steady state by t_end={t_end:g}; "

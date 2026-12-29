@@ -1841,11 +1841,12 @@ class _Context:
         # A capped run and its reruns each end at their own last firing (issue
         # #2352): their last rows are after the same number of firings, not at
         # one time.
-        at_last = (
-            "at the last row, after the run's max_sim_steps firings, each"
-            if self.result._ended_by == "max_sim_steps"
-            else "at the last time each"
-        )
+        # One a stop_if ends, and its reruns, each end where the condition
+        # first holds for them.
+        at_last = {
+            "max_sim_steps": "at the last row, after the run's max_sim_steps firings, each",
+            "stop_if": "at the last row, where each run's stop_if first held or it ended, each",
+        }.get(self.result._ended_by or "", "at the last time each")
         note = (
             f"{n} reruns at seeds {seeds[0]}, ..., {seeds[-1]}: {at_last} "
             "observable's mean over them, their standard deviation and the mean's standard "
