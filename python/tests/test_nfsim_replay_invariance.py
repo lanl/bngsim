@@ -83,7 +83,8 @@ SEED = 1
 # refused on NFsim, which reads its -2^k as -(2^k). 175 of 240 with the four
 # table-function fixtures BNG2.pl writes with a table missing: tfun_split_calls
 # runs, and tfun_two_calls, tfun_if_branches and tfun_as_rate are refused.
-FIXTURES_THAT_RUN = 175
+# 176 of 241 with xml_layout, the model whose XML is rewritten with other line breaks.
+FIXTURES_THAT_RUN = 176
 
 
 def _observables(result) -> np.ndarray:
