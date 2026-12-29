@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import combinations, islice
 from types import MappingProxyType
@@ -58,6 +58,7 @@ from bngsim._smooth_terms import (
     PLANNED_AT,
     NoBounds,
     SmoothTerm,
+    names_multiplied,
     operations,
     shapes_of,
     terms_in,
@@ -476,6 +477,9 @@ class CrossingSchedule:
             yield (f"pulse[{i}].width", p.width)
             yield (f"pulse[{i}].reach", p.reach)
             yield (f"pulse[{i}].guard", p.guard)
+        for i, term in enumerate(self.terms):
+            for name in sorted(term.reads):
+                yield (f"term[{i}].{name}", Sym(name))
         for sp_i, dmap in sorted(self.ic_derivs.items()):
             for pname, node in sorted(dmap.items()):
                 yield (f"ic_deriv[{sp_i}][{pname}]", node)
@@ -4883,7 +4887,7 @@ def _detect_smooth_pulses(
         return (), ()
 
     pulses: dict[tuple[str, Node, Node], SmoothPulseSchedule] = {}
-    shapes: dict[tuple, tuple[str, frozenset[int], set[frozenset[str]]]] = {}
+    shapes: dict[tuple, tuple[str, set[frozenset[str]]]] = {}
     of_function: dict[str, list] = {}
     # From the rate laws down, through the functions that read a clock beside
     # other state. One that reads clocks alone is written out where it is read.
@@ -4903,13 +4907,15 @@ def _detect_smooth_pulses(
                 parts = _shapes_of_term(ctx, name or fname, node, pulses)
                 if name is not None:
                     of_function[name] = parts
-            for uses_dt, ops, owner, clocks, inner in parts:
-                shape = shapes.setdefault((uses_dt, ops), (owner, clocks, set()))
-                shape[2].add(inner | factors)
-    return tuple(pulses.values()), tuple(
-        SmoothTerm(owner, ops, uses_dt, clocks, frozenset(ways))
-        for (uses_dt, ops), (owner, clocks, ways) in shapes.items()
-    )
+            for uses_dt, ops, owner, inner in parts:
+                shapes.setdefault((uses_dt, ops), (owner, set()))[1].add(
+                    inner | _written_out(ctx, factors)
+                )
+    terms = []
+    for (uses_dt, ops), (owner, ways) in shapes.items():
+        term = SmoothTerm(owner, ops, uses_dt, frozenset(ways))
+        terms.append(replace(term, clocks=_clocks_read(ctx, term.reads)))
+    return tuple(pulses.values()), tuple(terms)
 
 
 def _shapes_of_term(
@@ -4917,7 +4923,7 @@ def _shapes_of_term(
     owner: str,
     node: Node,
     pulses: dict[tuple[str, Node, Node], SmoothPulseSchedule],
-) -> list[tuple[bool, tuple, str, frozenset[int], frozenset[str]]]:
+) -> list[tuple[bool, tuple, str, frozenset[str]]]:
     """The parts of one term that no formula places the stops of, as
     :func:`~bngsim._smooth_terms.shapes_of` has them. Adds to ``pulses`` the
     bumps in it that one does."""
@@ -4928,27 +4934,41 @@ def _shapes_of_term(
             pulse = _pulse_by_formula(ctx, owner, kind_fn, arg)
             if pulse is not None:
                 pulses.setdefault((pulse.kind, pulse.centre, pulse.width), pulse)
-    clocks = _made_clocks(ctx, whole)
-    in_t, uses_dt, _ = ctx.substitute_clocks(whole, use_dt=bool(clocks))
+    in_t, uses_dt, _ = ctx.substitute_clocks(whole, use_dt=_reads_a_made_clock(ctx, whole))
     try:
         ops = operations(in_t, _T_VAR)
     except NoBounds:
         return []
-    return [
-        (uses_dt, part, owner, clocks, factors)
-        for part, factors in shapes_of(ops, formulas=formulas)
-    ]
+    return [(uses_dt, part, owner, factors) for part, factors in shapes_of(ops, formulas=formulas)]
 
 
-def _made_clocks(ctx: _BuildCtx, node: Node) -> frozenset[int]:
-    """The clocks that count of those ``node`` reads."""
-    names = _expand_param_names(_sym_names(node), ctx.derived_bodies)
-    return frozenset(
-        si
-        for name in names - ctx.param_set
-        for si, _ in ctx.obs_clock_entries.get(name, ())
-        if ctx.clock_trajs[si].made
-    )
+def _written_out(ctx: _BuildCtx, factors: frozenset[str]) -> frozenset[str]:
+    """The names a term is multiplied by, with each function among them as the names its own
+    text is a product of: a function's value is not known before a run."""
+    out: set[str] = set()
+    todo, seen = list(factors), set(factors)
+    while todo:
+        name = todo.pop()
+        body = ctx.func_bodies.get(name)
+        if body is None:
+            out.add(name)
+            continue
+        more = {n for n in names_multiplied(body) if n not in seen}
+        seen |= more
+        todo += more
+    return frozenset(out)
+
+
+def _clocks_read(ctx: _BuildCtx, names: Iterable[str]) -> frozenset[int]:
+    """The clocks that any of ``names``, which no function is among, reads: one that stands at a
+    value until an event writes it too."""
+    every = _expand_param_names(set(names), ctx.derived_bodies) - ctx.param_set
+    return frozenset(si for name in every for si, _ in ctx.obs_clock_entries.get(name, ()))
+
+
+def _reads_a_made_clock(ctx: _BuildCtx, node: Node) -> bool:
+    """Whether ``node`` reads a clock that counts."""
+    return any(ctx.clock_trajs[si].made for si in _clocks_read(ctx, _sym_names(node)))
 
 
 def _pulse_by_formula(
@@ -4957,10 +4977,7 @@ def _pulse_by_formula(
     """The bump of ``exp``, ``cosh`` or ``tanh`` of ``arg``, which reads time,
     clocks and parameters alone, where a formula places it."""
     names = _expand_param_names(_sym_names(arg), ctx.derived_bodies)
-    clocks = frozenset(
-        si for name in names - ctx.param_set for si, _ in ctx.obs_clock_entries.get(name, ())
-    )
-    arg_t, use_dt, _ = ctx.substitute_clocks(arg, use_dt=bool(_made_clocks(ctx, arg)))
+    arg_t, use_dt, _ = ctx.substitute_clocks(arg, use_dt=_reads_a_made_clock(ctx, arg))
     if not _contains_sym(arg_t, _T_VAR):
         return None
     if kind_fn == "exp":
@@ -4994,7 +5011,7 @@ def _pulse_by_formula(
         width=width,
         reach=reach,
         guard=guard,
-        clocks=clocks,
+        clocks=_clocks_read(ctx, names),
         names=frozenset(names),
     )
 

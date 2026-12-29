@@ -1010,15 +1010,21 @@ class SmoothTerm:
     owner: str
     ops: tuple[Op, ...]
     uses_dt: bool
-    clocks: frozenset[int]
     #: The names it is multiplied by, for each place it stands in: where one of them is 0 in
     #: each, no rate reads it.
     factors: frozenset[frozenset[str]]
+    #: The clocks it reads, and those its factors do: an event that writes one moves its stops.
+    clocks: frozenset[int] = frozenset()
     _kept: dict = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def names(self) -> tuple[str, ...]:
         return tuple(what for kind, what, _ in self.ops if kind == _NAME)
+
+    @property
+    def reads(self) -> frozenset[str]:
+        """Every name its stops hang on, which the time its plan starts at is not among."""
+        return frozenset(self.names).union(*self.factors) - {PLANNED_AT}
 
     def stops(
         self,
@@ -1183,6 +1189,15 @@ def terms_in(
         else:
             followed.append(n.name)  # type: ignore[attr-defined]
     return found, followed
+
+
+def names_multiplied(body: Node) -> set[str]:
+    """The names a text is a product of: where one is 0, so is it."""
+    return {
+        part.name
+        for part, turned in _factors_of(body)
+        if not turned and isinstance(part, (Sym, Call)) and not part.children
+    }
 
 
 def _factors_of(n: Node) -> list[tuple[Node, bool]]:
