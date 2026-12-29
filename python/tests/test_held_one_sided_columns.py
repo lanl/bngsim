@@ -1,4 +1,4 @@
-"""Sensitivity columns where a parameter's slope has two sides (contract D12, held engine).
+"""Sensitivity columns where a parameter's slope has two sides (contract D20, held engine).
 
 A switch time is an adjustable parameter, and a fit puts it where it likes: a delay on its lower
 bound of 0, two switches at one time, a lag of 0 in a run from time 0. With
