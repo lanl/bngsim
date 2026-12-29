@@ -9,7 +9,7 @@
  },
  {
   "case": "[Repeated runs are slower on models with many switches](https://github.com/lanl/bngsim/issues/2059#issuecomment-7664378964)",
-  "now": "Better, and measured again under \"Repeated runs\". Of the four ATG models, three take 1.2 to 2.5 times as long with new parameter values to t = 10, and the fourth 0.14 of the time. With sensitivities all four take 0.07 to 0.23 of the time. In runs to t = 100, two of them (`ATG_model_v14` and `ATG_model_v16`) take 4.7 times as long: 5.8 ms against 1.2 ms."
+  "now": "Fixed, and measured again under \"Repeated runs\". The four ATG models take 0.04 to 0.71 of the default engine's time with new parameter values to t = 10, 0.03 to 0.18 of it with sensitivities, and 0.07 to 0.86 of it to t = 100, for the three that run that far."
  },
  {
   "case": "[A pinned parameter is lost between two runs](https://github.com/lanl/bngsim/issues/2059#issuecomment-7676251682)",
@@ -49,6 +49,6 @@
  },
  {
   "case": "[BIOMD0000000696 is slower, and its steady state can fail to converge](https://github.com/lanl/bngsim/issues/2059#issuecomment-8095488732)",
-  "now": "Left; see below."
+  "now": "Fixed. `steady_state()` converges, in 0.8 s against 0.4 s. A repeated run to t = 10 takes 1.2 times as long as on the default engine, where it took 4.2 times as long, and a run to t = 1e6 takes 5 ms against 16 ms."
  }
 ]

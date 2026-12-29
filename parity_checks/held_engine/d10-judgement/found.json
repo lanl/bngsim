@@ -38,5 +38,30 @@
   "what": "A run stopped at a switch or an event where an amount came out of the solver a rounding error below 0, and a rate takes a power of it that is not a whole number, or its logarithm. MODEL9811206584 stopped as published, and MODEL0911120000 and BIOMD0000000480 when a fit moved their parameters by 0.1%.",
   "how": "the repeated runs to t = 1,000 and 10,000",
   "fixed": "the pull request that adds this report"
+ },
+ {
+  "what": "A run to t = 10,000 with new parameter values took up to 12 times as long as on the default engine where a model writes one time condition in many rate laws (BIOMD0000000412, MODEL1005050000 and BIOMD0000000476).",
+  "how": "the repeated runs to t = 10,000",
+  "fixed": "the pull request that fixes [#2502](https://github.com/lanl/bngsim/issues/2502)"
+ },
+ {
+  "what": "`steady_state()` on BIOMD0000000696 reported that it had not converged, and its runs were up to 40 times as long, because the solver restarted at crossings that only its rounding made.",
+  "how": "the timing of the repeated runs",
+  "fixed": "the pull request that fixes [#2502](https://github.com/lanl/bngsim/issues/2502)"
+ },
+ {
+  "what": "A run lost crossings where one step of the solver had many of them: with an event on a phase that goes round once a day, 42 of 200 events fired.",
+  "how": "the work on the fault above",
+  "fixed": "the pull request that fixes [#2502](https://github.com/lanl/bngsim/issues/2502)"
+ },
+ {
+  "what": "A run with sensitivities to parameters and to initial values together read one byte past the end of a buffer. No wrong number came of it.",
+  "how": "the nightly sanitizers ([#2502](https://github.com/lanl/bngsim/issues/2502))",
+  "fixed": "the pull request that fixes [#2502](https://github.com/lanl/bngsim/issues/2502)"
+ },
+ {
+  "what": "A run with sensitivities started its solver again at each hour in models that read `floor(floor(time)/24)`, where only a condition reads the hour (BIOMD0000000412): twice the steps.",
+  "how": "timing the runs above again",
+  "fixed": "the pull request that fixes [#2502](https://github.com/lanl/bngsim/issues/2502)"
  }
 ]

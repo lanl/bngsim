@@ -309,10 +309,8 @@ def _timing_section(timing: list[dict]) -> list[str]:
         "",
         *slowest("new"),
         "",
-        "And to t = 10,000. The three slowest have tens of thousands of crossings or more. When a parameter "
-        "changes, the held engine lists them all again before the run, in Python, and it keeps the "
-        "list when nothing changes. Many of the others take about twice as long over the same number "
-        "of steps, because the engine looks inside each step for a switch that the solver passed over:",
+        "And to t = 10,000. Most of these take more time over about the same number of steps, because "
+        "the engine looks inside each step for a switch that the solver passed over:",
         "",
         *slowest("new10000"),
         "",
