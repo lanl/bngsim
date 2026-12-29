@@ -1,0 +1,21 @@
+begin model
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A() 100
+end seed species
+begin observables
+  Molecules A_n A()
+  Molecules B_n B()
+end observables
+begin functions
+  f() = if(B_n>500, tfun([0,200],[0,10],A_n), tfun([0,200],[0,100],A_n))
+end functions
+begin reaction rules
+  0 -> B() f()
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

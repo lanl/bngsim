@@ -124,8 +124,33 @@ BNG2.pl's own `simulate` runs them so; `Model.from_bngl` refuses each such netwo
 BioNetGen 2.9.5 to 2.9.7 also write only the first table of an expression into the
 BNG XML that a network-free run reads. A function with two `tfun()` calls,
 `f() = 100*(tfun("a.tfun", time) + tfun("b.tfun", time))`, then holds nothing of
-`b.tfun`. `method="rm"` refuses it by name. NFsim reads `a.tfun` for both calls,
-with no error. So for a network-free run, give each table a function of its own and
+`b.tfun`. `method="rm"` and `method="nf"` both refuse it by name, when the
+simulator or the session is built: the second table is not in the file to read.
+Two calls on the same table are refused as well, because the XML is the same
+text. Two more shapes lose a table and are refused on both engines:
+
+- A second call that does not sit beside the first,
+  `if(c, tfun(a), tfun(b))`, is written as `0.0`. A `0.0` of the model's own
+  beside a `tfun()` reads the same in the XML and may have traded places with
+  the table, so it is refused too: write `0` for it.
+- A `tfun()` written as a rule's rate or a seed species' amount with no
+  function around it, `0 -> B() 2*tfun(...)`, is written as a
+  parameter of value 0, and the rule would never fire. Put the expression in a
+  function.
+
+Some losses cannot be seen in the XML, where BNG2.pl writes a plain `0.0` and
+nothing else, so a network-free run given that XML reads 0 with no error:
+
+- A `tfun()` in the `parameters` block. `Model.from_bngl` refuses such a
+  model; declare the table in the `functions` block.
+- A bare `tfun()` as a seed species' amount (`A() tfun(...)`) or as a
+  compartment's size. Give these numbers.
+
+On NFsim a function that calls another cannot also read an observable, so
+`f() = if(A_n>500, fa(), fb())` needs the condition in a function too:
+`fc() = A_n` and `f() = if(fc()>500, fa(), fb())`.
+
+So for a network-free run, give each table a function of its own and
 combine the functions, as above.
 
 ## Giving a table new data

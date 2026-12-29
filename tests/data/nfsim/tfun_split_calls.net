@@ -1,0 +1,18 @@
+# Created by BioNetGen 2.9.6
+begin parameters
+end parameters
+begin functions
+    1 fa() tfun([0,200],[0,10],A_n)
+    2 fb() tfun([0,200],[0,100],A_n)
+    3 f() 2*(fa()+fb())
+end functions
+begin species
+    1 A() 100
+    2 B() 0
+end species
+begin reactions
+    1 0 2 f #_R1
+end reactions
+begin groups
+    1 A_n                  1
+end groups

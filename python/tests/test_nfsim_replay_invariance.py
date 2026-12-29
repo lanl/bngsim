@@ -80,8 +80,10 @@ SEED = 1
 # three run, and seven are refused. 172 of 233 with the fixture for a bond moved
 # to a rule's first reactant and the three added with RuleMonkey 3.15.0, which run.
 # 174 of 236 with the three added with RuleMonkey 3.15.1: rm_negative_base is
-# refused on NFsim, which reads its -2^k as -(2^k).
-FIXTURES_THAT_RUN = 174
+# refused on NFsim, which reads its -2^k as -(2^k). 175 of 240 with the four
+# table-function fixtures BNG2.pl writes with a table missing: tfun_split_calls
+# runs, and tfun_two_calls, tfun_if_branches and tfun_as_rate are refused.
+FIXTURES_THAT_RUN = 175
 
 
 def _observables(result) -> np.ndarray:

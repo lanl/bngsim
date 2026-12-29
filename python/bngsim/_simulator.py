@@ -1766,6 +1766,7 @@ class Simulator:
                 declared_compartments,
                 int_argument,
                 refuse_context_tags,
+                refuse_lost_tables,
                 refuse_nfsim_compartment_models,
                 refuse_nfsim_rate_laws,
                 refuse_nfsim_two_bonds,
@@ -1778,6 +1779,7 @@ class Simulator:
             refuse_nfsim_rate_laws(xml_path)
             refuse_context_tags(xml_path, "nfsim")
             refuse_nfsim_two_bonds(xml_path)
+            refuse_lost_tables(xml_path, "nfsim")
             refuse_nfsim_compartment_models(xml_path)
             # A compartment model runs; a run with a changed parameter is refused.
             self._xml_compartments = declared_compartments(xml_path)
@@ -1822,6 +1824,7 @@ class Simulator:
             from bngsim._network_free_checks import (
                 int_argument,
                 refuse_context_tags,
+                refuse_lost_tables,
                 refuse_rulemonkey_compartments,
                 rulemonkey_clock,
             )
@@ -1835,6 +1838,7 @@ class Simulator:
 
             refuse_rulemonkey_compartments(xml_path)
             refuse_context_tags(xml_path, "rulemonkey")
+            refuse_lost_tables(xml_path, "rulemonkey")
             # Elapsed time, which keeps event times small at a large t_start. A
             # model that reads the clock reads model time (issue #1022): through
             # time(), from a copy of its XML whose clock is time() + __bngsim_t0,
