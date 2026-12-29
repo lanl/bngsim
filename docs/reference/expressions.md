@@ -297,8 +297,8 @@ a Perl program, counts it as true, so it computes `!x` as 0 for a parameter
 written `x 0.0`, and that number is the `value=` in the XML. BNGsim computes 1.
 The same goes for `x && y`, `x || y` and `if(x, a, b)`. Write the zero as `0`.
 
-BNG2.pl 2.9.5 also gives `x && y` the value of `y`, not 1, when `x` is true. In
-2.9.3 and 2.9.6, as in BNGsim, it is 1.
+BNG2.pl 2.9.4 and 2.9.5 also give `x && y` the value of `y`, not 1, when `x` is
+true. In 2.9.3, and in 2.9.6 and later, as in BNGsim, it is 1.
 
 A network-free run starts from the XML's `value=`, so a parameter written either
 way has BNG2.pl's number there. What a `set_param` then does to it depends on the
@@ -306,33 +306,38 @@ session:
 
 - `NfsimSession` keeps the number until you set a parameter that the expression
   reads, directly or through others. Then it has BNGsim's.
-- `RuleMonkeySession` refuses the change with a `ParameterError` that names the
-  parameter and both numbers, and sets nothing. With `c 5`, BNG2.pl 2.9.5 writes 5
-  for `(a>1) && c`, and RuleMonkey gets 1, so it cannot tell what setting `c` to 4
-  makes of the parameter. To say what the parameter is, set it as well:
-  `set_params({"c": 4, "p": 4})`.
-- A `method="rm"` run after `model.set_param("c", 4)` is refused in the same way,
-  with a `SimulationError`, where the change leaves the model's own value of the
-  parameter as it was. Where it moves that value, the run gets the model's value,
-  which is the one `method="ode"` and `"ssa"` use.
+- `RuleMonkeySession` works the parameter out again as BNG2.pl does. With `x 0.0`
+  and `c 5`, `if(x,c,7)` starts at 5, and `set_param("c", 4)` makes it 4. For
+  `x && y` it goes by the BNG2.pl version that the XML names in its first lines.
+- A `method="rm"` run after `model.set_param("c", 4)` is refused with a
+  `SimulationError` that names the parameter and both numbers, 4 and 7. The model
+  read the `.net`, where BNGsim's reading makes the parameter 7 whatever `c` is, and
+  `method="ode"` and `"ssa"` run on that. Write the zero as `0`, or say what the
+  parameter is with `model.set_param`. To keep the model's own number, add
+  `force_override=True`. Where the change moves the model's value too, the run uses
+  the model's value, as `"ode"` and `"ssa"` do.
 
-To avoid both, write `if(a>1, c, 0)`, which every version reads the same way.
+The refusal comes only when you change something the parameter reads. Before that,
+`method="rm"` and `"nf"` run on BNG2.pl's 5, and `"ode"` and `"ssa"` on 7, with no
+error. To avoid all of this, write the zero as `0`, and `if(a>1, c, 0)` for
+`(a>1) && c`: every version reads those the same way.
 
-RuleMonkey also refuses such a change in three cases where the two read the
-expression alike:
+`RuleMonkeySession` still refuses a change, with a `ParameterError`, if you edited a
+`value=` in the XML by hand and it no longer agrees with its `expr=`. Set that
+parameter in the same `set_params` call to say what it is.
 
-- **Rounding decides the answer.** `third*3 == 1` is true of 1/3 and false of the
-  0.33333333 in the XML.
-- **Rounding is most of the value,** as in a small difference between larger numbers.
-  With `third 1/3`, `1-3*third` is 0 in BNG2.pl and 1e-8 from the XML's numbers.
-- **You edited a `value=` in the XML** and not the numbers that depend on it.
+### Rounding in the XML
 
-The change itself may be fine there. To make it, set the parameter the error names as
-well.
+BNG2.pl writes `third 1/3` into the XML as 0.33333333, eight digits.
 
-RuleMonkey compares the two at the loaded values only, so a difference that does not
-show there gives no error. With `x 0.0` and `z 0`, `if(x && z, c, 7)` is 7 for both.
-After `z` is set to 1 it is the value of `c` for BNG2.pl, and still 7 for RuleMonkey.
+- **RuleMonkey** works from 1/3, as BNG2.pl's own simulators do. That holds for
+  functions, energy patterns, Arrhenius rates and derived parameters. So
+  `third*3 == 1` is true, and `1-3*third` is 0. `get_parameter("third")` still
+  gives 0.33333333, and setting a session's `third` to that number changes nothing.
+- **NFsim** works from the eight digits: there `third*3 == 1` is false, and a small
+  difference between large numbers, such as `(third-2*sixth)*1e9`, can be far off.
+
+The two therefore differ where a model depends on the ninth digit of a parameter.
 
 This applies to a `.net` file, a BNG XML file, and the BNG expression you give
 `NfsimSession.evaluate` or `RuleMonkeySession.evaluate`. `ModelBuilder` and SBML
