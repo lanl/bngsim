@@ -210,6 +210,27 @@ class SsaSimulator {
     // breakpoint instead of being integrated. An empty list clears it.
     void set_piecewise_constant_functions(const std::vector<std::string> &names);
 
+    // Events, by index, whose trigger's own text reads the clock only inside
+    // comparisons of the clock with a threshold that reads none. One that also
+    // reads no state, and the clock nowhere else, changes only where the clock
+    // passes a threshold: the loop reads it ahead and not before every firing
+    // (issue #2369). An empty list clears it.
+    //
+    // `stops`: every time one of their conditions changes, as the caller
+    // resolved them and before any two are folded into one. The breakpoints
+    // fold two changes a few doubles apart onto the later, and a trigger true
+    // only between them would be read false at that one and half way to it.
+    // The reading ahead stops at each of these as it does at a breakpoint.
+    void set_piecewise_constant_triggers(const std::vector<int> &events,
+                                         const std::vector<double> &stops = {});
+    // The events whose trigger the last run read ahead so, if it passed any
+    // window on that reading; none otherwise. For tests and diagnosis.
+    std::vector<int> held_triggers() const;
+    // How many times the last run read them ahead of the loop (each reading is
+    // of all of them, at one time). For tests: a count, where a timing is not
+    // one.
+    long held_trigger_reads() const;
+
     // GH #616 — record, at every output time, each reaction's cumulative firing
     // count N_r(t) and integrated propensity ∫ |a_r| ds: the two accumulators a
     // likelihood-ratio (Girsanov) parameter gradient of an SSA ensemble is built

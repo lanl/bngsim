@@ -4921,7 +4921,21 @@ PYBIND11_MODULE(_bngsim_core, m) {
              &bngsim::SsaSimulator::set_piecewise_constant_functions, py::arg("names"),
              "Functions, by name, constant in time between the breakpoints: a rate that "
              "reads the clock only through them is held constant and re-read at each "
-             "breakpoint. Applies to every later run; [] clears it.");
+             "breakpoint. Applies to every later run; [] clears it.")
+        .def("set_piecewise_constant_triggers",
+             &bngsim::SsaSimulator::set_piecewise_constant_triggers, py::arg("events"),
+             py::arg("stops") = std::vector<double>{},
+             "Events, by index, whose trigger's own text reads the clock only inside "
+             "comparisons of the clock with a threshold that reads none. One that also "
+             "reads no state is read ahead of the loop and not before every firing. "
+             "stops: every time one of their conditions changes, before two a few "
+             "doubles apart are folded into one breakpoint. "
+             "Applies to every later run; [] clears it.")
+        .def("held_triggers", &bngsim::SsaSimulator::held_triggers,
+             "The events whose trigger the last run read ahead of the loop, if it passed "
+             "any window on that reading; none otherwise.")
+        .def("held_trigger_reads", &bngsim::SsaSimulator::held_trigger_reads,
+             "How many times the last run read those triggers ahead of the loop.");
 
     // ─── NfsimSimulator (conditional on BNGSIM_HAS_NFSIM) ────────────────────
     //
