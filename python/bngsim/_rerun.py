@@ -617,7 +617,7 @@ def _check_ic_seed(result: Result, again: Result) -> None:
 
 
 #: What a rerun's notices compare between the two records' backends.
-_BACKEND = ("rhs", "jacobian", "linear_solver", "sensitivity_rhs", "propensities")
+_BACKEND = ("rhs", "jacobian", "linear_solver", "klu_ordering", "sensitivity_rhs", "propensities")
 
 
 @_notices.collected
@@ -727,7 +727,10 @@ def _rerun(
         moved = [
             (k, repr(then.get(k)))
             for k in _BACKEND
-            if then.get(k) != ran.get(k) and not (k == "linear_solver" and asked is not None)
+            if then.get(k) != ran.get(k)
+            and not (k in ("linear_solver", "klu_ordering") and asked is not None)
+            # A record from before the ordering was kept says nothing of it.
+            and not (k == "klu_ordering" and k not in then)
         ]
     if asked in ("dense", "klu") and (asked == "klu") != (ran.get("linear_solver") == "klu"):
         # A solver asked for that did not run: "klu" on a build without KLU,

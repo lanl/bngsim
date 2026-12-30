@@ -5830,9 +5830,13 @@ CvodeSimulator::Impl::WarmSettings CvodeSimulator::Impl::prepare_warm(const Time
         w.use_sparse = use_sparse;
         w.linear_solver = desired_linear_solver;
         w.klu_ordering = opts.klu_ordering;
+        w.klu_code = klu_ordering_used;
         w.codegen_so_path = opts.codegen_so_path;
         w.codegen_c_source = opts.codegen_c_source;
     } else {
+        // The kept solver's ordering, not the last one any setup on this
+        // simulator made (a cold run's, the held march's) (issue #2306).
+        klu_ordering_used = w.klu_code;
         // ─── Warm re-entry: refill y from the model, refresh params, reinit ──
         // This is the whole point: no SUNContext/CVODE/linear-solver rebuild,
         // and KLU keeps its symbolic factorization (only a numeric refactor

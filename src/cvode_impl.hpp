@@ -1749,6 +1749,9 @@ struct CvodeSimulator::Impl {
         // keeps the symbolic analysis its ordering made, so a run that asks for
         // another builds its own.
         std::string klu_ordering;
+        // And the code that name, or the variable, came to when the kept
+        // solver was made: what a run that reuses it reports.
+        int klu_code = -1;
     };
     std::unique_ptr<WarmCache> warm;
 

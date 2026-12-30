@@ -9073,10 +9073,16 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     // jacobian="jax" moves the routing and the retry sets "fd".
     result.linear_solver = ss_linear_solver_name(model, rhs, *effective, ns);
 #ifdef BNGSIM_HAS_KLU
-    // The ordering that march's KLU factored in (issue #2306), by the rule the
-    // marcher set it with.
+    // The ordering that march's KLU factors in (issue #2306), read off the rule
+    // the marcher sets it by, as linear_solver is read off the routing's: a
+    // solve that made no march (a burst-free Newton solve) reports both all the
+    // same. Left empty where the variable names no ordering: a march would have
+    // refused it, and a solve that made none is not failed for its report.
     if (result.linear_solver == "klu") {
-        result.klu_ordering = klu_ordering_name(klu_ordering(effective->klu_ordering));
+        const int code = klu_ordering_or_none(effective->klu_ordering);
+        if (code >= 0) {
+            result.klu_ordering = klu_ordering_name(code);
+        }
     }
 #endif
     // The state the march ran away from (issue #2207), to tell whether the

@@ -1650,8 +1650,10 @@ struct SteadyStateResult {
     // describes the MARCH; the KINSOL polish and the sensitivity solve factor a
     // reduced matrix and are always dense.
     std::string linear_solver;
-    // klu_ordering: the ordering that march's KLU factored in, "amd", "colamd"
-    // or "natural" (issue #2306); empty where linear_solver is not "klu".
+    // klu_ordering: the ordering that march's KLU factors in, "amd", "colamd"
+    // or "natural" (issue #2306), by the rule the march sets it with:
+    // SteadyStateOptions::klu_ordering, else BNGSIM_KLU_ORDERING as it reads
+    // when the solve returns, else AMD. Empty where linear_solver is not "klu".
     std::string klu_ordering;
     // jacobian_source: how J in dY_ss/dp = -J⁻¹·(∂f/∂p) was built —
     // "codegen" (compiled analytical), "analytical" (interpreted analytical),

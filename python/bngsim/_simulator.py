@@ -16729,10 +16729,11 @@ class SteadyStateResult:
         ``dY_ss/dp`` solve factor a *reduced* matrix and are always dense; this
         field does not describe them.
     klu_ordering : str
-        The ordering that march's KLU factored in (issue #2306): ``"amd"``,
-        ``"colamd"`` or ``"natural"``, as the Simulator's ``klu_ordering=`` or
-        ``BNGSIM_KLU_ORDERING`` gave it. ``""`` where ``linear_solver`` is not
-        ``"klu"``.
+        The ordering that march's KLU factors in (issue #2306): ``"amd"``,
+        ``"colamd"`` or ``"natural"``. Read off the rule the march sets it by,
+        as ``linear_solver`` is read off the routing's: the Simulator's
+        ``klu_ordering=``, else ``BNGSIM_KLU_ORDERING``, else AMD. ``""`` where
+        ``linear_solver`` is not ``"klu"``.
     sens_jacobian_source, sens_dfdp_source : str
         How each factor of ``dY_ss/dp = -J⁻¹·(∂f/∂p)`` was built.
         ``sens_jacobian_source`` is ``"codegen"`` (compiled analytical Jacobian),

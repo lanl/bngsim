@@ -25,6 +25,7 @@ build.
 from __future__ import annotations
 
 import inspect
+import warnings
 from pathlib import Path
 
 import bngsim
@@ -295,6 +296,9 @@ class TestTheKeyword:
             assert (ss.linear_solver, ss.klu_ordering) == ("klu", name)
             found[name] = np.asarray(ss.concentrations, dtype=float)
         assert np.array_equal(found["colamd"], by_variable)
+        # The march alone leaves the ordering's roundoff in the root, and is the
+        # case that fails where the keyword does not reach it; Newton's polish
+        # can take both to the same bits, and shows the two calls agree.
         if method == "integration":
             assert not np.array_equal(found["amd"], found["colamd"])
 
@@ -317,6 +321,73 @@ class TestTheKeyword:
             out[name] = species
         assert not np.array_equal(out["amd"], out["colamd"])
         _assert_same_answer(out["amd"], out["colamd"])
+
+    def test_a_run_on_a_kept_solver_reports_that_solvers_ordering(self, monkeypatch):
+        """The variable is read when a solver is made. Changed after, with a run
+        between that makes a solver of its own, the next run on the kept one is
+        still AMD's and says so."""
+        amd = _species(_sim("amd"))[0]
+        colamd = _species(_sim("colamd"))[0]
+        sim = _sim(None)
+        first, ran = _species(sim)
+        assert ran == "amd" and np.array_equal(first, amd)
+        monkeypatch.setenv("BNGSIM_KLU_ORDERING", "colamd")
+        monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
+        sim._model.reset()
+        cold, ran = _species(sim)
+        assert ran == "colamd" and np.array_equal(cold, colamd)
+        monkeypatch.delenv("BNGSIM_NO_WARM_CVODE")
+        sim._model.reset()
+        kept, ran = _species(sim)
+        assert np.array_equal(kept, amd)
+        assert ran == "amd"
+
+    def test_a_solve_that_makes_no_march_is_not_failed_for_its_report(self, monkeypatch):
+        """A burst-free Newton solve makes no KLU solver and never read the
+        variable: a value a march would refuse does not fail it."""
+
+        def solve():
+            sim = _sim(None, force_sparse_linear_solver=False)
+            (ss,) = sim.steady_state_batch(
+                [{}], tol=1e-6, n_workers=1, method="newton", newton_burst=False, certify=False
+            )
+            return ss
+
+        unset = solve()
+        assert unset.converged and (unset.linear_solver, unset.klu_ordering) == ("klu", "amd")
+        monkeypatch.setenv("BNGSIM_KLU_ORDERING", "metis")
+        refused = solve()
+        assert refused.converged and refused.klu_ordering == ""
+        assert np.array_equal(np.asarray(refused.concentrations), np.asarray(unset.concentrations))
+
+    def test_a_rerun_in_the_same_ordering_has_nothing_to_say(self, monkeypatch):
+        """The rerun's notice of other code compares the ordering too; a rerun
+        that factors as the run did, against the variable, says nothing."""
+        r = _sim("colamd").run(t_span=(0, 100), n_points=21, rtol=1e-8, atol=1e-10)
+        monkeypatch.setenv("BNGSIM_KLU_ORDERING", "natural")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            again = r.rerun()
+        assert _ran(again) == "colamd"
+        assert not [n for n in again.notices if n["code"] == "rerun.different_backend"]
+
+    def test_the_held_engines_steady_state_factors_in_it(self):
+        found = {}
+        for name in ("amd", "colamd"):
+            sim = _sim(name, force_sparse_linear_solver=False, switches="held")
+            ss = sim.steady_state(method="integration", tol=1e-9, max_time=1e6)
+            assert ss.converged
+            assert (ss.linear_solver, ss.klu_ordering) == ("klu", name)
+            found[name] = np.asarray(ss.concentrations, dtype=float)
+        assert not np.array_equal(found["amd"], found["colamd"])
+        _assert_same_answer(found["amd"], found["colamd"])
+
+    def test_rows_stacked_keep_the_ordering_they_agree_on(self):
+        """A code, not a count: two rows in COLAMD are not one in natural."""
+        stacked = _sim("colamd").run_batch(
+            t_span=(0, 10), n_points=3, params=[{}, {}], squeeze=True
+        )
+        assert stacked.solver_stats["klu_ordering"] == _CODES["colamd"]
 
     def test_a_kept_solver_is_not_reused_for_another_ordering(self):
         """The core keeps a run's solver, and its symbolic analysis, for the next

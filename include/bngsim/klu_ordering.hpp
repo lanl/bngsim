@@ -80,6 +80,16 @@ inline int klu_ordering(const std::string &chosen = std::string()) {
     return klu_ordering_code(v, "BNGSIM_KLU_ORDERING=");
 }
 
+// klu_ordering(chosen) for a report, which must not fail a solve that is done:
+// -1 where the name is none of the three.
+inline int klu_ordering_or_none(const std::string &chosen = std::string()) {
+    try {
+        return klu_ordering(chosen);
+    } catch (const std::invalid_argument &) {
+        return -1;
+    }
+}
+
 // The name of an ordering's code, as the options and the variable take it.
 inline const char *klu_ordering_name(int code) {
     return code == 1 ? "colamd" : code == 2 ? "natural" : "amd";
