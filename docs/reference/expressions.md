@@ -337,10 +337,21 @@ BNG2.pl writes `third 1/3` into the XML as 0.33333333, eight digits.
   functions, energy patterns, Arrhenius rates and derived parameters. So
   `third*3 == 1` is true, and `1-3*third` is 0. `get_parameter("third")` still
   gives 0.33333333, and setting a session's `third` to that number changes nothing.
-- **NFsim** works from the eight digits: there `third*3 == 1` is false, and a small
-  difference between large numbers, such as `(third-2*sixth)*1e9`, can be far off.
+- **NFsim** is loaded with 1/3 too: bngsim works each parameter out from its
+  `expr=` and writes the full value into the copy of the XML that NFsim reads.
+  `get_parameter("third")` gives 1/3 there, and a session's `third` set to
+  0.33333333 runs on that number, as the generated network does with the model's
+  `third` set to it.
 
-The two therefore differ where a model depends on the ninth digit of a parameter.
+Two cases stay on the XML's number under NFsim:
+
+- A parameter whose `expr=` does not give its `value=` back to eight digits, such as
+  the `if(x,c,7)` above: the `value=` is BNG2.pl's reading of it, not a rounding.
+- An XML with a parameter expression bngsim cannot evaluate, or with no `expr=`
+  (written by hand or by another tool): NFsim reads the file as written.
+
+A compartment's size is a number of its own in the XML, and NFsim reads it as
+written there.
 
 This applies to a `.net` file, a BNG XML file, and the BNG expression you give
 `NfsimSession.evaluate` or `RuleMonkeySession.evaluate`. `ModelBuilder` and SBML

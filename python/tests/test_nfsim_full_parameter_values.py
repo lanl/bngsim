@@ -1,0 +1,168 @@
+"""NFsim is loaded with the parameters' full values, not the XML's eight digits (#2516).
+
+BNG2.pl writes each parameter's ``value=`` to eight digits, so ``third 1/3`` is
+``0.33333333`` in the XML, beside ``expr="1/3"``. NFsim ran on that number where
+nobody had changed a parameter: ``if(third*3==1, k, 0)`` was 0 and its rule
+never fired, Au(10) = 1000 for the 367.9 of ``method="ode"``, with no message.
+The wrapper now works every parameter out from its ``expr=`` for the copy of the
+XML NFsim reads, as it already did for a run with any parameter changed.
+
+``xml_digits*.{bngl,net,xml}`` (BNG2.pl 2.9.6): A(s~u) -> A(s~p) at
+``if(third*3==1, rate, 0)``, 1000 molecules, so Au(10) is binomial with
+p = exp(-10*rate).
+
+Oracle: that binomial's mean and spread, which the generated network's SSA has
+too.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import bngsim
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not getattr(bngsim, "HAS_NFSIM", False), reason="NFsim not compiled in"
+)
+
+DATA = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim"
+N0, T_END, SEEDS = 1000, 10.0, range(1, 21)
+Z_MAX = 4.5
+
+
+def _z(counts: list[float], rate: float) -> float:
+    """How far the mean of *counts* lies from the binomial's, in its standard errors."""
+    p = math.exp(-rate * T_END)
+    return (np.mean(counts) - N0 * p) / math.sqrt(N0 * p * (1.0 - p) / len(counts))
+
+
+def _simulator(name: str, seed: int, *, xml: Path | None = None, write=None) -> float:
+    model = bngsim.Model.from_net(str(DATA / f"{name}.net"))
+    if write is not None:
+        model.set_param(*write)
+    sim = bngsim.Simulator(model, method="nf", xml_path=str(xml or DATA / f"{name}.xml"))
+    result = sim.run(t_span=(0, T_END), n_points=2, seed=seed)
+    return float(result.observables["Au"][-1])
+
+
+def _session(name: str, seed: int, *, xml: Path | None = None, before=None, after=None) -> float:
+    session = bngsim.NfsimSession(str(xml or DATA / f"{name}.xml"))
+    try:
+        if before is not None:
+            before(session)
+        session.initialize(seed=seed)
+        if after is not None:
+            after(session)
+        session.step_to(T_END)
+        values = dict(
+            zip(session.get_observable_names(), session.get_observable_values(), strict=True)
+        )
+        return float(values["Au"])
+    finally:
+        session.destroy()
+
+
+RUNNERS = {"simulator": _simulator, "session": _session}
+
+
+@pytest.mark.parametrize("runner", list(RUNNERS))
+@pytest.mark.parametrize("name", ["xml_digits", "xml_digits_compartment"])
+def test_a_rule_that_the_full_value_turns_on_fires(name, runner):
+    """third*3 == 1 holds for 1/3 and not for 0.33333333: the rule ran at 0."""
+    counts = [RUNNERS[runner](name, seed) for seed in SEEDS]
+    assert max(counts) < N0, "the rule never fired in some run"
+    assert abs(_z(counts, 0.1)) < Z_MAX, np.mean(counts)
+
+
+@pytest.mark.parametrize("runner", list(RUNNERS))
+def test_a_parameter_bng2_reads_another_way_keeps_bng2s_number(runner):
+    """``p if(x,c,7)`` with ``x 0.0`` is 5 to BNG2.pl, which counts a zero
+    written 0.0 as true, and 7 to an evaluator: the XML's 5 is not a rounding
+    of 7, and NFsim stays on it. The rate is p*0.02: 0.1, not 0.14."""
+    counts = [RUNNERS[runner]("xml_digits_two_ways", seed) for seed in SEEDS]
+    assert abs(_z(counts, 0.1)) < Z_MAX, np.mean(counts)
+    assert abs(_z(counts, 0.14)) > 3 * Z_MAX, np.mean(counts)
+
+
+def test_a_session_holds_the_full_value():
+    session = bngsim.NfsimSession(str(DATA / "xml_digits.xml"))
+    try:
+        session.initialize(seed=1)
+        assert session.get_parameter("third") == 1 / 3
+        assert session.get_parameter("k") == 0.1
+    finally:
+        session.destroy()
+
+
+def test_the_xmls_number_set_by_hand_is_run_on():
+    """A caller who wants the eight digits sets them: the rule is off again,
+    under NFsim as in the generated network."""
+    assert _simulator("xml_digits", 1, write=("third", 0.33333333)) == N0
+    assert _session("xml_digits", 1, before=lambda s: s.set_param("third", 0.33333333)) == N0
+
+
+def test_another_parameters_change_leaves_the_full_values():
+    """k = 0.2 and third as it was: the rule fires at 0.2."""
+    counts = [_simulator("xml_digits", seed, write=("k", 0.2)) for seed in SEEDS]
+    assert abs(_z(counts, 0.2)) < Z_MAX, np.mean(counts)
+    counts = [
+        _session("xml_digits", seed, before=lambda s: s.set_param("k", 0.2)) for seed in SEEDS
+    ]
+    assert abs(_z(counts, 0.2)) < Z_MAX, np.mean(counts)
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_change_taken_back_is_the_run_with_none(when):
+    """clear_param_overrides() puts a session on the values it would have loaded
+    with: seed for seed the run nobody touched. It loaded the eight digits and
+    cleared to the full values."""
+
+    def touch(session):
+        session.set_param("k", 0.2)
+        session.clear_param_overrides()
+
+    for seed in (1, 2, 3):
+        assert _session("xml_digits", seed, **{when: touch}) == _session("xml_digits", seed)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('value="0.1" expr="0.1"', 'value="0.1" expr="zz*2"'),
+        ('value="0.1" expr="0.1"', 'value="0.1" expr="nosuchfn(3)"'),
+    ],
+    ids=["a name the file does not have", "a function bngsim does not have"],
+)
+@pytest.mark.parametrize("runner", list(RUNNERS))
+def test_a_table_bngsim_cannot_work_out_runs_as_the_file_is_written(tmp_path, runner, old, new):
+    """No reason to refuse a model nobody changed: NFsim reads ``value=`` alone,
+    and is loaded with the file as written, eight digits and the rule off."""
+    text = (DATA / "xml_digits.xml").read_text()
+    assert text.count(old) == 1
+    xml = tmp_path / "xml_digits.xml"
+    xml.write_text(text.replace(old, new))
+    assert RUNNERS[runner]("xml_digits", 1, xml=xml) == N0
+
+
+@pytest.mark.parametrize("runner", list(RUNNERS))
+def test_a_parameter_with_no_expression_keeps_its_value(tmp_path, runner):
+    """An XML that gives ``third`` as a number alone says nothing of 1/3."""
+    text = (DATA / "xml_digits.xml").read_text()
+    assert text.count(' expr="1/3"') == 1
+    xml = tmp_path / "xml_digits.xml"
+    xml.write_text(text.replace(' expr="1/3"', ""))
+    assert RUNNERS[runner]("xml_digits", 1, xml=xml) == N0
+
+
+def test_a_load_nfsim_refuses_names_the_file_it_was_given():
+    """NFsim's log names the file it read, which is bngsim's copy with the full
+    values in it: a path the caller never gave, and another one at each load."""
+    xml = DATA / "two_tag_function_product_split.xml"
+    session = bngsim.NfsimSession(str(xml))
+    with pytest.raises(bngsim.BngsimError) as refused:
+        session.initialize(seed=1)
+    assert "bngsim_paramxml" not in str(refused.value)
+    assert f"reading xml file ({xml})" in str(refused.value)

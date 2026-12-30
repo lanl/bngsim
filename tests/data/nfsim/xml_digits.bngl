@@ -1,0 +1,23 @@
+begin model
+begin parameters
+  third 1/3
+  k     0.1
+end parameters
+begin molecule types
+  A(s~u~p)
+end molecule types
+begin seed species
+  A(s~u) 1000
+end seed species
+begin observables
+  Molecules Au A(s~u)
+end observables
+begin functions
+  f() = if(third*3==1, k, 0)
+end functions
+begin reaction rules
+  A(s~u) -> A(s~p) f()
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

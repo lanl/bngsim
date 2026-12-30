@@ -225,8 +225,8 @@ still 7, so a `method="rm"` run is refused with a `SimulationError` that names t
 parameter and both numbers. Write the zero as `0`. See
 [where BNG2.pl and BNGsim differ](../reference/expressions.md#logical-operators).
 
-RuleMonkey reads the parameters in full, as the network does, where the XML has eight
-digits. NFsim reads the eight digits. See
+Both engines run on the parameters in full, as the network does, where the XML has
+eight digits. See
 [rounding in the XML](../reference/expressions.md#rounding-in-the-xml).
 
 Both engines hold a fixed (`$`) species at the count it was seeded with, as

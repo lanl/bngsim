@@ -69,12 +69,12 @@ Z_MAX = 4.5
 # with the lift. NFsim refuses two misread/ cases at load: chain2ctx has an
 # energy pattern two bonds from the reaction center, and samename writes the
 # site the rule unbinds twice (see _MISCOUNTED). arrhenius_full_values turns on
-# more digits of its parameters than the XML's eight, which are all NFsim reads:
-# it holds 256 of AB there, and the network 151.
+# more digits of its parameters than the XML's eight: NFsim held 256 of AB while
+# it read those, for the network's 151 (issue #2516).
 MODELS = sorted(
     p.relative_to(ARR).with_suffix("").as_posix()
     for p in [*ARR.glob("*.xml"), *ARR.glob("misread/*.xml")]
-    if p.stem not in ("chain2ctx", "samename", "arrhenius_full_values")
+    if p.stem not in ("chain2ctx", "samename")
 )
 
 

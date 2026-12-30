@@ -937,12 +937,10 @@ struct NfsimSimulator::Impl {
 
     // Parse XML and set up a fresh system (shared by run() and initialize())
     ::NFcore::System *create_system() {
-        // The overridden parameters' values, worked out before NFsim's lock is
-        // taken (resolved_overrides).
-        std::optional<std::unordered_map<std::string, double>> resolved;
-        if (!param_overrides.empty()) {
-            resolved = resolved_overrides();
-        }
+        // The parameters' values, worked out before NFsim's lock is taken
+        // (resolved_overrides): with the overrides in force, or with none the
+        // full values the XML has eight digits of (values_for_load).
+        std::optional<std::unordered_map<std::string, double>> resolved = values_for_load();
         StreamSuppressor suppress;
         // initializeFromXML raises suggestedTraversalLimit to one more than the
         // molecules in each pattern it reads. NFsim's command line seeds it with
@@ -964,9 +962,13 @@ struct NfsimSimulator::Impl {
         std::unordered_map<std::string, double> resolved_param_values;
         if (resolved) {
             resolved_param_values = std::move(*resolved);
-            temp_guard.emplace(
-                write_param_overridden_xml(xml_file.string(), resolved_param_values));
-            xml_to_load = temp_guard->path();
+            if (param_overrides.empty()) {
+                xml_to_load = full_values_copy(xml_file, resolved_param_values);
+            } else {
+                temp_guard.emplace(
+                    write_param_overridden_xml(xml_file.string(), resolved_param_values));
+                xml_to_load = temp_guard->path();
+            }
         }
 
         // Round fractional seed-species concentrations to integer counts at the
@@ -1034,6 +1036,17 @@ struct NfsimSimulator::Impl {
                 msg += " | " + why;
             }
             std::string details = summarize_nfsim_log(suppress.captured_output());
+            // NFsim names the file it read, which is bngsim's copy where the
+            // parameters' values or the seed amounts were written into one: a
+            // path the caller never gave, and another one at every load.
+            const std::string copy = xml_to_load.string();
+            const std::string given = xml_file.string();
+            if (copy != given) {
+                for (std::size_t at = details.find(copy); at != std::string::npos;
+                     at = details.find(copy, at + given.size())) {
+                    details.replace(at, copy.size(), given);
+                }
+            }
             if (!details.empty()) {
                 msg += " | NFsim log: " + details;
             }
@@ -1185,6 +1198,78 @@ struct NfsimSimulator::Impl {
     }
     std::optional<std::unordered_map<std::string, double>> resolved_values;
     std::unordered_map<std::string, double> resolved_for;
+
+    // The values NFsim is loaded with: resolved_overrides() where a parameter
+    // is overridden, and with none the same table worked out from each
+    // `expr=`, or nullopt where that is the XML as it stands.
+    //
+    // BNG2.pl writes `value=` to eight digits, so `third 1/3` is 0.33333333
+    // there, and NFsim, loaded with the file as written, ran on that number:
+    // `if(third*3==1,k,0)` was 0 and its rule never fired, where the generated
+    // network, which holds 1/3, fires it. A run with any parameter overridden
+    // already loaded the full values of all the others.
+    //
+    // A parameter whose expression does not give its `value=` back keeps the
+    // `value=` (evaluate_param_table_with_overrides): that is BNG2.pl's reading
+    // of it, not a rounding. And a table bngsim cannot work out at all (a name
+    // ExprTk keeps for itself, an operator it has no reading for and no
+    // `value=` beside it) is no reason to refuse a model nobody changed: NFsim
+    // is loaded with the file as written, as it was.
+    std::optional<std::unordered_map<std::string, double>> values_for_load() {
+        if (!param_overrides.empty()) {
+            return resolved_overrides();
+        }
+        if (!full_values_asked) {
+            full_values_asked = true;
+            full_values.reset();
+            try {
+                const auto all = resolved_overrides();
+                if (all && differs_from_the_xml(*all)) {
+                    full_values = all;
+                }
+            } catch (const std::exception &) {
+                full_values.reset();
+            }
+        }
+        return full_values;
+    }
+    bool full_values_asked = false;
+    std::optional<std::unordered_map<std::string, double>> full_values;
+
+    // The copy of the XML with the full values written in, for the loads with
+    // no override. They are the same at every load, so the copy is written once
+    // and kept for this simulator's life: written and removed at each run it
+    // cost a short run a third of its time. Written again where it is gone (a
+    // temporary directory is swept) or the XML it was made from has changed.
+    std::filesystem::path full_values_copy(const std::filesystem::path &xml_file,
+                                           const std::unordered_map<std::string, double> &values) {
+        std::error_code ec;
+        const auto written = std::filesystem::last_write_time(xml_file, ec);
+        const bool same_source = !ec && full_values_xml_from == written;
+        if (!full_values_xml || !same_source ||
+            !std::filesystem::exists(full_values_xml->path(), ec)) {
+            full_values_xml.emplace(write_param_overridden_xml(xml_file.string(), values));
+            full_values_xml_from = written;
+        }
+        return full_values_xml->path();
+    }
+    std::optional<TempXmlGuard> full_values_xml;
+    std::filesystem::file_time_type full_values_xml_from{};
+
+    // Whether `values` has a number for a parameter other than its `value=`.
+    bool differs_from_the_xml(const std::unordered_map<std::string, double> &values) const {
+        for (const auto &p : param_table.params) {
+            const auto it = values.find(p.name);
+            if (it == values.end() || !p.has_value) {
+                continue;
+            }
+            const double v = it->second;
+            if (v != p.xml_value && !(std::isnan(v) && std::isnan(p.xml_value))) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     // The same overrides, value for value to the bit: -0.0 is not 0.0 (1/V
     // is -inf at the one), and a NaN is the NaN it was.
