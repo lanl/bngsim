@@ -15254,7 +15254,8 @@ class HeldSimulator(Simulator):
         engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine.of
         self._held = engine(model, dispatch, jacobian=kwargs.get("jacobian", "auto"))
         self._built_with = kwargs
-        super().__init__(self._held.model, method, switches=switches, **kwargs)
+        with _held_engine.in_the_models_words(self._held):
+            super().__init__(self._held.model, method, switches=switches, **kwargs)
         self._held.keep()
         # Between runs, the model given: what sets, reads or saves where the
         # simulation stands acts on it, and each run carries it into the copy.
@@ -15423,6 +15424,11 @@ class HeldSimulator(Simulator):
         self._held.sync_out()
         return super()._apply_ic_param_sens_seed(opts, self._held.source, param_names)
 
+    def _sens_decline_of_artifact(self) -> str | None:
+        with _held_engine.on_the_copy(self):
+            reason = super()._sens_decline_of_artifact()
+        return None if reason is None else self._held.as_given(reason)
+
     def _expression_sens_support(self) -> dict[str, str | None]:
         # The copy writes an abs(), a max() or a table as an if() over its
         # branch slots, which its code has no derivative of: the reason names
@@ -15448,7 +15454,6 @@ for _name in (
     "_rebuild_codegen_if_reattached",
     "_sync_codegen_with_the_conditions",
     "_prepare_output_sens_codegen",
-    "_sens_decline_of_artifact",
     "_raise_if_event_sensitivities",
 ):
     setattr(HeldSimulator, _name, _held_engine.of_the_copy(getattr(Simulator, _name)))

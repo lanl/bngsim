@@ -260,6 +260,10 @@ class RulesAlone:
         """The code is the model's own, and so are its reasons."""
         return support
 
+    def as_given(self, text: str) -> str:
+        """And every text."""
+        return text
+
     def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
         return sim.run(times, opts)
 
@@ -1461,7 +1465,7 @@ class HeldEngine:
         """``e`` again in the given model's terms: a branch slot, in its message
         and its details, by the switch that sets it, and a rate law it quotes
         as the model writes it, not as the held copy does."""
-        said = self._as_written(str(e))
+        said = self.as_given(str(e))
         if e.code not in _NAMES_SWITCHES:
             if said == str(e):
                 return e
@@ -1502,19 +1506,9 @@ class HeldEngine:
                 out[name] = f"uses unsupported construct: {construct}"
         return out
 
-    def _as_written(self, message: str) -> str:
-        """``message`` with each law it quotes from the held copy, ``J1() =
-        k*if(bngsim_branch_0,...)``, as the given model writes it."""
-        if "() = " not in message:
-            return message
-        given = {f["name"]: f["expression"] for f in self.source._core.codegen_data()["functions"]}
-        for f in self.held.model._core.codegen_data()["functions"]:
-            own = given.get(f["name"])
-            if own is not None:
-                message = message.replace(
-                    f"{f['name']}() = {f['expression']} ->", f"{f['name']}() = {own} ->"
-                )
-        return message
+    def as_given(self, text: str) -> str:
+        """``text`` in the given model's words (:meth:`bngsim._held.HeldModel.as_given`)."""
+        return self.held.as_given(text, self.source._core)
 
     def _named(self, message: str, start: Sequence[float]) -> str:
         """``message`` with each branch slot named by its switch, and the
@@ -1821,9 +1815,22 @@ def on_the_copy(sim: Any, *, carry: bool = True) -> Iterator[None]:
         engine.sync_in()
     sim._model = engine.model
     try:
-        yield
+        with in_the_models_words(engine):
+            yield
     finally:
         sim._model = given
+
+
+@contextlib.contextmanager
+def in_the_models_words(engine: Any) -> Iterator[None]:
+    """What bngsim logs or raises while this holds, about the held copy of *engine*, in the words
+    of the model given (:meth:`HeldEngine.as_given`)."""
+    with _notices.said_with(engine.as_given):
+        try:
+            yield
+        except BngsimError as e:
+            e.args = tuple(engine.as_given(a) if isinstance(a, str) else a for a in e.args)
+            raise
 
 
 def of_the_copy(method: Any, *, carry: bool = True) -> Any:

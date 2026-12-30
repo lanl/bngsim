@@ -807,7 +807,10 @@ class RestOnSurface {
     // Whether all that the residual reads is 0 as far as the tolerances tell, and the surface
     // goes through 0: `S + I > 0` once both have died out. What is left of S and I is then the
     // solver's error, of either sign, and `S*I/(S + I)` there is as large as rounding makes it.
+    // One species alone is moved onto the surface, to 0 itself.
     bool all_but_gone(int side) const {
+        if (sp_.size() < 2)
+            return false;
         double parts = 0.0;
         for (std::size_t k = 0; k < sp_.size(); ++k)
             parts += std::fabs(gx_[k] * x_[static_cast<std::size_t>(sp_[k])]);
@@ -815,13 +818,13 @@ class RestOnSurface {
                side * held_eval_root(model_, roots_, r_, t_, shrunk(side).data()) > 0.0;
     }
 
-    // The state with what the residual reads a millionth as large, and with the signs that put
-    // it on `side`.
+    // The state with what the residual reads next to 0, and with the signs that put it on
+    // `side`. A millionth of what is left is not near enough: its square root is a thousandth.
     std::vector<double> shrunk(int side) const {
         std::vector<double> x(x_, x_ + n_);
         for (std::size_t k = 0; k < sp_.size(); ++k) {
             double &at = x[static_cast<std::size_t>(sp_[k])];
-            at = std::copysign(1e-6 * at, side * gx_[k]);
+            at = std::copysign(1e-60 * at, side * gx_[k]);
         }
         return x;
     }

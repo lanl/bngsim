@@ -131,7 +131,7 @@ def _declined(reason: str, *, kind: str, verdict: dict | None = None, log: bool 
     if log:
         logger.info(
             "analytical Jacobian: %s; the model runs on the finite-difference Jacobian.",
-            reason,
+            _notices.in_words(reason),
         )
 
 

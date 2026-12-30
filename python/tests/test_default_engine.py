@@ -231,8 +231,7 @@ def test_a_rate_that_is_no_number_is_named_as_the_model_writes_it():
 def test_the_reason_a_function_has_no_derivative_names_what_the_model_wrote():
     """The copy writes each of these as an ``if()``, and the reason said so."""
     text = (
-        SBML
-        + "of_abs := abs(X - 0.5); of_max := max(X, 0.5)\n"
+        SBML + "of_abs := abs(X - 0.5); of_max := max(X, 0.5)\n"
         "of_if := piecewise(X, time > 1, 0); smooth := X^2\n"
     )
     why = Simulator(_sbml(text), sensitivity_params=["k"])._expression_sens_support()
@@ -240,6 +239,34 @@ def test_the_reason_a_function_has_no_derivative_names_what_the_model_wrote():
     assert "max()" in why["of_max"]
     assert "if()" in why["of_if"]
     assert why["smooth"] is None
+
+
+def test_a_law_that_has_no_derivative_is_quoted_as_the_model_writes_it(tmp_path, caplog):
+    """Each of these quoted the held copy's text, ``k*if(bngsim_branch_0,1,0.3)*hypot(X,1)``."""
+    law = "k*if(X>0.5,1,0.3)*{}"
+    texts = {}
+    for call in ("erf(X)", "hypot(X,1)"):
+        model = _net(tmp_path, f"1 rate() {law.format(call)}")
+        caplog.clear()
+        with caplog.at_level("INFO", logger="bngsim"):
+            sim = Simulator(model, sensitivity_params=["k"])
+            result = sim.run((0, 1), n_points=3)
+        assert "bngsim_branch" not in caplog.text
+        texts[call] = [
+            sim.sens_rhs_decline_reason,
+            *(n["message"] for n in result.notices if n["code"] == "sens.rhs_difference_quotient"),
+            *(r.getMessage() for r in caplog.records if "difference quotient" in r.getMessage()),
+        ]
+        if call == "hypot(X,1)":
+            texts[call] += [model.analytical_jacobian_status]
+            texts[call] += [model.analytical_jacobian_decline["reason"]]
+            with pytest.raises(SimulationError) as e:
+                Simulator(model, jacobian="analytical").run((0, 1), n_points=3, start="initial")
+            assert "bngsim_branch" not in str(e.value)
+    assert [len(t) for t in texts.values()] == [3, 5]
+    for call, said in texts.items():
+        for text in said:
+            assert law.format(call) in text
 
 
 def test_a_column_refused_at_a_tie_names_what_ties():

@@ -225,6 +225,19 @@ def test_a_pole_on_the_guards_surface_is_still_refused(law):
     assert info.value.code in ("solver.branch_not_finite", "solver.convergence_failure")
 
 
+def test_two_pools_emptied_as_a_square_root_stay_empty():
+    """N = S + I with N' = -k*sqrt(N), so sqrt(N) = sqrt(5) - t/2 is 0 from 2*sqrt(5) on. A
+    millionth of what is left has a thousandth of the rate, which was read as a jump there."""
+    model = _ant(
+        "S = 4; I = 1; N := S + I; Y = 0; k = 1;"
+        "J: S -> Y; piecewise(k*S/sqrt(N), N > 0, 0); R: I -> Y; piecewise(k*I/sqrt(N), N > 0, 0);"
+    )
+    result = bngsim.Simulator(model).run((0, 200), n_points=401, **TIGHT)
+    left = np.maximum(math.sqrt(5) - np.asarray(result.time) / 2, 0) ** 2
+    y = np.asarray(result.species)[:, list(result.species_names).index("Y")]
+    np.testing.assert_allclose(y, 5 - left, atol=1e-7)
+
+
 def test_a_jump_at_rest_on_the_surface_is_still_refused():
     """C' goes to 1/3 as A and B die out and is 0 past the guard: which of the
     two holds from there on is the solver's rounding."""
@@ -263,7 +276,7 @@ def test_a_tumour_under_a_drug_shrinks_to_nothing(kill):
 
 def test_a_steady_state_with_nothing_left_is_found():
     model = _ant(
-        "S = 9; I = 1; N := S + I; J: S -> I; piecewise(S*I/N, N > 0, 0); D: S -> ; S; E: I -> ; I;"
+        "S = 9; I = 1; N := S + I; J: S -> I; piecewise(S*I/N, N > 0, 0);D: S -> ; S; E: I -> ; I;"
     )
     r = bngsim.Simulator(model).steady_state()
     assert r.converged

@@ -356,6 +356,12 @@ _collector: contextvars.ContextVar[list[Notice] | None] = contextvars.ContextVar
     "bngsim_notices", default=None
 )
 
+#: What puts a notice's text in the words of the model a user gave, while the held copy of it is
+#: worked on (``_held_engine.in_the_models_words``).
+_words: contextvars.ContextVar[Callable[[str], str] | None] = contextvars.ContextVar(
+    "bngsim_words", default=None
+)
+
 #: The code of :func:`collected`'s wrapper, which every wrapped call shares, and
 #: of the held engine's (``_held_engine.of_the_copy`` and the two after it). A
 #: ``stacklevel`` given to :func:`warn` counts no frame of it, so a warning
@@ -365,6 +371,22 @@ WRAPPER_CODES: set[types.CodeType] = set()
 #: A ``stacklevel`` for :func:`warn`: the first frame outside bngsim (and
 #: JAX), as ``_simulator._stacklevel_outside_bngsim`` finds it.
 OUTSIDE = -1
+
+
+@contextmanager
+def said_with(words: Callable[[str], str]) -> Iterator[None]:
+    """Have :func:`log` give each text it is told through ``words`` until the block ends."""
+    token = _words.set(words)
+    try:
+        yield
+    finally:
+        _words.reset(token)
+
+
+def in_words(text: str) -> str:
+    """``text`` as :func:`log` would say it (:func:`said_with`)."""
+    words = _words.get()
+    return text if words is None else words(text)
 
 
 @contextmanager
@@ -436,6 +458,8 @@ def log(
     """``logger.warning(msg, *args)``, after recording the notice; ``emit=False``
     records without logging, and ``record=False`` logs a notice that another
     site records."""
+    if _words.get() is not None:
+        args = tuple(in_words(str(a)) if isinstance(a, (str, BaseException)) else a for a in args)
     if record:
         note("log", code, (msg % args) if args else msg)
     if emit:

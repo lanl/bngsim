@@ -1248,6 +1248,24 @@ class HeldModel:
         """Set every slot, in the order of :attr:`slots`."""
         self.model._core._set_branch_values([float(v) for v in b])
 
+    def as_given(self, text: str, core) -> str:
+        """``text`` in the words of the model given, whose core is ``core``: each law it quotes
+        from the held copy as that model writes it, and any other slot by the comparison it stands
+        for. A warning quoted ``k*if(bngsim_branch_0,1,0)*erf(X)``, which no user wrote."""
+        if SLOT_PREFIX not in text:
+            return text
+        own = self.model._core
+        given = dict(zip(core.function_names, core.function_expressions, strict=True))
+        laws = zip(own.function_names, own.function_expressions, strict=True)
+        held = {law: given[n] for n, law in laws if SLOT_PREFIX in law and n in given}
+        out = str(text)
+        for law in sorted(held, key=len, reverse=True):
+            as_written = held[law].replace("\\", r"\\")
+            out = re.sub(re.escape(law) + r"(?!\w)", as_written, out)
+        probes = {s.name: s.probe for s in self.slots}
+        out = re.sub(SLOT_PREFIX + r"\w*", lambda m: probes.get(m[0], m[0]), out)
+        return type(text)(out)  # a reason's type says what kind it is
+
     def live_branches(self, t: float, y: Sequence[float]) -> list[float]:
         """The live ``b`` at a state: each slot's probe read on the model as
         loaded."""

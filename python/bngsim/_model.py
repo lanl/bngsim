@@ -1873,7 +1873,9 @@ class Model:
             return "complete"
         if not self._jac_attempted:
             solved = self._held_kept
-            return "pending" if solved is None else solved.model.analytical_jacobian_status
+            if solved is None:
+                return "pending"
+            return solved.held.as_given(solved.model.analytical_jacobian_status, self._core)
         return f"declined: {(self._jac_decline or _NO_DECLINE_RECORD)['reason']}"
 
     @property
@@ -1900,7 +1902,9 @@ class Model:
             return None
         if not self._jac_attempted:
             solved = self._held_kept
-            return None if solved is None else solved.model.analytical_jacobian_decline
+            if solved is None or (why := solved.model.analytical_jacobian_decline) is None:
+                return None
+            return {k: solved.held.as_given(v, self._core) for k, v in why.items()}
         return dict(self._jac_decline or _NO_DECLINE_RECORD)
 
     # ─── Load-phase timing accessors ──────────────────────────────────────
