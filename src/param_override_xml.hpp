@@ -199,9 +199,14 @@ inline bool same_to_eight_digits(double v, double value) {
 // parameters at stale values is exactly the bug this closes. One that
 // bng2::respell refuses, such as `-2^k`, throws only once it reads an overridden
 // parameter.
+//
+// `kept`, where given, receives the names of the parameters that keep a
+// `value=` their expression does not give back, or that bngsim has no reading
+// of: numbers of BNG2.pl's that are not worked out here.
 inline std::unordered_map<std::string, double>
 evaluate_param_table_with_overrides(const XmlParamTable &table,
-                                    const std::unordered_map<std::string, double> &overrides) {
+                                    const std::unordered_map<std::string, double> &overrides,
+                                    std::vector<std::string> *kept = nullptr) {
     std::unordered_map<std::string, double> out;
     if (table.params.empty()) {
         return out;
@@ -256,6 +261,9 @@ evaluate_param_table_with_overrides(const XmlParamTable &table,
             if (!p.has_value || reads_a_name(p.expr, is_reached)) {
                 throw not_compiled(p, unread[i]);
             }
+            if (kept != nullptr) {
+                kept->push_back(p.name);
+            }
         } else if (compiled[i] >= 0) {
             const double v = evaluator.evaluate(compiled[i]);
             if (reads_a_name(p.expr, is_reached)) {
@@ -263,6 +271,8 @@ evaluate_param_table_with_overrides(const XmlParamTable &table,
                 slots[i] = v;
             } else if (!p.has_value || same_to_eight_digits(v, p.xml_value)) {
                 slots[i] = v;
+            } else if (kept != nullptr) {
+                kept->push_back(p.name);
             }
         }
         out[p.name] = slots[i];

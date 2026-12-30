@@ -343,12 +343,16 @@ BNG2.pl writes `third 1/3` into the XML as 0.33333333, eight digits.
   0.33333333 runs on that number, as the generated network does with the model's
   `third` set to it.
 
-Two cases stay on the XML's number under NFsim:
+Under NFsim these stay on the XML's number:
 
 - A parameter whose `expr=` does not give its `value=` back to eight digits, such as
   the `if(x,c,7)` above: the `value=` is BNG2.pl's reading of it, not a rounding.
-- An XML with a parameter expression bngsim cannot evaluate, or with no `expr=`
-  (written by hand or by another tool): NFsim reads the file as written.
+- A parameter with no `expr=` (an XML written by hand or by another tool).
+- Every parameter of a model where such a kept number fills all eight digits, as with
+  `b if(x,1/3,7)` and `x 0.0`. BNG2.pl's `b` is 1/3, written 0.33333333, and bngsim
+  cannot work out its full value. A full `a 1/3` beside it would make `a == b` false
+  where the file has it true, so NFsim reads the whole file as written.
+- Every parameter of an XML with an expression bngsim cannot evaluate.
 
 A compartment's size is a number of its own in the XML, and NFsim reads it as
 written there.

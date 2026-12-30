@@ -937,6 +937,8 @@ struct NfsimSimulator::Impl {
 
     // Parse XML and set up a fresh system (shared by run() and initialize())
     ::NFcore::System *create_system() {
+        // What is kept of the XML between loads is of the file as it is now.
+        forget_a_rewritten_xml();
         // The parameters' values, worked out before NFsim's lock is taken
         // (resolved_overrides): with the overrides in force, or with none the
         // full values the XML has eight digits of (values_for_load).
@@ -1211,10 +1213,16 @@ struct NfsimSimulator::Impl {
     //
     // A parameter whose expression does not give its `value=` back keeps the
     // `value=` (evaluate_param_table_with_overrides): that is BNG2.pl's reading
-    // of it, not a rounding. And a table bngsim cannot work out at all (a name
-    // ExprTk keeps for itself, an operator it has no reading for and no
-    // `value=` beside it) is no reason to refuse a model nobody changed: NFsim
-    // is loaded with the file as written, as it was.
+    // of it, not a rounding. Where that number is short, such as the 5 of
+    // `if(x,5,7)` with `x 0.0`, it is all of BNG2.pl's number. Where it fills
+    // the eight digits it may be a rounding too, of a value bngsim cannot work
+    // out, and beside the others' full values it would be the one number off:
+    // with `a 1/3` and `b if(x,1/3,7)`, `a == b` holds in the file and not in
+    // the mix. Such a model is loaded with the file as written, as it was.
+    //
+    // So is one whose table bngsim cannot work out at all (a name ExprTk keeps
+    // for itself, a function it does not have): no reason to refuse a model
+    // nobody changed.
     std::optional<std::unordered_map<std::string, double>> values_for_load() {
         if (!param_overrides.empty()) {
             return resolved_overrides();
@@ -1223,9 +1231,16 @@ struct NfsimSimulator::Impl {
             full_values_asked = true;
             full_values.reset();
             try {
-                const auto all = resolved_overrides();
-                if (all && differs_from_the_xml(*all)) {
-                    full_values = all;
+                param_table.load(xml_path);
+                std::vector<std::string> kept;
+                auto all = evaluate_param_table_with_overrides(param_table, {}, &kept);
+                const bool a_rounding_kept =
+                    std::any_of(kept.begin(), kept.end(), [&](const std::string &name) {
+                        const auto &p = param_table.params[param_table.index.at(name)];
+                        return p.has_value && !fits_seven_digits(p.xml_value);
+                    });
+                if (!a_rounding_kept && differs_from_the_xml(all)) {
+                    full_values = std::move(all);
                 }
             } catch (const std::exception &) {
                 full_values.reset();
@@ -1236,25 +1251,62 @@ struct NfsimSimulator::Impl {
     bool full_values_asked = false;
     std::optional<std::unordered_map<std::string, double>> full_values;
 
+    // Whether `v` is written in full by seven digits: a number BNG2.pl's eight
+    // did not round.
+    static bool fits_seven_digits(double v) {
+        if (!std::isfinite(v)) {
+            return true;
+        }
+        char text[64];
+        bngsim::c_snprintf(text, sizeof(text), "%.7g", v);
+        double back = 0.0;
+        return bngsim::paramxml::parse_xml_number(text, back) && back == v;
+    }
+
+    // Drops what is kept of the XML (its parameter table, the values worked
+    // out from it, the copy with them written in) where the file is not the
+    // one they were made from: each load read the file afresh, and a caller
+    // who wrote it again between two runs got the second run on the new one.
+    // By its bytes, not its time: a file can be written again within one tick
+    // of the clock, or have its time set back.
+    void forget_a_rewritten_xml() {
+        const auto text = bngsim::xmltags::read_file(xml_path);
+        const std::size_t size = text ? text->size() : 0;
+        const std::size_t hash = text ? std::hash<std::string>{}(*text) : 0;
+        if (xml_read && size == xml_size && hash == xml_hash) {
+            return;
+        }
+        if (xml_read) {
+            param_table = XmlParamTable{};
+            resolved_values.reset();
+            resolved_for.clear();
+            full_values_asked = false;
+            full_values.reset();
+            full_values_xml.reset();
+        }
+        xml_read = true;
+        xml_size = size;
+        xml_hash = hash;
+    }
+    bool xml_read = false;
+    std::size_t xml_size = 0;
+    std::size_t xml_hash = 0;
+
     // The copy of the XML with the full values written in, for the loads with
     // no override. They are the same at every load, so the copy is written once
     // and kept for this simulator's life: written and removed at each run it
     // cost a short run a third of its time. Written again where it is gone (a
-    // temporary directory is swept) or the XML it was made from has changed.
+    // temporary directory is swept, a forked child removed it), and dropped
+    // where the XML it was made from has changed (forget_a_rewritten_xml).
     std::filesystem::path full_values_copy(const std::filesystem::path &xml_file,
                                            const std::unordered_map<std::string, double> &values) {
         std::error_code ec;
-        const auto written = std::filesystem::last_write_time(xml_file, ec);
-        const bool same_source = !ec && full_values_xml_from == written;
-        if (!full_values_xml || !same_source ||
-            !std::filesystem::exists(full_values_xml->path(), ec)) {
+        if (!full_values_xml || !std::filesystem::exists(full_values_xml->path(), ec)) {
             full_values_xml.emplace(write_param_overridden_xml(xml_file.string(), values));
-            full_values_xml_from = written;
         }
         return full_values_xml->path();
     }
     std::optional<TempXmlGuard> full_values_xml;
-    std::filesystem::file_time_type full_values_xml_from{};
 
     // Whether `values` has a number for a parameter other than its `value=`.
     bool differs_from_the_xml(const std::unordered_map<std::string, double> &values) const {

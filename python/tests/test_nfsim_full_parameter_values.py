@@ -157,10 +157,68 @@ def test_a_parameter_with_no_expression_keeps_its_value(tmp_path, runner):
     assert RUNNERS[runner]("xml_digits", 1, xml=xml) == N0
 
 
-def test_a_load_nfsim_refuses_names_the_file_it_was_given():
+@pytest.mark.parametrize("runner", list(RUNNERS))
+def test_a_kept_number_that_may_be_a_rounding_leaves_the_file_as_written(runner):
+    """``a 1/3`` beside ``b if(x,1/3,7)`` with ``x 0.0``: BNG2.pl writes both
+    as 0.33333333, and ``a == b`` there. b's expression gives 7 here, so its
+    full value is not known, and a full ``a`` beside the eight digits of ``b``
+    would be the one pair that differs: the rule fired, and would not."""
+    counts = [RUNNERS[runner]("xml_digits_mix", seed) for seed in SEEDS]
+    assert max(counts) < N0, "the rule never fired in some run"
+    assert abs(_z(counts, 0.1)) < Z_MAX, np.mean(counts)
+
+
+def _with_rate(tmp_path: Path, rate: str) -> Path:
+    text = (DATA / "xml_digits.xml").read_text()
+    old = 'value="0.1" expr="0.1"'
+    assert text.count(old) == 1
+    xml = tmp_path / "xml_digits.xml"
+    xml.write_text(text.replace(old, f'value="{rate}" expr="{rate}"'))
+    return xml
+
+
+def test_an_xml_written_again_is_read_again_by_a_simulator(tmp_path):
+    """The values are worked out once and kept with the copy NFsim reads; a
+    file written again between two runs is another file. k = 0.1, then 5:
+    exp(-50) of 1000 is none left."""
+    xml = _with_rate(tmp_path, "0.1")
+    model = bngsim.Model.from_net(str(DATA / "xml_digits.net"))
+    sim = bngsim.Simulator(model, method="nf", xml_path=str(xml))
+    first = sim.run(t_span=(0, T_END), n_points=2, seed=1, start="initial")
+    assert 300 < first.observables["Au"][-1] < 450
+    _with_rate(tmp_path, "5")
+    second = sim.run(t_span=(0, T_END), n_points=2, seed=1, start="initial")
+    assert second.observables["Au"][-1] == 0
+
+
+def test_an_xml_written_again_is_read_again_by_a_session(tmp_path):
+    xml = _with_rate(tmp_path, "0.1")
+    session = bngsim.NfsimSession(str(xml))
+    try:
+        session.initialize(seed=1)
+        assert session.get_parameter("k") == 0.1
+        assert session.get_parameter("third") == 1 / 3
+        _with_rate(tmp_path, "5")
+        session.initialize(seed=1)
+        assert session.get_parameter("k") == 5.0
+        assert session.get_parameter("third") == 1 / 3
+        session.step_to(T_END)
+        assert session.get_observable_values()[0] == 0
+    finally:
+        session.destroy()
+
+
+def test_a_load_nfsim_refuses_names_the_file_it_was_given(tmp_path):
     """NFsim's log names the file it read, which is bngsim's copy with the full
-    values in it: a path the caller never gave, and another one at each load."""
-    xml = DATA / "two_tag_function_product_split.xml"
+    values in it: a path the caller never gave, and another one at each load.
+    The fixture is one NFsim refuses, given a ``third 1/3`` so that there is a
+    copy."""
+    text = (DATA / "two_tag_function_product_split.xml").read_text()
+    first = '<Parameter id="k" type="Constant" value="2e-5" expr="2e-5"/>'
+    assert text.count(first) == 1
+    third = '<Parameter id="third" type="Constant" value="0.33333333" expr="1/3"/>'
+    xml = tmp_path / "refused.xml"
+    xml.write_text(text.replace(first, third + first))
     session = bngsim.NfsimSession(str(xml))
     with pytest.raises(bngsim.BngsimError) as refused:
         session.initialize(seed=1)
