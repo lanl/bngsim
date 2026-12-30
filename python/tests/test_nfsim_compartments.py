@@ -58,6 +58,7 @@ the pattern without its compartment.
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 import bngsim
@@ -568,3 +569,19 @@ def test_an_xml_that_cannot_be_read_refuses_every_write(tmp_path):
         refuse_nfsim_compartment_param_writes(None, ["k"])
     refuse_nfsim_compartment_param_writes(None, [])
     refuse_nfsim_compartment_param_writes([], ["k"])
+
+
+def test_a_parameter_the_xml_has_another_number_for_offers_no_write(tmp_path):
+    """NFsim takes no write here, so the refusal does not send the user to one."""
+    xml = tmp_path / "edited.xml"
+    text = (DATA / "compartment_bond_adjacency.xml").read_text(encoding="utf-8")
+    text, edits = re.subn(r'(<Parameter id="kf"[^>]*? value=")[^"]*"', r'\g<1>0.123"', text)
+    assert edits == 1
+    xml.write_text(text, encoding="utf-8")
+    model = bngsim.Model.from_net(str(DATA / "compartment_bond_adjacency.net"))
+    sim = bngsim.Simulator(model, method="nf", xml_path=str(xml))
+    with pytest.raises(
+        bngsim.SimulationError, match="parameter 'kf'.*Write both files"
+    ) as refused:
+        sim.run(t_span=(0, 1), n_points=2, seed=1)
+    assert "set_param" not in str(refused.value)

@@ -293,7 +293,9 @@ uses `!` or `~`, is refused by name. Rename the symbol.
 Watch for a zero that is not written `0`, such as `0.0`, `0e0` or `-0`. BNG2.pl,
 a Perl program, counts it as true, so it computes `!x` as 0 for a parameter
 written `x 0.0`, and that number is the `value=` in the XML. BNGsim computes 1.
-The same goes for `x && y`, `x || y` and `if(x, a, b)`. Write the zero as `0`.
+The same goes for `x && y`, `x || y` and `if(x, a, b)`. Write the zero as `0`. A
+`method="nf"` or `method="rm"` run is refused where the XML's number and the model's
+differ.
 
 BNG2.pl 2.9.4 and 2.9.5 also give `x && y` the value of `y`, not 1, when `x` is
 true. In 2.9.3, and in 2.9.6 and later, as in BNGsim, it is 1.

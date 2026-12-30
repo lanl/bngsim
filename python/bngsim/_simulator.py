@@ -1403,7 +1403,7 @@ class Simulator:
         "_requested_method",
         "_sim",
         "_rm_clock_offset",
-        "_xml_param_names",
+        "_xml_params",
         "_xml_compartments",
         "_xml_seed_species",
         "_xml_stop_names",
@@ -1638,9 +1638,9 @@ class Simulator:
         self._xml_path = xml_path
         self._xml_record: dict[str, Any] | None = None
         self._rm_clock_offset = False
-        # nf/rm: the ids of the XML's <Parameter> elements, None when the XML
+        # nf/rm: the XML's <Parameter> elements, id -> value=, None when the XML
         # cannot be read (issue #1360).
-        self._xml_param_names: frozenset[str] | None = frozenset()
+        self._xml_params: dict[str, float | None] | None = {}
         # The compartments of an NFsim model's XML (a parameter write is refused).
         self._xml_compartments: list[str] | None = []
         # nf/rm: the XML's seed species, BNGL name -> <Species id=>, None when
@@ -1819,7 +1819,7 @@ class Simulator:
                 refuse_time_dependent_rate_laws,
                 set_nfsim_traversal_limit,
             )
-            from bngsim._network_free_params import xml_parameter_names, xml_seed_species
+            from bngsim._network_free_params import xml_parameters, xml_seed_species
 
             refuse_time_dependent_rate_laws(xml_path, "nfsim")
             refuse_nfsim_rate_laws(xml_path)
@@ -1832,7 +1832,7 @@ class Simulator:
             self._sim = NfsimSimulator(xml_path)
             # The parameters the backend has, which each run hands it the model's
             # values of where the model has changed them (issue #1360).
-            self._xml_param_names = xml_parameter_names(xml_path)
+            self._xml_params = xml_parameters(xml_path)
             self._xml_seed_species = xml_seed_species(xml_path)
             self._xml_stop_names = _xml_stop_names(xml_path)
             if gml is not None:
@@ -1875,7 +1875,7 @@ class Simulator:
                 refuse_rulemonkey_filtered_rates,
                 rulemonkey_clock,
             )
-            from bngsim._network_free_params import xml_parameter_names, xml_seed_species
+            from bngsim._network_free_params import xml_parameters, xml_seed_species
             from bngsim._rulemonkey_session import (
                 load_rulemonkey,
                 refuse_rulemonkey_mixed_scope,
@@ -1907,7 +1907,7 @@ class Simulator:
             else:
                 self._sim = load_rulemonkey(RuleMonkeySimulator, xml_path)
             refuse_rulemonkey_mixed_scope(self._sim)
-            self._xml_param_names = xml_parameter_names(xml_path)
+            self._xml_params = xml_parameters(xml_path)
             self._xml_seed_species = xml_seed_species(xml_path)
             self._xml_stop_names = _xml_stop_names(xml_path)
             warn_rulemonkey_diagnostics(self._sim, stacklevel=2)
@@ -7765,7 +7765,7 @@ class Simulator:
 
             refuse_nfsim_compartment_param_writes(
                 self._xml_compartments,
-                parameter_overrides(self._model, self._xml_param_names),
+                parameter_overrides(self._model, self._xml_params),
             )
 
         # Issue #1701 — the start. start="initial" resets the model here, after
@@ -7985,6 +7985,7 @@ class Simulator:
                 from bngsim._network_free_params import (
                     parameter_overrides,
                     past_the_xmls_digits,
+                    refuse_parameters_apart,
                     refuse_parameters_read_two_ways,
                     rulemonkey_loaded,
                     species_amounts,
@@ -7996,9 +7997,15 @@ class Simulator:
                 # as the XML has it again (issue #1360). Before the clock's
                 # offset, which the clear would drop.
                 self._sim.clear_param_overrides()
-                overrides = parameter_overrides(self._model, self._xml_param_names)
+                overrides = parameter_overrides(self._model, self._xml_params)
+                apart = refuse_parameters_apart(
+                    self._model,
+                    self._xml_params,
+                    overrides,
+                    settable=not self._xml_compartments,
+                )
                 if self._method == "rulemonkey" and overrides:
-                    loaded = rulemonkey_loaded(self._sim, self._model, self._xml_param_names)
+                    loaded = rulemonkey_loaded(self._sim, self._model, self._xml_params)
                     overrides = past_the_xmls_digits(overrides, loaded, self._model._loaded_params)
                     # As one change. RuleMonkey refuses a parameter that
                     # evaluates to NaN, and one at a time a valid point can
@@ -8027,9 +8034,11 @@ class Simulator:
                         {name: value for name, value in overrides.items() if name not in later}
                     )
                     self._sim.set_params(later)
-                    refuse_parameters_read_two_ways(self._sim, self._model, overrides, loaded)
+                    refuse_parameters_read_two_ways(
+                        self._sim, self._model, overrides, loaded, apart
+                    )
                 else:
-                    for name, value in overrides.items():
+                    for name, value in (overrides | apart).items():
                         self._sim.set_param(name, value)
                 # And its seed amounts, the same way (issue #1373). These outrank
                 # a parameter override the species' concentration= reads, as
