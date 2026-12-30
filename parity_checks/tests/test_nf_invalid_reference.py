@@ -50,25 +50,11 @@ def test_ampk_is_catalogued_over_budget_with_its_evidence():
     assert AMPK not in bsr.NF_INVALID_REF
 
 
-@pytest.mark.parametrize(
-    ("stem", "facts"),
-    [
-        ("nfsim_aggregation_gelation", ("NFsim 2.0.1", "NFsim 2.0.2", "0.74 s", "270 s")),
-        ("Model_ZAP", ("NFsim 2.0.1", "NFsim 2.0.2", "61 s", "3.5 s")),
-    ],
-)
-def test_the_models_nfsim_2_0_2_walks_are_over_budget(stem, facts):
-    """NFsim 2.0.2 (BioNetGen 2.9.6) slows on a growing complex that bngsim's
-    vendored NFsim walks no more: the reference stays valid, and only the budget
-    stops it, so the row is over_budget and runs neither engine."""
-    art = bsr.NF_OVER_BUDGET.get(stem)
-    assert art is not None and art["issue"] == "#2135"
-    for fact in (*facts, "getSpeciesCompartment" if "gel" in stem else "complex walk", "1,800 s"):
-        assert fact in art["reason"], fact
-    assert stem not in bsr.NF_INVALID_REF
-    row = bsr.not_run_reference("nf", stem)
-    assert row is not None and row["reference_refusal"] == "over_budget"
-    assert bsr._OUTCOME[row["status"]] is Outcome.REFERENCE_FAILED
+@pytest.mark.parametrize("stem", ["nfsim_aggregation_gelation", "Model_ZAP"])
+def test_the_models_nfsim_2_0_2_was_too_slow_for_are_compared_again(stem):
+    """NFsim 2.0.3 (BioNetGen 2.9.7) runs both in seconds (#2493)."""
+    assert len(_nf_job_stems()[stem]) == 1
+    assert bsr.not_run_reference("nf", stem) is None
 
 
 def test_every_entry_names_one_nf_job_and_is_in_one_table():

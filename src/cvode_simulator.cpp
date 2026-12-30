@@ -5390,7 +5390,8 @@ void CvodeSimulator::Impl::setup_linsol_and_jac(void *cvode_mem, SUNContext ctx,
         if (!LS_guard) {
             throw std::runtime_error("SUNLinSol_KLU failed");
         }
-        set_klu_ordering(LS_guard); // AMD, not SUNDIALS' COLAMD (issue #2176)
+        // AMD, not SUNDIALS' COLAMD (issue #2176), or the run's own (#2306).
+        klu_ordering_used = set_klu_ordering(LS_guard, opts.klu_ordering);
         keep_klu_symbolic_across_reinit(LS_guard);
         linear_solver_used = linear_solver_kind;
     } else
@@ -5410,6 +5411,7 @@ void CvodeSimulator::Impl::setup_linsol_and_jac(void *cvode_mem, SUNContext ctx,
             throw std::runtime_error("dense linear solver creation failed");
         }
         linear_solver_used = linear_solver_kind;
+        klu_ordering_used = -1;
     }
 
     flag = CVodeSetLinearSolver(cvode_mem, LS_guard, A_guard);
@@ -5757,8 +5759,8 @@ CvodeSimulator::Impl::WarmSettings CvodeSimulator::Impl::prepare_warm(const Time
         w.max_step_size == opts.max_step_size && w.jacobian == jac_strategy &&
         w.force_dense == opts.force_dense_linear_solver &&
         w.force_sparse == opts.force_sparse_linear_solver && w.use_sparse == use_sparse &&
-        w.linear_solver == desired_linear_solver && w.codegen_so_path == opts.codegen_so_path &&
-        w.codegen_c_source == opts.codegen_c_source;
+        w.linear_solver == desired_linear_solver && w.klu_ordering == opts.klu_ordering &&
+        w.codegen_so_path == opts.codegen_so_path && w.codegen_c_source == opts.codegen_c_source;
 
     // Mark invalid up front; only a fully successful run restores validity, so
     // any throw (CVODE failure, timeout) forces a clean rebuild next call.
@@ -5827,9 +5829,15 @@ CvodeSimulator::Impl::WarmSettings CvodeSimulator::Impl::prepare_warm(const Time
         w.force_sparse = opts.force_sparse_linear_solver;
         w.use_sparse = use_sparse;
         w.linear_solver = desired_linear_solver;
+        w.klu_ordering = opts.klu_ordering;
+        w.klu_code = klu_ordering_used;
         w.codegen_so_path = opts.codegen_so_path;
         w.codegen_c_source = opts.codegen_c_source;
     } else {
+        // The kept solver's kind and ordering, not those of the last setup on
+        // this simulator (a cold run's, the held march's) (issue #2306).
+        linear_solver_used = w.linear_solver;
+        klu_ordering_used = w.klu_code;
         // ─── Warm re-entry: refill y from the model, refresh params, reinit ──
         // This is the whole point: no SUNContext/CVODE/linear-solver rebuild,
         // and KLU keeps its symbolic factorization (only a numeric refactor
@@ -7597,6 +7605,7 @@ void CvodeSimulator::Impl::record_solver_stats(void *cvode_mem, SUNLinearSolver 
     result.solver_stats().roundoff_first_row = roundoff_first_row;
     result.solver_stats().roundoff_spacing = roundoff_spacing;
     result.solver_stats().linear_solver = linear_solver_used;
+    result.solver_stats().klu_ordering = klu_ordering_used;
     // GH #132: BLAS dgetrf factorization count for this run (0 unless LAPACK-dense
     // and the adaptive K gate was crossed). `ls` is the caller's linear solver —
     // run()'s LS_guard, or the warm cache's persistent w.LS.
@@ -8321,7 +8330,11 @@ double CvodeSimulator::Impl::changes_inside(void *cvode_mem, N_Vector y, int ns,
                 scratch.step_solver =
                     SUNLinSolGuard(SUNLinSol_KLU(y, scratch.step_matrix, y->sunctx));
                 if (scratch.step_solver) {
-                    set_klu_ordering(scratch.step_solver); // as the run's (issue #2176)
+                    // As the run's (issue #2176): the one its solver was made
+                    // with, which is set wherever the Jacobian is sparse.
+                    set_klu_ordering(scratch.step_solver, klu_ordering_used >= 0
+                                                              ? klu_ordering_name(klu_ordering_used)
+                                                              : std::string());
                 }
             }
 #endif

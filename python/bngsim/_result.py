@@ -589,6 +589,10 @@ class Result:
                 # the cold and warm run paths and for both the sparse and dense
                 # branches, so every ODE Result carries the real solver kind.
                 "linear_solver": stats.linear_solver,
+                # The ordering the run's KLU factored in (issue #2306), as
+                # SUNDIALS' code: 0 AMD, 1 COLAMD, 2 natural; -1 where the
+                # solver was not KLU. The record's backend has it by name.
+                "klu_ordering": int(getattr(stats, "klu_ordering", -1)),
                 # GH #132 adaptive gate: of the dense factorizations, how many took
                 # the BLAS dgetrf path. 0 unless linear_solver==2 (LAPACK-dense)
                 # AND the run crossed the K-factorization gate (K=5 default, N>=256)
@@ -653,6 +657,7 @@ class Result:
                 "n_sens_nonlin_conv_fails": 0,
                 "n_roundoff_steps": 0,
                 "linear_solver": 0,
+                "klu_ordering": -1,
                 "n_dense_blas_factorizations": 0,
                 "steady_state_reached": 0,
             }
@@ -1018,7 +1023,10 @@ class Result:
           Jacobian again, issue #1722);
           ``linear_solver``: ``"dense"``, ``"klu"`` or ``"lapack_dense"``, and
           ``linear_solver_requested`` (``"auto"``, ``"dense"``,
-          ``"sparse"``); ``rhs_requested``, the Simulator's ``codegen=``
+          ``"sparse"``); ``klu_ordering``: ``"amd"``, ``"colamd"`` or
+          ``"natural"`` where the run factored with KLU, and
+          ``klu_ordering_requested``, the Simulator's ``klu_ordering=``
+          (``None`` for the default); ``rhs_requested``, the Simulator's ``codegen=``
           (``None`` for the default); ``sensitivity_rhs``: ``"analytic"`` or
           ``"difference_quotient"`` on a sensitivity run; ``propensities``
           for SSA and PSA: ``"interpreted"``, ``"cc"`` or ``"mir"``. ``None``
@@ -4927,8 +4935,10 @@ class Result:
         # fields keep their value only when every input agrees.
         agg_stats = {}
         for key in results[0]._solver_stats:
-            values = [r._solver_stats.get(key, 0) for r in results]
-            if key == "linear_solver":
+            values = [
+                r._solver_stats.get(key, -1 if key == "klu_ordering" else 0) for r in results
+            ]
+            if key in ("linear_solver", "klu_ordering"):
                 agg_stats[key] = values[0] if all(v == values[0] for v in values) else -1
             else:
                 agg_stats[key] = sum(values)

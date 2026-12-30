@@ -313,8 +313,9 @@ test either way.
 - **The linear solver.** The march picks sparse KLU or a dense LU by the same
   rule as `run()` (see [Linear solver](solvers.md#linear-solver)).
   `force_sparse_linear_solver` and `force_dense_linear_solver` on the
-  Simulator apply here too. `ss.linear_solver` says which ran: `"klu"`,
-  `"dense"` or `"lapack-dense"`. With `jacobian="fd"` on KLU, the march uses a
+  Simulator apply here too, and so does its `klu_ordering`. `ss.linear_solver`
+  says which ran: `"klu"`, `"dense"` or `"lapack-dense"`, and `ss.klu_ordering`
+  the ordering KLU factored in. With `jacobian="fd"` on KLU, the march uses a
   colored difference quotient. `jacobian="jax"` always uses a dense matrix.
   The KINSOL polish and the sensitivity solve always factor dense.
 

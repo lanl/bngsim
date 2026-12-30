@@ -164,11 +164,11 @@ those skip. Two ways to supply it — pick either:
 ```bash
 uv sync --extra dev --group parity   # installs the pinned PyBioNetGen, which
                                      # bundles BNG2.pl + bin/run_network + bin/NFsim
-export BNGPATH=/path/to/BioNetGen-2.9.6   # ...or point at an install you already have
+export BNGPATH=/path/to/BioNetGen-2.9.7   # ...or point at an install you already have
 ```
 
-The `parity` group's PyBioNetGen (0.8.8) bundles BioNetGen 2.9.6, with NFsim
-2.0.2, the release the nightly runs. An older `BNGPATH` gives older networks
+The `parity` group's PyBioNetGen (0.8.9) bundles BioNetGen 2.9.7, with NFsim
+2.0.3, the release the nightly runs. An older `BNGPATH` gives older networks
 than the nightly's references; the NF track (`bng_stoch_run.py --track nf`)
 refuses BioNetGen 2.9.3, whose NFsim is 1.14.3.
 
