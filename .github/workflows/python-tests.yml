@@ -260,6 +260,7 @@ jobs:
           if command -v ccache >/dev/null; then export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache; fi
           uv sync --extra dev --python 3.12
           if command -v ccache >/dev/null; then ccache --show-stats; fi
+          bash ci/date_core_by_build.sh
 
       # libroadrunner's wheel links libpython by name; ubuntu-26.04 has no system
       # 3.12 to satisfy it. See ci/libpython_on_loader_path.sh.

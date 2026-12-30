@@ -71,6 +71,7 @@ jobs:
           uv sync --extra dev --python 3.12
           uv pip install --python .venv/bin/python pip
           uv sync --extra dev --group parity --group pysb --python 3.12
+          bash ci/date_core_by_build.sh
 
       # libroadrunner's wheel links libpython by name; ubuntu-26.04 has no system
       # 3.12 to satisfy it. See ci/libpython_on_loader_path.sh.
