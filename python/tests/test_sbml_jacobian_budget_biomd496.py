@@ -623,17 +623,12 @@ def test_paying_model_solves_faster_on_the_analytical_jacobian(monkeypatch):
         model = bngsim.Model.from_sbml(str(xml))
         kwargs = {"jacobian": jacobian} if jacobian else {}
         sim = bngsim.Simulator(model, method="ode", **kwargs)
-        expect_analytical = jacobian is None
-        assert model._core.analytical_jacobian_complete is expect_analytical, (
-            f"{model_id} attached={model._core.analytical_jacobian_complete} with "
-            f"jacobian={jacobian!r} — this measurement is not comparing what it says"
-        )
         best = float("inf")
         # One warm-up (codegen / first-touch) that is not timed, then best-of-3.
         for rep in range(4):
             model.reset()
             t0 = time.perf_counter()
-            sim.run(
+            result = sim.run(
                 t_span=(0.0, t_end),
                 n_points=n_points,
                 rtol=_RTOL,
@@ -642,6 +637,13 @@ def test_paying_model_solves_faster_on_the_analytical_jacobian(monkeypatch):
             )
             if rep:
                 best = min(best, time.perf_counter() - t0)
+        # What the timed runs used, from their own record: the Simulator may run a
+        # copy of the model, so the model's own flag does not say.
+        used = result.record["backend"]["jacobian"]
+        assert used == ("difference_quotient" if jacobian else "analytical"), (
+            f"{model_id} ran on {used!r} with jacobian={jacobian!r} — this "
+            "measurement is not comparing what it says"
+        )
         return best
 
     analytical_s = _best_run_s(None)

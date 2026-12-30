@@ -562,6 +562,7 @@ def _two_arm(path: str, t_end: float, n_points: int, on_max_step: float | None =
     return out
 
 
+@pytest.mark.previous_engine
 @pytest.mark.skipif(
     not os.path.exists(_rr_model("BIOMD0000000312")), reason="BIOMD0000000312 SBML not present"
 )
