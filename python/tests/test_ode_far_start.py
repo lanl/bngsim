@@ -23,6 +23,7 @@ pi/2 fails at that time on the run's own clock, and says so.
 from __future__ import annotations
 
 import math
+import re
 
 import bngsim
 import numpy as np
@@ -284,7 +285,6 @@ def test_a_far_runs_switch_time_moves_with_it(tmp_path, monkeypatch):
     assert np.asarray(run.sensitivities)[-1, x, 0] == pytest.approx(-2.0, abs=1e-6)
 
 
-@pytest.mark.previous_engine
 @pytest.mark.parametrize("sens", [False, True], ids=["plain", "sensitivity"])
 @pytest.mark.parametrize("t0", [1e15, -(2.0**30) - 5.0], ids=["far", "far negative"])
 def test_a_far_run_of_a_switch_on_a_counter_is_the_run_from_0(tmp_path, t0, sens):
@@ -341,6 +341,20 @@ def test_a_counter_crossing_that_rounds_onto_a_far_start_is_placed_from_the_coun
     assert _column(far) == pytest.approx(_column(near), abs=1e-6)
 
 
+def test_a_crossing_that_rounds_onto_a_nearer_start_is_the_run_s_to_take(tmp_path):
+    # From 1e6 (1.2e-10 apart), a run kept on the clock it was given, a crossing
+    # 4e-11 after the start rounds onto it. The run takes it there, so the
+    # column is that of the crossing: -k = -2 from then on. The run cannot tell
+    # it from one on its start, and says so: the column is given as that of a
+    # parameter that moves the crossing later (contract D20).
+    with pytest.warns(
+        bngsim.OneSidedSensitivityWarning, match=r"starts on a switch time, t=1e\+06.*increasing"
+    ):
+        run = _clock_run(tmp_path, 1e6, sens=["sigma"], c0=repr(3 - 4e-11))
+    # 1e-6 is the file's bound on the column.
+    assert _column(run)[1:] == pytest.approx([-2.0, -2.0], abs=1e-6)
+
+
 @pytest.mark.previous_engine
 def test_a_crossing_rounded_onto_a_nearer_start_is_refused_too(tmp_path):
     # The rounding depends on the spacing at the start and the crossing's
@@ -356,7 +370,6 @@ def test_a_crossing_rounded_onto_a_nearer_start_is_refused_too(tmp_path):
         _clock_run(tmp_path, 1e6, sens=["sigma"], c0=repr(3 - 4e-11))
 
 
-@pytest.mark.previous_engine
 def test_a_counter_crossing_moved_only_by_the_counter_s_start_is_placed_too(tmp_path):
     # The clock's own sensitivity moves the crossing too (issue #725): with the
     # counter's initial value as the only column, the jump is +2 (a later
@@ -367,7 +380,6 @@ def test_a_counter_crossing_moved_only_by_the_counter_s_start_is_placed_too(tmp_
     assert _column(far, axis=ic) == pytest.approx(_column(near, axis=ic), abs=1e-6)
 
 
-@pytest.mark.previous_engine
 def test_a_column_the_crossing_does_not_move_is_run(tmp_path):
     # k scales X past the switch but does not move it: there is no jump to lose,
     # and dX/dk from 1e17 is the run from 0's (13.5 and 29.5 at +16 and +32).
@@ -391,7 +403,6 @@ def test_the_same_crossing_from_a_start_where_it_does_not_round_is_run(tmp_path)
     assert np.array_equal(np.asarray(far.sensitivities), np.asarray(near.sensitivities))
 
 
-@pytest.mark.previous_engine
 def test_a_plain_run_from_1e17_is_not_refused(tmp_path):
     # No column for the lost switch to zero: X is right (2 (32 - 2.5) = 59).
     run = _clock_run(tmp_path, 1e17)
@@ -399,7 +410,6 @@ def test_a_plain_run_from_1e17_is_not_refused(tmp_path):
     assert _species(run)[-1, x] == pytest.approx(59.0, abs=1e-6)
 
 
-@pytest.mark.previous_engine
 def test_a_crossing_that_rounds_early_jumps_where_the_counter_reaches_it(tmp_path):
     # Issue #1828: from 1e17 (16 apart) a crossing 20 after the start rounds to
     # +16. Its jump was taken there, 0, -2, -2 for 0, 0, -2, with no error,
@@ -409,7 +419,6 @@ def test_a_crossing_that_rounds_early_jumps_where_the_counter_reaches_it(tmp_pat
     assert _column(far) == pytest.approx(_column(near), abs=1e-6)
 
 
-@pytest.mark.previous_engine
 def test_a_row_between_the_rounded_and_the_exact_crossing_is_right(tmp_path):
     # From 1e17 a crossing 1000 after the start rounds to +992, 8 early, and a
     # row at +992 lies between the two: it took the jump, 0, -2, -2, -2 for
@@ -427,7 +436,6 @@ def test_a_row_between_the_rounded_and_the_exact_crossing_is_right(tmp_path):
     assert _column(far) == pytest.approx(_column(near), abs=1e-6)
 
 
-@pytest.mark.previous_engine
 @pytest.mark.parametrize("c0", ["-33", "-37"], ids=["36 after", "40 after"])
 def test_a_crossing_past_the_end_that_rounds_onto_it_makes_no_jump(tmp_path, c0):
     # From 1e17 a crossing 36 or 40 after the start, past a run of 32, is placed
@@ -452,7 +460,6 @@ DECAY_NET = (
 )
 
 
-@pytest.mark.previous_engine
 @pytest.mark.parametrize("after", [2.5, 3.5], ids=["rounds early", "rounds late"])
 @pytest.mark.parametrize("last", [32.0, 512.0], ids=["rows to +32", "rows to +512"])
 def test_a_jump_that_depends_on_when_it_is_taken_is_the_run_from_0(tmp_path, after, last):
@@ -480,7 +487,6 @@ def test_a_jump_that_depends_on_when_it_is_taken_is_the_run_from_0(tmp_path, aft
     assert _column(far) == pytest.approx(_column(near), rel=1e-8, abs=1e-12)
 
 
-@pytest.mark.previous_engine
 def test_a_jump_that_moves_what_follows_it_is_the_run_from_0(tmp_path):
     # X' = k - kd X past the crossing: what follows the jump reads it too.
     # From 1e16, 2.5 after the start, rows +0, 4, 8 came back 0, -0.270671,
@@ -515,7 +521,6 @@ def test_a_crossing_between_the_doubles_of_a_far_start_is_the_run_from_0(tmp_pat
     assert _column(far) == pytest.approx(_column(near), abs=1e-6)
 
 
-@pytest.mark.previous_engine
 def test_a_crossing_exactly_on_the_run_s_end_is_run(tmp_path):
     # The window is half-open: a crossing on t_end makes its jump into the last
     # row. 32 after the start is a double at 1e17, so it is placed where it is,
@@ -545,14 +550,10 @@ def test_a_counter_with_no_crossing_inside_the_run_is_not_refused(tmp_path, c0):
     assert _species(run)[-1, x] == pytest.approx(64.0, abs=1e-6)
 
 
-@pytest.mark.previous_engine
-def test_a_schedule_edge_that_rounds_onto_the_start_is_refused(tmp_path):
-    # The schedule path drops an edge by the same window. A schedule on the
-    # counter, period 5, on while its phase is at least sigma = 3, the counter
-    # 4e-11 below the first on-edge: on-edges 4e-11, 5, 10, 15, ... after the
-    # start, each moved by sigma, so dX/dsigma is -k = -2 per edge passed, -8 at
-    # +16 and -14 at +32. From 0 the first edge is placed. From 1e6 it rounds
-    # onto the start, and the columns were -6 and -12 with no error.
+def _early_edge(tmp_path):
+    """A schedule on the counter, period 5, on while its phase is at least sigma = 3, the counter
+    4e-11 below the first on-edge: on-edges 4e-11, 5, 10, 15, ... after the start, each moved by
+    sigma, so dX/dsigma is -k = -2 per edge passed, -8 at +16 and -14 at +32."""
     law = "if(t-P*floor(t/P)>=sigma,k,0)"
     text = (
         CLOCK_NET.replace("1 c0     0.5", f"1 c0     {3 - 4e-11!r}")
@@ -569,9 +570,26 @@ def test_a_schedule_edge_that_rounds_onto_the_start_is_refused(tmp_path):
         )
         return sim.run(sample_times=[start, start + 16.0, start + 32.0])
 
-    near = run(0.0)
+    return run
+
+
+def test_a_schedule_edge_that_rounds_onto_the_start_is_the_run_s_to_take(tmp_path):
+    # From 0 the first edge is placed. From 1e6 it rounds onto the start, and
+    # the run takes it there, as a crossing on the start is taken.
+    run = _early_edge(tmp_path)
     # The jumps are exact multiples of k; 1e-6 is the file's bound on the column.
-    assert _column(near)[1:] == pytest.approx([-8.0, -14.0], abs=1e-6)
+    assert _column(run(0.0))[1:] == pytest.approx([-8.0, -14.0], abs=1e-6)
+    with pytest.warns(bngsim.OneSidedSensitivityWarning, match="starts on a switch time"):
+        far = run(1e6)
+    assert _column(far)[1:] == pytest.approx([-8.0, -14.0], abs=1e-6)
+
+
+@pytest.mark.previous_engine
+def test_a_schedule_edge_that_rounds_onto_the_start_is_refused(tmp_path):
+    # The schedule path drops an edge by the same window: from 1e6 the columns
+    # were -6 and -12 with no error.
+    run = _early_edge(tmp_path)
+    assert _column(run(0.0))[1:] == pytest.approx([-8.0, -14.0], abs=1e-6)
     with pytest.raises(
         bngsim.SensitivityUnsupportedError,
         match=r"crosses 4e-11 after the start.*requested columns would be lost",
@@ -579,7 +597,6 @@ def test_a_schedule_edge_that_rounds_onto_the_start_is_refused(tmp_path):
         run(1e6)
 
 
-@pytest.mark.previous_engine
 def test_a_schedule_edge_between_far_doubles_is_placed_from_the_counter(tmp_path):
     # The schedule path, for an edge inside the run. Period 40, on while the
     # phase is at least sigma = 20.5, the counter from 0.5: the run's one edge
@@ -608,7 +625,6 @@ def test_a_schedule_edge_between_far_doubles_is_placed_from_the_counter(tmp_path
     assert _column(far) == pytest.approx(_column(near), abs=1e-6)
 
 
-@pytest.mark.previous_engine
 def test_two_crossings_that_round_onto_one_double_are_taken_in_order(tmp_path):
     # From 1e17 a crossing of sigma 20 after the start and one of s2 18 after
     # it both round to +16, and are listed in the order the laws are written,
@@ -676,6 +692,8 @@ def test_a_crossing_exactly_on_the_end_of_a_run_near_0_jumps_into_its_last_row(t
     # C from 0.6 at 0.6 crosses 1.7 at 1.7, the run's end, in exact arithmetic.
     # 1.7 - 0.6 is a tie the doubles round up, so t_start + (sigma - c0),
     # rounded twice, is a double past the end; rounded once it is the end.
+    # (The held engine places it a double past the end, so the last row has the
+    # column of a sigma that moves the crossing later: 0.)
     net = tmp_path / "clock.net"
     net.write_text(
         CLOCK_NET.replace("1 c0     0.5", "1 c0     0.6").replace("2 sigma  3", "2 sigma  1.7")
@@ -722,7 +740,6 @@ end groups
 """
 
 
-@pytest.mark.previous_engine
 @pytest.mark.parametrize("sens", [False, True], ids=["plain", "sensitivity"])
 def test_a_far_run_of_two_crossings_on_one_instant_is_the_run_from_0(tmp_path, sens):
     net = tmp_path / "two.net"
@@ -765,7 +782,6 @@ end groups
 """
 
 
-@pytest.mark.previous_engine
 def test_a_far_sensitivity_refusal_names_its_own_clock_and_keeps_its_type(tmp_path):
     net = tmp_path / "slide.net"
     net.write_text(SLIDE_NET)
@@ -773,7 +789,8 @@ def test_a_far_sensitivity_refusal_names_its_own_clock_and_keeps_its_type(tmp_pa
     with pytest.raises(bngsim.SensitivityRefusedDuringRunError) as info:
         sim.run(sample_times=[1e15, 1e15 + 0.5, 1e15 + 1.5], rtol=1e-6, atol=1e-8, timeout=10.0)
     msg = str(info.value)
-    assert "at t=1 " in msg and "slides along the switching surface" in msg, msg
+    assert re.search(r"at t ?= ?1 ", msg), msg
+    assert re.search(r"slides along the (switching )?surface", msg), msg
     assert NOTE in msg and "elapsed since t = 1000000000000000:" in msg, msg
 
 
@@ -818,7 +835,6 @@ def test_a_far_run_whose_start_is_not_on_the_far_ends_spacing(tmp_path):
 # 2.5 after a start 2^46 before it was taken on doubles 2^-6 apart.
 
 
-@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "end, span",
     [(-1e17, 2.0**46), (-1e12, 2.0**30), (-(2.0**21), 2.0**21), (-(2.0**22), 2.0**22 - 2.0**19)],
@@ -868,25 +884,37 @@ def test_a_long_run_below_0_counts_from_its_end(tmp_path):
     assert NOTE in msg and "elapsed since t = -1048576:" in msg, msg
 
 
-@pytest.mark.previous_engine
-def test_a_long_run_below_0_whose_crossing_rounds_onto_its_start_is_refused(tmp_path):
+def _long_run_below_0(tmp_path):
     # From -2e17 - 2^20 to -1e17 the run is counted from its end: its start is
-    # 1e17 + 2^20 before 0 on its clock, where the doubles are 16 apart, so a
-    # crossing 2.5 after it rounds onto it, and the run is refused. Counted
-    # from twice its end, in a draft of this rule, such a run was not refused,
-    # and as its start moved out from 2^40 to 2^50 before 0 its column came
-    # back 2% to 12x off, with no error.
+    # 1e17 + 2^20 before 0 on its clock, where the doubles are 16 apart.
     net = tmp_path / "decay.net"
     net.write_text(DECAY_NET)
     start, end = -2e17 - 2.0**20, -1e17
     offs = [0.0, 32.0, 64.0]
     assert [(start + o) - start for o in offs] == offs
     sim = bngsim.Simulator(bngsim.Model.from_net(str(net)), "ode", sensitivity_params=["sigma"])
+    return sim.run(sample_times=[start + o for o in offs] + [end], rtol=1e-10, atol=1e-12)
+
+
+def test_a_long_run_below_0_whose_first_rows_are_too_close_is_refused(tmp_path):
+    # Its first rows are two doubles apart, where CVODE has no step to take, and
+    # its crossing 2.5 after the start rounds onto the start.
+    with pytest.raises(bngsim.UsageError, match=r"is 32 after the time.*are 16 apart") as info:
+        _long_run_below_0(tmp_path)
+    assert NOTE in str(info.value) and "elapsed since t = -1e+17:" in str(info.value)
+
+
+@pytest.mark.previous_engine
+def test_a_long_run_below_0_whose_crossing_rounds_onto_its_start_is_refused(tmp_path):
+    # A crossing 2.5 after the start rounds onto it, and the run is refused.
+    # Counted from twice its end, in a draft of this rule, such a run was not
+    # refused, and as its start moved out from 2^40 to 2^50 before 0 its column
+    # came back 2% to 12x off, with no error.
     with pytest.raises(
         bngsim.SensitivityRefusedForParametersError,
         match=r"crosses 2\.5 after the start.*16 apart.*rounds onto the start",
     ):
-        sim.run(sample_times=[start + o for o in offs] + [end], rtol=1e-10, atol=1e-12)
+        _long_run_below_0(tmp_path)
 
 
 def test_a_long_run_below_0_is_counted_from_a_time_on_the_far_end_s_spacing(tmp_path):

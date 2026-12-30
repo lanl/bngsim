@@ -17633,7 +17633,7 @@ static void require_steppable_ode_span(const TimeSpec &times) {
 // note saying which time to add, where it names a time: a "t=" or "t = " before
 // a number. A message that names none (an unknown jacobian option) is the one
 // the same request gave nearer 0.
-static std::string on_the_runs_clock(const std::string &what, double origin) {
+std::string on_the_runs_clock(const std::string &what, double origin) {
     bool names_a_time = false;
     for (std::size_t i = what.find('t'); i != std::string::npos && !names_a_time;
          i = what.find('t', i + 1)) {
@@ -17769,8 +17769,26 @@ static double span_of(const TimeSpec &times) {
     return (times.sample_times.empty() ? times.t_end : times.sample_times.back()) - times.t_start;
 }
 
-// A time of a far run's own clock, on the clock that was asked for (see run_held).
-static double moved_back(double t, const std::vector<double> &origins) {
+std::vector<double> onto_own_clock(TimeSpec &times) {
+    std::vector<double> origins;
+    times.sample_times = times.output_times();
+    for (double o = ode_elapsed_clock_origin(times); o != 0.0;
+         o = ode_elapsed_clock_origin(times)) {
+        // See run(): a run that keeps moving is a bug in the origin.
+        if (origins.size() == 4096)
+            throw std::logic_error("CvodeSimulator::run_held: a far run was moved 4096 times "
+                                   "onto its own clock without settling; this is a bug in "
+                                   "ode_elapsed_clock_origin");
+        origins.push_back(o);
+        times.t_start -= o;
+        times.t_end -= o;
+        for (double &x : times.sample_times)
+            x -= o;
+    }
+    return origins;
+}
+
+double moved_back(double t, const std::vector<double> &origins) {
     for (auto o = origins.rbegin(); o != origins.rend(); ++o)
         t += *o;
     return t;
@@ -17834,51 +17852,26 @@ Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts
     Impl::begin_solver_calls();
     const QuietSolverErrors quiet(opts.quiet_solver_errors);
 
-    // A run far from t = 0 is integrated on its own clock where nothing in it
-    // reads the clock, as run() does (issue #1681): here, a plan with no
-    // instant and no stop on a model whose functions do not read the time.
-    // A plan's instants are on the absolute clock, which such a run keeps,
-    // as run() keeps it for a model that reads it.
-    const bool roots_read_time =
-        std::any_of(plan.roots.begin(), plan.roots.end(),
-                    [](const HeldRoot &r) { return !r.reads_state || r.gt_expr != "0"; });
-    if (const double origin = ode_elapsed_clock_origin(times);
-        origin != 0.0 && plan.instants.empty() && plan.stops.empty() && model.n_events() == 0 &&
-        !model.functions_use_time() && !roots_read_time) {
+    // A run far from t = 0 of a model that reads no time is integrated on its
+    // own clock, as run() does it (issue #1681), and its plan is worked out on
+    // that clock (HeldEngine._own_clock): a counter clock's crossing rounds to
+    // the doubles where it is placed, which are 16 apart at 1e17. A failure's
+    // message gets the note that says so in Python (HeldEngine.run_core).
+    if (plan.elapsed && ode_elapsed_clock_origin(times) != 0.0) {
         const std::vector<double> asked = times.output_times();
         TimeSpec elapsed = times;
-        elapsed.sample_times = asked;
-        std::vector<double> origins;
-        for (double o = origin; o != 0.0; o = ode_elapsed_clock_origin(elapsed)) {
-            // See run(): a run that keeps moving is a bug in the origin.
-            if (origins.size() == 4096)
-                throw std::logic_error("CvodeSimulator::run_held: a far run was moved 4096 "
-                                       "times onto its own clock without settling; this is "
-                                       "a bug in ode_elapsed_clock_origin");
-            origins.push_back(o);
-            elapsed.t_start -= o;
-            elapsed.t_end -= o;
-            for (double &x : elapsed.sample_times)
-                x -= o;
-        }
+        const std::vector<double> origins = onto_own_clock(elapsed);
         const auto back = [&origins](double t) { return moved_back(t, origins); };
-        try {
-            Result result = run_held(elapsed, stops_on_own_clock(opts, asked, origins), plan);
-            // The last row is where a stop condition ended the run, if one did between two rows.
-            for (int i = 0; i < result.n_times(); ++i) {
-                const auto k = static_cast<std::size_t>(i);
-                const double t = result.time()[k];
-                result.set_time(i, t == elapsed.sample_times[k] ? asked[k] : back(t));
-            }
-            model.set_current_time(back(model.current_time()));
-            return result;
-        } catch (const SolverFailure &e) {
-            throw SolverFailure(on_the_runs_clock(e.what(), back(0.0)), e.flag_name());
-        } catch (const std::runtime_error &e) {
-            if (typeid(e) != typeid(std::runtime_error))
-                throw;
-            rethrow_on_the_runs_clock(e, back(0.0));
+        Result result = run_held(elapsed, stops_on_own_clock(opts, asked, origins), plan);
+        // The last row is where a stop condition ended the run, if one did between two rows.
+        for (int i = 0; i < result.n_times(); ++i) {
+            const auto k = static_cast<std::size_t>(i);
+            const double t = result.time()[k];
+            result.set_time(i, t == elapsed.sample_times[k] ? asked[k] : back(t));
         }
+        result.move_one_sided_switches(back);
+        model.set_current_time(back(model.current_time()));
+        return result;
     }
 
     const double rtol = (opts.rtol > 0) ? opts.rtol : impl_->rtol;

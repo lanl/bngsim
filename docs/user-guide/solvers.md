@@ -607,20 +607,18 @@ a table function over time, a discontinuity trigger, or any event. Its steps are
 doubles there, with no error. A decay whose rate reads `time()` is 1.8e-3 off
 at `t = 1e12` and off by a factor of 11 at `1e15`. Both runs warn
 `RoundoffStepWarning` (below). Run such a model from near 0, with the offset
-written into the model. SSA and PSA count their own clock from
-a far start for every model.
+written into the model. With a switch or an event in it, such a run raises
+`UsageError` before it starts if a time in it is `1e12` or more from 0 and the
+run is shorter than about 2e-11 of that time: 22 at `1e12`, and 22,000 at
+`1e15`. The clock is then too coarse to place the switch. SSA and PSA count
+their own clock from a far start for every model.
 
-**A switch on a counter clock** (an `if()` on a species with `C' = 1`) is
-placed from the counter, so a far start does not move it. Its stop still sits
-on the run's clock, so from `1e16` on a far run can differ slightly from the
-run from 0. Late switches in a very long run are taken where the clock is
-coarse, and their sensitivities can be badly wrong, or lost, with no error. A
-run whose steps there were too small to move the clock warns
-`RoundoffStepWarning`. A
-sensitivity run is refused with `SensitivityRefusedForParametersError` (a
-`SensitivityUnsupportedError`) if a counter crossing inside the run, which
-moves a requested column, rounds onto the start or past the run's end. A
-column the crossing does not move can still be run alone.
+**A switch on a counter clock** (an `if()` on a species with `C' = 1`) reads no
+clock of the run, so a model that has no other switch or event runs from a far
+start as it does from 0. Late switches in a very long run are taken where the
+clock is coarse, and their sensitivities can be badly wrong, or lost, with no
+error. A run whose steps there were too small to move the clock warns
+`RoundoffStepWarning`.
 
 **A run CVODE cannot step through ends with an error.** CVODE is given no
 largest step unless `max_step=` asks for one, and grows its step up to tenfold

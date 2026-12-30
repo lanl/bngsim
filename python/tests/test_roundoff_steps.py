@@ -201,7 +201,6 @@ def _late_switch(tmp_path: Path, span: float) -> bngsim.Model:
     return bngsim.Model.from_net(str(path))
 
 
-@pytest.mark.previous_engine
 def test_a_run_on_its_own_clock_names_the_spacing_on_that_clock(tmp_path):
     """The late switch reads no clock (its switch is on the counter C, which
     starts at 0.5 wherever the run does), so from 1e15 its run is integrated on

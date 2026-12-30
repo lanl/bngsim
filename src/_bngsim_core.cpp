@@ -2001,6 +2001,19 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("t_end", &bngsim::TimeSpec::t_end)
         .def_readwrite("n_points", &bngsim::TimeSpec::n_points)
         .def_readwrite("sample_times", &bngsim::TimeSpec::sample_times);
+    // Issue #2060: the times of a run far from t = 0 on its own clock, with where that clock
+    // starts, for the plan of a held run; None for a run that is not moved.
+    m.def(
+        "_on_own_clock",
+        [](const bngsim::TimeSpec &times) -> py::object {
+            if (bngsim::ode_elapsed_clock_origin(times) == 0.0)
+                return py::none();
+            bngsim::TimeSpec own = times;
+            const double origin = bngsim::moved_back(0.0, bngsim::onto_own_clock(own));
+            return py::make_tuple(own, origin);
+        },
+        py::arg("times"));
+    m.def("_on_the_runs_clock", &bngsim::on_the_runs_clock, py::arg("message"), py::arg("origin"));
 
     // ─── Result ──────────────────────────────────────────────────────────────
     //
@@ -4333,7 +4346,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("event_roots", &bngsim::HeldPlan::event_roots)
         .def_readwrite("event_meta", &bngsim::HeldPlan::event_meta)
         .def_readwrite("timers", &bngsim::HeldPlan::timers)
-        .def_readwrite("check_timers", &bngsim::HeldPlan::check_timers);
+        .def_readwrite("check_timers", &bngsim::HeldPlan::check_timers)
+        .def_readwrite("elapsed", &bngsim::HeldPlan::elapsed);
 
     // --- SmoothTerm (internal): bngsim._smooth_terms ---
     py::class_<bngsim::SmoothTerm>(

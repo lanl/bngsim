@@ -353,6 +353,8 @@ struct HeldPlan {
     // worked out all the same, and compares the two.
     std::vector<HeldTimer> timers;
     bool check_timers = false;
+    // Whether its times are on the run's own clock (onto_own_clock), of a run far from t = 0.
+    bool elapsed = false;
     HeldRescheduleFn reschedule_fn;
 };
 

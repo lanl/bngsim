@@ -57,6 +57,7 @@ from ._exceptions import (
     SimulationError,
     SimulationTimeout,
     StopConditionMet,
+    UsageError,
 )
 from ._held_plan import (
     OF_A_MARCH,
@@ -103,6 +104,10 @@ _CLOCK_REACHES = (1e-14, 1e-12, 1e-10, 1e-8, 1e-6)
 #: of 1 (:meth:`HeldEngine._past_the_end`): as far as the run looks past a row
 #: (``kHeldTimerNearRow``).
 _PAST_THE_END = 1e-9
+#: Where a run is too far out for its switches and events (contract D2 (a)): from this time on,
+#: with 100 doubles this part of the run or more. CVODES takes a stop that near as reached, and
+#: two instants within 64 are one. Nearer 0 a run of a few doubles is the last of a run in legs.
+_TOO_FAR_OUT = (1e12, 1e-3)
 
 #: The Python-side state of a Model that describes how its rows are reported
 #: and where it stands, carried from the model given to its held copy: the
@@ -499,6 +504,7 @@ class HeldEngine:
         start: Mapping[int, Sequence[float]] | None = None,
         carried: bool = False,
         knows_jump: bool = False,
+        left_at: float | None = None,
     ):
         """The plan of a run over ``(t_start, t_end]`` from ``state``: a
         :class:`bngsim._bngsim_core.HeldPlan`. ``check`` is called as the plan
@@ -524,7 +530,8 @@ class HeldEngine:
         A run that goes on where the last left off, its events carried on
         (``event_carry``), starts its trigger slots where that run left them
         (:meth:`_leg_end`), and its triggers where that run left them true
-        stand true (:meth:`_standing_at`).
+        stand true (:meth:`_standing_at`). ``left_at`` is the time that run
+        ended at, where this one's times are on its own clock (``run_core``).
 
         A plan is worked out once for what it reads (:meth:`_plan_key`) and
         kept: a run that reads the same is given the plan kept."""
@@ -535,7 +542,7 @@ class HeldEngine:
         start = {int(i): tuple(float(v) for v in row) for i, row in (start or {}).items()}
         carried = bool(carried) and bool(columns or n_ic)
         start_jumps = not carried or knows_jump
-        leg_end = self._leg_end(float(t_start), y)
+        leg_end = self._leg_end(float(t_start) if left_at is None else left_at, y)
         left, unwritten, written = leg_end or ({}, frozenset(), frozenset())
         held_now = {k: v for k, v in left.items() if k in self._trigger_slots}
         standing = self._standing_at(float(t_start)) if self._n_events else frozenset()
@@ -1250,11 +1257,12 @@ class HeldEngine:
         # The plan, and a replan in the run, work out what a row on a crossing
         # reads only at the run's rows. Its last row is wherever a stop
         # condition ends it, so with one that is every crossing.
-        self._rows = None if opts.has_stop_check else _Rows(times)
+        own, origin = self._own_clock(times)
+        self._rows = None if opts.has_stop_check else _Rows(own)
         try:
             plan = self.plan(
-                float(times.t_start),
-                self._past_the_end(float(times.t_start), float(times.t_end)),
+                float(own.t_start),
+                self._past_the_end(float(own.t_start), float(own.t_end)),
                 state,
                 check,
                 columns=columns,
@@ -1262,11 +1270,14 @@ class HeldEngine:
                 start=start,
                 carried=self._carries_on(float(times.t_start), opts, columns, ic),
                 knows_jump=self.model._core.pending_sensitivity_seed_end.knows_jump,
+                left_at=float(times.t_start),
             )
             check()
-        except BaseException:
+        except BaseException as e:
             self._rows = None
+            _note_the_runs_clock(e, origin)
             raise
+        plan.elapsed = origin != 0.0
         planned = time.monotonic() - began
         if limit > 0.0:
             opts.timeout_seconds = limit - planned
@@ -1302,9 +1313,13 @@ class HeldEngine:
             raise _timed_out(limit, planned + e.elapsed) from e
         except SimulationError as e:
             said = self._as_the_model_says(e, list(plan.branches))
+            _note_the_runs_clock(said, origin)
             if said is e:
                 raise
             raise said from e
+        except BngsimError as e:
+            _note_the_runs_clock(e, origin)
+            raise
         finally:
             opts.timeout_seconds = limit
             self._rows = None
@@ -1354,6 +1369,19 @@ class HeldEngine:
             if said is e:
                 raise
             raise said from e
+
+    def _own_clock(self, times) -> tuple[Any, float]:
+        """The times a run is planned on, and where their clock starts. A run far from t = 0 of a
+        model that reads no time is integrated on its own clock, and so planned on it: at 1e17
+        the doubles are 16 apart, and a counter clock's crossing would round to one of them. One
+        that reads the time keeps the clock it is given, and is refused where that is too coarse
+        for the instants of its switches and events."""
+        core = self.source._core
+        if not (core.functions_use_time or core.n_events):
+            return _core._on_own_clock(times) or (times, 0.0)
+        if self.has_turns or core.n_events:
+            _refuse_so_far_out(float(times.t_start), float(times.t_end))
+        return times, 0.0
 
     def _past_the_end(self, t_start: float, t_end: float) -> float:
         """The time a run's plan is worked out to. An event's timer that comes to its threshold at
@@ -1715,6 +1743,29 @@ def _plan_reads(core, table, schedule) -> tuple[np.ndarray, bool] | None:
 def _attachment(core) -> list[bool]:
     """Which of ``core``'s parameters follow their expressions, as it is now."""
     return list(core.param_is_expression)
+
+
+def _note_the_runs_clock(e: BaseException, origin: float) -> None:
+    """Adds a note to ``e``, of a run on its own clock that starts at ``origin``
+    (``HeldEngine._own_clock``), where its message names a time: what to add to it."""
+    if origin and isinstance(e, BngsimError) and e.args:
+        e.args = (_core._on_the_runs_clock(str(e.args[0]), origin), *e.args[1:])
+
+
+def _refuse_so_far_out(t0: float, t1: float) -> None:
+    """Refuses a run of a model with a switch or an event on the clock it is given where that is
+    too coarse to place one (:data:`_TOO_FAR_OUT`). From 1e15, where the doubles are 0.125 apart,
+    a switch 5 after the start was one on the start, and a decay it was to end at 5 never began."""
+    span, far = t1 - t0, max(abs(t0), abs(t1))
+    near = 100.0 * math.ulp(1.0) * far
+    if far >= _TOO_FAR_OUT[0] and span > 0.0 and near > _TOO_FAR_OUT[1] * span:
+        raise UsageError(
+            f"This run starts at t = {t0!r} and lasts {span:g}. The doubles there are "
+            f"{math.ulp(far):.3g} apart, and the solver takes two times within {near:.2g} of each "
+            "other as one. That is too coarse to place a switch or an event of this model in so "
+            "short a run. Start the run nearer t = 0, with the offset written into the model.",
+            code="usage.span_out_of_reach",
+        )
 
 
 def _timed_out(limit: float, spent: float) -> SimulationTimeout:
