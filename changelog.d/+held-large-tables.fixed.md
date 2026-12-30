@@ -3,4 +3,4 @@
   the model as one `if()` for each point, each inside the one before. A table of
   5,000 points was refused ("ExprTk compilation failed"), and one of 1,000 took 12 s
   to make a `Simulator` of. The piece is now found by halves, so 5,000 points nest 13
-  deep.
+  deep, and a law past 20,000 characters is differentiated from one reading of it, not nine.

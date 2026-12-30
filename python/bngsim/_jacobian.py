@@ -892,10 +892,33 @@ def _compact_inlined_outcome(expr: str, func_map: dict[str, str]) -> tuple[str |
     predicted = _inlined_length(expr, func_map)
     if predicted is None or predicted <= _INLINE_TEXT_LIMIT:
         return None, True
+    reached: dict[str, str] = {}
+    texts = [expr]
+    while texts:
+        for name in set(_IDENT_RE.findall(texts.pop())) & (func_map.keys() - reached.keys()):
+            reached[name] = func_map[name]
+            texts.append(func_map[name])
+    try:
+        return _compacted(expr, frozenset(reached.items()), predicted, _INLINE_TEXT_LIMIT), True
+    except _Unsettled:
+        return None, False
+
+
+class _Unsettled(Exception):
+    """The work gave up, which it may not another time: :func:`_compacted` keeps no answer."""
+
+
+@functools.lru_cache(maxsize=32)
+def _compacted(
+    expr: str, bodies: frozenset[tuple[str, str]], predicted: int, limit: int
+) -> str | None:
+    """:func:`_compact_inlined_outcome` of a law and the functions it reaches. The last answers are
+    kept: each thing derived from a law asks again, and a table of 400 points took 1.7 s."""
+    func_map = dict(bodies)
     try:
         import sympy as sp
     except ImportError:
-        return None, False
+        raise _Unsettled from None
 
     def symbol_of(name: str):
         alias = _alias_keyword_param(name) if name in _PY_KEYWORD_PARAM_NAMES else name
@@ -920,9 +943,9 @@ def _compact_inlined_outcome(expr: str, func_map: dict[str, str]) -> tuple[str |
     try:
         top = parsed(expr)
     except (RecursionError, Exception):  # noqa: BLE001 - any failure keeps the text path
-        return None, False
+        raise _Unsettled from None
     if top is None:
-        return None, False
+        raise _Unsettled
     # The printed tree, a shared node counted once per use, before printing it.
     size: dict[int, int] = {}
     stack = [(top, False)]
@@ -935,18 +958,16 @@ def _compact_inlined_outcome(expr: str, func_map: dict[str, str]) -> tuple[str |
         else:
             stack.append((node, True))
             stack.extend((a, False) for a in node.args if id(a) not in size)
-    if size[id(top)] * 4 > _INLINE_TEXT_LIMIT:
-        return None, True
+    if size[id(top)] * 4 > limit:
+        return None
     # The law keeps its own form (no derivative rewrites), and is used only where
     # it is much shorter than the text: a law just past the limit whose terms do
     # not collect (BIOMD0000000628, 21,041 characters written out) printed longer
     # than that, and paid the parse and print on top for nothing.
     printed = emit_sympy_exprtk(top, rewrites=False)
     if printed is None:
-        return None, False
-    if 2 * len(printed) > predicted:
-        return None, True
-    return printed, True
+        raise _Unsettled
+    return None if 2 * len(printed) > predicted else printed
 
 
 def rateof_rate_laws(data: dict) -> dict[str, str]:
