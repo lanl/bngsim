@@ -1598,7 +1598,11 @@ def repeated_table_lookups(xml_path: str | Path) -> list[tuple[str, int]]:
     return _repeated_table_lookups(_parse(xml_path))
 
 
-def _tables_beside_zero_point_zero(root: ET.Element | None, backend: str) -> list[str]:
+def _tables_beside_zero_point_zero(
+    root: ET.Element | None, backend: str, version: tuple[int, ...] | None
+) -> list[str]:
+    if version is not None and version >= (2, 9, 7):
+        return []
     return [
         func.get("id", "?")
         for func, text in _table_functions(root, backend)
@@ -1613,13 +1617,15 @@ def tables_beside_zero_point_zero(xml_path: str | Path, backend: str = "nfsim") 
     """The table functions in *xml_path* whose expression holds a ``0.0``
     beside the table's value. Empty when the file cannot be parsed.
 
-    BNG2.pl 2.9.5 to 2.9.7 read each ``tfun()`` as ``0.0`` and write the
+    BNG2.pl 2.9.5 and 2.9.6 read each ``tfun()`` as ``0.0`` and write the
     placeholder back over the first ``0.0`` of the expression. A second
     ``tfun()`` that the first does not sit beside stays ``0.0``:
     ``if(c, tfun(a), tfun(b))`` is written ``if(c,__TFUN_VAL__,0.0)``. A
     ``0.0`` of the model's own that comes first takes the table's place:
     ``max(0.0, tfun(a) - 15)`` is written ``max(__TFUN_VAL__,(0.0-15))``. The
-    file does not say which ``0.0`` is which.
+    file does not say which ``0.0`` is which. BNG2.pl 2.9.7 writes a placeholder
+    for each ``tfun()`` where it stands, so nothing is reported in a file that
+    says 2.9.7 or later wrote it.
 
     The older ``TFUN(counter, "file")`` is written where it stands, but a
     ``0.0`` beside one is reported all the same: a ``tfun()`` in the same
@@ -1629,7 +1635,7 @@ def tables_beside_zero_point_zero(xml_path: str | Path, backend: str = "nfsim") 
     no ``tfun()`` and no stand-in, wrote the placeholder ``__TFUN__VAL__``; a
     ``0.0`` beside that spelling is the model's and is not reported.
     """
-    return _tables_beside_zero_point_zero(_parse(xml_path), backend)
+    return _tables_beside_zero_point_zero(_parse(xml_path), backend, bionetgen_version(xml_path))
 
 
 def _table_parameters(root: ET.Element | None) -> list[str]:
@@ -1648,12 +1654,36 @@ def table_rate_parameters(xml_path: str | Path) -> list[str]:
     Empty when the file cannot be parsed.
 
     A ``tfun()`` written as a rule's rate or as a seed species' amount, with no
-    function around it, is written by BNG2.pl 2.9.5 to 2.9.7 as a parameter of
+    function around it, is written by BNG2.pl 2.9.5 and 2.9.6 as a parameter of
     value 0 whose ``expr`` holds the placeholder (``<Parameter id="_rateLaw1"
     value="0" expr="2*__TFUN_VAL__"/>``, ``_InitialConc1`` for an amount). No
-    table is in the file, and both engines read the 0.
+    table is in the file, and both engines read the 0. BNG2.pl 2.9.7 writes a
+    function in its place, which a rate reads (:func:`function_seed_amounts` for
+    an amount).
     """
     return _table_parameters(_parse(xml_path))
+
+
+def _function_seed_amounts(root: ET.Element | None) -> list[str]:
+    if root is None:
+        return []
+    functions = {f.get("id") for f in root.iter() if _local(f.tag) == "Function"}
+    return [
+        sp.get("name") or "?"
+        for sp in root.iter()
+        if _local(sp.tag) == "Species" and sp.get("concentration") in functions
+    ]
+
+
+def function_seed_amounts(xml_path: str | Path) -> list[str]:
+    """The seed species in *xml_path* whose amount is a function. Empty when the
+    file cannot be parsed.
+
+    BNG2.pl 2.9.7 writes ``A() 2*tfun(...)`` as ``concentration="_InitialConc1"``
+    with a function of that name. Neither engine reads one: NFsim stopped with
+    "Could not find parameter", and RuleMonkey with an undefined symbol.
+    """
+    return _function_seed_amounts(_parse(xml_path))
 
 
 _ONE_TABLE_EACH = (
@@ -1668,6 +1698,7 @@ _LOOSE_ATTRIBUTES = r"""((?:[^>"']|"[^"]*"|'[^']*')*)>"""
 _LOOSE_FUNCTION = re.compile(r"<Function\b" + _LOOSE_ATTRIBUTES)
 _LOOSE_EXPRESSION = re.compile(r"<Expression\b[^>]*>(.*?)</Expression\s*>", re.S)
 _LOOSE_PARAMETER = re.compile(r"<Parameter\b" + _LOOSE_ATTRIBUTES)
+_LOOSE_SPECIES = re.compile(r"<Species\b" + _LOOSE_ATTRIBUTES)
 _LOOSE_ATTRIBUTE = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
 
 
@@ -1679,8 +1710,8 @@ def _loose_attributes(text: str) -> dict[str, str]:
 
 
 def _read_loosely(raw: bytes) -> ET.Element:
-    """The functions and parameters of a file Python's parser refuses, read
-    from its text. NFsim's TinyXML takes files that are not well-formed (an
+    """The functions, parameters and seed species of a file Python's parser
+    refuses, read from its text. NFsim's TinyXML takes files that are not well-formed (an
     ``&`` in the model's name, which BNG2.pl writes as it is; an unquoted
     attribute), so the engine may run what Python cannot read."""
     text = _LOOSE_COMMENT.sub("", raw.decode("utf-8", "replace"))
@@ -1697,6 +1728,8 @@ def _read_loosely(raw: bytes) -> ET.Element:
             ET.SubElement(function, "Expression").text = html.unescape(expression.group(1))
     for attributes in _LOOSE_PARAMETER.findall(text):
         ET.SubElement(root, "Parameter", _loose_attributes(attributes))
+    for attributes in _LOOSE_SPECIES.findall(text):
+        ET.SubElement(root, "Species", _loose_attributes(attributes))
     return root
 
 
@@ -1739,18 +1772,20 @@ def refuse_lost_tables(xml_path: str | Path, backend: str) -> None:
             f"read that table for every call, with no error. {_ONE_TABLE_EACH}, which "
             "NFsim runs."
         )
-    beside = _tables_beside_zero_point_zero(root, backend)
+    beside = _tables_beside_zero_point_zero(root, backend, bionetgen_version(xml_path))
     if beside:
         raise ModelError(
             f"{label} cannot run a table function whose expression holds a 0.0 beside "
             "the table: "
             + ", ".join(f"'{name}'" for name in beside)
-            + ". BNG2.pl writes a tfun() as 0.0 while it reads an expression and puts "
-            "the table back over the first 0.0, so this 0.0 may be a second tfun() "
+            + ". BioNetGen 2.9.5 and 2.9.6 write a tfun() as 0.0 while they read an "
+            "expression and put the table back over the first 0.0, so this 0.0 may be a "
+            "second tfun() "
             "whose table is not in the XML (if(c, tfun(a), tfun(b)) is written "
             "if(c,__TFUN_VAL__,0.0)), or a 0.0 of the model's that has traded places "
-            f"with the table. {_ONE_TABLE_EACH}, and write 0 for a 0.0 of the model's "
-            "own; BNG2.pl writes 0 as given."
+            "with the table. Write the XML with BioNetGen 2.9.7, or keep this version: "
+            f"{_ONE_TABLE_EACH[0].lower()}{_ONE_TABLE_EACH[1:]}, and write 0 for a 0.0 of "
+            "the model's own, which BNG2.pl writes as given."
             + (
                 " On NFsim a function that calls another cannot also read an "
                 "observable, so put an observable such a function reads in a function "
@@ -1770,6 +1805,13 @@ def refuse_lost_tables(xml_path: str | Path, backend: str) -> None:
             "would start at 0. For a rate, put the expression in a function, "
             "f() = 2*tfun(...), and give the rule f(). A seed species' amount cannot "
             "read a table on a network-free run: give it a number."
+        )
+    amounts = _function_seed_amounts(root)
+    if amounts:
+        raise ModelError(
+            f"{label} cannot start a seed species at the value of a function or a table: "
+            + ", ".join(f"'{name}'" for name in amounts)
+            + ". Give it a number or a parameter."
         )
 
 

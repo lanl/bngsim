@@ -335,28 +335,30 @@ def test_the_user_function_rule_is_one_rule(name, user):
 
 @needs_cc
 @pytest.mark.parametrize("law", ["Hill", "Sat"])
-def test_a_steady_state_spends_nothing_on_the_rewrite_functions_row(tmp_path, law):
+def test_a_steady_state_spends_nothing_on_the_rewrite_functions_row(tmp_path, monkeypatch, law):
     """The compiled chain rule answers ratio, the one row a result returns. The
     rewrite function is outside its closure, so it leaves that row at the NaN
     pre-fill, and the dual-number pass, which an unanswered internal row no
     longer starts on its own, does not run for it either. Oracle: the raw block, read at the
     core, where the rewrite function's row is the pre-fill, all NaN; on main
-    the compiled chain rule (Sat) or the dual-number pass (Hill) filled it."""
-    from bngsim._bngsim_core import SteadyStateOptions, find_steady_state
+    the compiled chain rule (Sat) or the dual-number pass (Hill) filled it.
 
-    model = _model(tmp_path, law)
+    The core's result is kept as steady_state() makes it. Its compiled code is
+    for the model it solves, which may be a copy of the one given with more
+    parameters; run on the model given, that code read past the end of the
+    parameters, and a solve in ten came back unconverged."""
+    solved = []
     with contextlib.redirect_stderr(io.StringIO()):
-        sim = bngsim.Simulator(model, "ode")
-        sim._prepare_output_sens_codegen()
-        opts = SteadyStateOptions()
-        opts.method = "integration"
-        opts.jacobian = "auto"
-        if sim._codegen_so_path:
-            opts.codegen_so_path = sim._codegen_so_path
-        if sim._codegen_c_source:
-            opts.codegen_c_source = sim._codegen_c_source
-        opts.sensitivity_params = ["kin", "kdeg"]
-        core = find_steady_state(model._core, opts)
+        sim = bngsim.Simulator(_model(tmp_path, law), "ode")
+        solve = type(sim)._core_steady_state
+
+        def kept(self, model, opts):
+            solved.append(solve(self, model, opts))
+            return solved[-1]
+
+        monkeypatch.setattr(type(sim), "_core_steady_state", kept)
+        sim.steady_state(method="integration", sensitivity_params=["kin", "kdeg"])
+    (core,) = solved
     assert core.converged
     assert core.sens_output_source == "codegen"
     raw = list(core.raw_expression_names)

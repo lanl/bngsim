@@ -4,11 +4,10 @@
 # merged integration in RuleWorld/PyBioNetGen#102. Pin the exact RuleWorld commit
 # that carries that bridge so every machine runs the SAME engine routing: no local
 # checkout, no PR-branch, no PYTHONPATH dance, no reliance on whatever bionetgen
-# happens to be importable. `83ba291` is the v0.8.8 release tag, the first
-# PyBioNetGen to bundle BioNetGen 2.9.6 (with NFsim 2.0.2), the release the
-# nightly compares against. It is `43b09a5`, the previous pin, plus 12 commits:
-# the bundled BioNetGen moved from 2.9.3 to 2.9.6, and model files are parsed
-# without SymPy's string eval.
+# happens to be importable. `ccb23ee` is the v0.8.9 release tag, the first
+# PyBioNetGen to bundle BioNetGen 2.9.7 (with NFsim 2.0.3), the release the
+# nightly compares against. It is `83ba291`, the previous pin and the v0.8.8
+# tag, plus the commit that prepares 0.8.9.
 #
 # Why not the older `5109a46` (the PR #102 merge): that commit carried
 # RuleWorld/PyBioNetGen#109 — under `simulator='bngsim'`, a model whose actions
@@ -16,7 +15,7 @@
 # of raising, so a run could produce legacy output labelled bngsim. PR #111
 # (`d40470ca`) fixed it: strict `simulator='bngsim'` now returns ROUTE_ERROR with
 # the parse reason, and it also made the list-arg grammar Perl-faithful (#110).
-# `43b09a5` was that fix plus the merges after it, and `83ba291` keeps them.
+# `43b09a5` was that fix plus the merges after it, and the release tags keep them.
 #
 # Install notes (PyBioNetGen's setup.py shells out to `pip install numpy` and
 # downloads BNG2.pl at build time, so the build needs pip+setuptools+numpy in the
@@ -40,8 +39,8 @@
 #     bngsim_build_commit, bngsim_install}
 #   * golden.json -> _meta.{bionetgen_commit, bngsim_build_commit} (+ the same
 #     bngsim_backend block under _meta)
-# A machine whose installed commit differs from 83ba291 is using a different
+# A machine whose installed commit differs from ccb23ee is using a different
 # bridge; the engine pre-flight + per-job audit (bngsim_backend.py) will still
 # refuse/flag a run that does not actually exercise bngsim.
 
-bionetgen @ git+https://github.com/RuleWorld/PyBioNetGen.git@83ba291
+bionetgen @ git+https://github.com/RuleWorld/PyBioNetGen.git@ccb23ee
