@@ -105,8 +105,8 @@ def _gone(pid: int) -> bool:
 
 def _until_started(run_with, deadline: float, pidfile: Path):
     """Run ``run_with(deadline)`` until its patched step has started a child
-    and written the child's pid to *pidfile*; return the run, its time and the
-    deadline it had.
+    and written the child's pid to *pidfile* (or, with no child, any text that
+    says it began); return the run, its time and the deadline it had.
 
     On a loaded machine a command can use up its whole deadline before the
     patched step begins: no child is started and the test checks nothing
@@ -121,7 +121,7 @@ def _until_started(run_with, deadline: float, pidfile: Path):
             time.sleep(0.1)
         assert run.returncode == _cli.EXIT_TIMEOUT, (run.returncode, run.stderr)
         deadline *= 2
-    pytest.fail(f"no child's pid was written in three runs: {run.returncode} {run.stderr}")
+    pytest.fail(f"the patched step began in none of three runs: {run.returncode} {run.stderr}")
 
 
 # ─── Each phase ─────────────────────────────────────────────────────────────
@@ -954,26 +954,36 @@ def test_outs_temporary_file_is_made_beside_the_file_it_names(tmp_path, monkeypa
 
 
 def test_a_deadline_during_the_copy_waits_and_says_the_file_was_written(tmp_path):
-    out = tmp_path / "run.csv"
+    folder = tmp_path / "out"
+    folder.mkdir()
+    out = folder / "run.csv"
     out.write_text("old\n")
-    slow = """
+    copying = tmp_path / "copying"
+
+    def run_with(deadline: float):
+        # The copy outlasts the deadline, however late it began.
+        slow = f"""
 import shutil, time
 real = shutil.copyfileobj
 def copy(*a, **k):
-    time.sleep(4)
+    open({str(copying)!r}, "w").write("begun")
+    time.sleep({deadline + 1})
     return real(*a, **k)
 shutil.copyfileobj = copy
 """
-    run, elapsed = _bngsim(
-        "run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", "3", "--json",
-        script=slow,
-    )  # fmt: skip
+        return _bngsim(
+            "run", DECAY, "--t-end", "1", "--out", str(out), "--deadline", str(deadline),
+            "--json", script=slow,
+        )  # fmt: skip
+
+    # A loaded machine can reach the deadline before the copy: that run is repeated.
+    run, _, _ = _until_started(run_with, 3, copying)
     assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
     details = json.loads(run.stderr)["details"]
     assert details["written"] == [str(out)]
     assert out.read_text().startswith("time")
     assert sum(details["phases"].values()) == pytest.approx(details["elapsed"], abs=0.5)
-    assert [p.name for p in tmp_path.iterdir()] == ["run.csv"]
+    assert [p.name for p in folder.iterdir()] == ["run.csv"]
 
 
 @pytest.mark.skipif(shutil.which("cc") is None, reason="no C compiler")
