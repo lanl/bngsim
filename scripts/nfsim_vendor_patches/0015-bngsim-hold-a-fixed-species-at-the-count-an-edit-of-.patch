@@ -1,7 +1,7 @@
-From 6b345622b9d5592ade746f93be3f18d63892e022 Mon Sep 17 00:00:00 2001
+From 086f07d2b1543307d27e3431ae0cafb8b94543a8 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sun, 13 Dec 2026 00:09:59 -0700
-Subject: [PATCH 21/41] bngsim: hold a fixed species at the count an edit of a
+Subject: [PATCH 15/21] bngsim: hold a fixed species at the count an edit of a
  running system sets
 
 Since v2.0.2 upstream holds a fixed ($) species as a species, by its
@@ -23,10 +23,10 @@ t = 1 (lanl/bngsim#2327).
  2 files changed, 17 insertions(+)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index e005aeb0..a1f00185 100644
+index d663ea0..35b415f 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -1520,6 +1520,12 @@ namespace NFcore
+@@ -1542,6 +1542,12 @@ namespace NFcore
  			// True when mol is alive, unbonded, in f's compartment (if named),
  			// and in f's states (comparing each equivalency class as a multiset).
  			bool isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const;
@@ -40,7 +40,7 @@ index e005aeb0..a1f00185 100644
  		protected:
  
 diff --git a/src/NFcore/moleculeType.cpp b/src/NFcore/moleculeType.cpp
-index c96570a5..046a78f7 100644
+index c96570a..046a78f 100644
 --- a/src/NFcore/moleculeType.cpp
 +++ b/src/NFcore/moleculeType.cpp
 @@ -465,6 +465,17 @@ bool MoleculeType::isOfFixedSpecies(Molecule *mol, const FixedSpecies &f) const
@@ -62,5 +62,5 @@ index c96570a5..046a78f7 100644
  {
  	Molecule *m;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

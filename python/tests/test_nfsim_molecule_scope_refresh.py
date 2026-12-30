@@ -10,7 +10,8 @@ on that one molecule, and every other molecule kept the rates it had. NFsim
 marked the function read at a rate law's argument 0 as read with species scope
 whatever its scope, which hid the gap on main. Upstream's fix for the marking
 (RuleWorld/nfsim#174; see ``test_nfsim_mixed_scope_rate_law.py``) would have
-opened it, so bngsim carries a fix for the refresh first.
+opened it, so bngsim carried a fix for the refresh first (upstream since
+v2.0.3).
 
 ``tests/data/nfsim/local_function_molecule_scope_dimer.bngl`` tags one A of
 each homodimer, at ``f(x) = k*Obs_Src*(1+3*Am1(x))``. Each dimer decays at half

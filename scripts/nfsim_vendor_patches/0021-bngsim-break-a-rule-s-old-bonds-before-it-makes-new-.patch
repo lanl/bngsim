@@ -1,8 +1,8 @@
-From bd7178b4d12cfb6f5da2f3ad62db1fb13c057567 Mon Sep 17 00:00:00 2001
+From db043d36d2f988f292b4a97a2e7dfa8c32b4b65a Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Wed, 23 Dec 2026 00:31:53 -0700
-Subject: [PATCH] bngsim: break a rule's old bonds before it makes new ones on
- their sites
+Subject: [PATCH 21/21] bngsim: break a rule's old bonds before it makes new
+ ones on their sites
 
 A rule's changes are applied reactant by reactant, in the order BioNetGen
 lists the operations and by the molecule each is kept on. For
@@ -25,10 +25,10 @@ Signed-off-by: Bill Hlavacek <hlavacek@lanl.gov>
  2 files changed, 50 insertions(+)
 
 diff --git a/src/NFreactions/transformations/transformationSet.cpp b/src/NFreactions/transformations/transformationSet.cpp
-index 6b16710..e6f1fea 100644
+index 9fcbabe..0b747bd 100644
 --- a/src/NFreactions/transformations/transformationSet.cpp
 +++ b/src/NFreactions/transformations/transformationSet.cpp
-@@ -831,12 +831,26 @@ string TransformationSet::transform(MappingSet **mappingSets, bool tracking)
+@@ -833,12 +833,26 @@ string TransformationSet::transform(MappingSet **mappingSets, bool tracking)
  		}
  	}
  
@@ -55,7 +55,7 @@ index 6b16710..e6f1fea 100644
  			if( transformations[r].at(t)->getType()==(int)TransformationFactory::REMOVE )
  			{	// handle deletions
  				Mapping *mapObj = ms->get(t);
-@@ -1793,9 +1807,39 @@ void TransformationSet::finalize()
+@@ -1778,9 +1792,39 @@ void TransformationSet::finalize()
  
  	}
  
@@ -96,10 +96,10 @@ index 6b16710..e6f1fea 100644
  	if (changesComplexMembership) return true;
  	// An unbinding whose two molecules must stay in one complex cannot split
 diff --git a/src/NFreactions/transformations/transformationSet.hh b/src/NFreactions/transformations/transformationSet.hh
-index 0a347da..77b1966 100644
+index 73d9a48..f434190 100644
 --- a/src/NFreactions/transformations/transformationSet.hh
 +++ b/src/NFreactions/transformations/transformationSet.hh
-@@ -523,6 +523,12 @@ namespace NFcore
+@@ -535,6 +535,12 @@ namespace NFcore
  			/*!	keeps track if this set has a symmetric unbinding reaction	*/
  			bool hasSymUnbinding;
  

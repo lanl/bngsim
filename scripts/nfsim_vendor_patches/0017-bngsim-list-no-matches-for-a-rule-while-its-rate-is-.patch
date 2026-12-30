@@ -1,7 +1,7 @@
-From 76e6deb9723b20be2641adb143dd02f646fa8f04 Mon Sep 17 00:00:00 2001
+From 08319dfc3bc1afbd86ef8220b7da1f7ac9ea968c Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Wed, 16 Dec 2026 20:07:35 -0700
-Subject: [PATCH 23/41] bngsim: list no matches for a rule while its rate is 0
+Subject: [PATCH 17/21] bngsim: list no matches for a rule while its rate is 0
 
 bngsim hands NFsim every parameter of a model as one a caller may
 change, so NFsim keeps a rule whose rate is 0 at load, which a later
@@ -36,10 +36,10 @@ their lists as before.
  6 files changed, 99 insertions(+)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index ffc588f9..183de517 100644
+index 8171f01..e12fc60 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -2155,6 +2155,25 @@ namespace NFcore
+@@ -2187,6 +2187,25 @@ namespace NFcore
  			}
  			virtual void remove(Molecule *m, unsigned int reactantPos) = 0;
  
@@ -65,7 +65,7 @@ index ffc588f9..183de517 100644
  			virtual double update_a() = 0;
  			/* Whether this reaction can use a conservative, endpoint-local
  			 * membership refresh after it fires. */
-@@ -2415,6 +2434,17 @@ namespace NFcore
+@@ -2447,6 +2466,17 @@ namespace NFcore
  			unsigned long long deferredFiringUpdateGeneration = 0;
  			bool readsObservable = false;
  
@@ -84,7 +84,7 @@ index ffc588f9..183de517 100644
  
  			/* Used for scanning all reactants and products to infer connectivity
 diff --git a/src/NFcore/moleculeType.cpp b/src/NFcore/moleculeType.cpp
-index 046a78f7..1bc1c82d 100644
+index 046a78f..1bc1c82 100644
 --- a/src/NFcore/moleculeType.cpp
 +++ b/src/NFcore/moleculeType.cpp
 @@ -778,6 +778,8 @@ void MoleculeType::prepareForSimulation()
@@ -142,7 +142,7 @@ index 046a78f7..1bc1c82d 100644
  			(*rxnIter)->remove(m, reactionPositions.at(r));
  			continue;
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index 33e91d12..c0290d93 100755
+index 23c51bd..4554671 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
 @@ -536,6 +536,33 @@ void ReactionClass::resetBaseRateFromSystemParamter() {
@@ -180,10 +180,10 @@ index 33e91d12..c0290d93 100755
  	zeroOrderCompartment = productCompartment;
  	zeroOrderVolumeScaling = productCompartment != 0;
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index 0dd18b10..b64e43cf 100644
+index e273fe5..730ac32 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -2997,6 +2997,11 @@ void System::updateSystemWithNewParameters() {
+@@ -3065,6 +3065,11 @@ void System::updateSystemWithNewParameters() {
  		if (allReactions.at(r)->usesZeroOrderVolumeScaling())
  			allReactions.at(r)->update_a();
  	}
@@ -196,7 +196,7 @@ index 0dd18b10..b64e43cf 100644
  
  	//Update Atot (the total propensity of the system)
 diff --git a/src/NFreactions/reactions/reaction.cpp b/src/NFreactions/reactions/reaction.cpp
-index f3a3e38c..f06a96ad 100644
+index 94bb02c..51ae0bd 100644
 --- a/src/NFreactions/reactions/reaction.cpp
 +++ b/src/NFreactions/reactions/reaction.cpp
 @@ -9,6 +9,7 @@
@@ -207,7 +207,7 @@ index f3a3e38c..f06a96ad 100644
  
  
  using namespace std;
-@@ -617,7 +618,20 @@ void BasicRxnClass::init()
+@@ -659,7 +660,20 @@ void BasicRxnClass::init()
  
  void BasicRxnClass::prepareForSimulation()
  {
@@ -228,7 +228,7 @@ index f3a3e38c..f06a96ad 100644
  }
  
  
-@@ -642,6 +656,8 @@ void BasicRxnClass::prepareForSimulation()
+@@ -684,6 +698,8 @@ void BasicRxnClass::prepareForSimulation()
   */
  bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
  {
@@ -237,7 +237,7 @@ index f3a3e38c..f06a96ad 100644
  	if (system != 0 && system->isProfilingEnabled())
  		system->recordProfileMatchCandidate();
  
-@@ -687,6 +703,8 @@ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
+@@ -729,6 +745,8 @@ bool BasicRxnClass::tryToAdd(Molecule *m, unsigned int reactantPos)
  
  void BasicRxnClass::remove(Molecule *m, unsigned int reactantPos)
  {
@@ -247,10 +247,10 @@ index f3a3e38c..f06a96ad 100644
  	//First a bit of error checking...
  	if(reactantPos<0 || reactantPos>=n_reactants || m==NULL)
 diff --git a/src/NFreactions/reactions/reaction.hh b/src/NFreactions/reactions/reaction.hh
-index c58c915a..5c51ffdb 100644
+index 089e30a..00acd89 100644
 --- a/src/NFreactions/reactions/reaction.hh
 +++ b/src/NFreactions/reactions/reaction.hh
-@@ -64,6 +64,13 @@ namespace NFcore
+@@ -82,6 +82,13 @@ namespace NFcore
  
  			virtual void printFullDetails() const;
  
@@ -265,5 +265,5 @@ index c58c915a..5c51ffdb 100644
  					virtual void pickRuleMonkeyMappingSets(double randNumber) const;
  					virtual double exactRuleMonkey_a();
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

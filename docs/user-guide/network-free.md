@@ -110,6 +110,7 @@ the generated network with `method="ode"` or `method="ssa"`.
 | A function with an argument that reads an observable outside it | runs (below) | runs, except one that reads the same observable through its tag too (below) |
 | A Michaelis-Menten law, or a local function read on one molecule (`A%x()`), on a whole-complex deletion that may match twice in a complex | refused (below) | runs |
 | `MatchOnce` on a reactant the rule acts on that may match twice in a complex | runs | refused (below) |
+| An `include_reactants`, `exclude_reactants`, `include_products` or `exclude_products` filter | runs, except on a Michaelis-Menten rule, or on the products of a `TotalRate` or energy rule (below) | runs, except on a Michaelis-Menten, `TotalRate` or energy rule (below) |
 | A rule of three or more reactants, one of them a pattern whose molecules are joined only by a dot (`F().G()`) | runs | refused when the XML is read (below) |
 | A local function tagged on a molecule the rule does not change, where a complex may hold two such molecules for one place the rule acts | refused (below) | refused (below) |
 | A rate law of two local-function arguments: `f(x,y)`, `fA(x)*fB(y)`, or a `FunctionProduct` | fails when the run starts, except the forms below | runs where it can split the law into a factor for each place a tag sits; refused otherwise (below) |
@@ -301,8 +302,9 @@ reason, an energy rule that:
 - makes or breaks more than one bond, makes or breaks a bond and changes a
   state, or changes two states;
 - closes a ring whose other bonds it writes;
-- is reversible and has include or exclude constraints (the reverse half would
-  need them on its products, which NFsim does not enforce);
+- has a filter on its products (`include_products`, `exclude_products`), or is
+  reversible and has any filter, as the reverse half then needs it on its
+  products (refused when the simulator or session is built);
 - has a reactant molecule that no bond joins to what it changes, such as `E()`
   in `E() + A(s~0) <-> E() + A(s~1)`, or a context more than one bond from what
   it changes;
@@ -428,22 +430,22 @@ matches inside that complex.
 
 NFsim before v2.0.2 lost that count for one shape of rule: a rate that is a
 local function read on one reactant, beside a second reactant the rule does not
-modify. It counted the second reactant once per match, so
-`%x:A(s~0) + E(d!1).E(d!1) -> A(s~1) + E(d!1).E(d!1) f(x)` ran at 2k on
-homodimers and at 3k on a ring of three, with no error, and `nf` refused such a
-rule. v2.0.2 counts it once per complex in the rule's rate, and BNGsim carries a
-fix to the picks NFsim makes when the rule fires, which still worked once per
-match. Where the function differs between molecules, v2.0.2 fired the rule on
-the wrong ones. Where a firing can be turned down, on the first reactant's own
-complex or by an `include_reactants` or `exclude_reactants` filter, it turned
-down a complex that holds more matches more often than its count allows, so the
-rule ran too slowly, under an elementary rate as well: 30 substrates on a
-homodimer catalyst beside one free catalyst turned over at 2/3 of their rate.
-`nf` now runs these rules as the network does on the shapes measured:
-homodimers, rings of three and four, `E(d!+)`, a catalyst written as part of a
-larger complex, a filter on rings of two and three, and a product of two local
-functions beside a third, unmodified reactant. `rm` runs the two-reactant rules
-the same way; it refuses a function rate on three reactants.
+modify. It counted the second reactant once per match, so `%x:A(s~0) +
+E(d!1).E(d!1) -> A(s~1) + E(d!1).E(d!1) f(x)` ran at 2k on homodimers and at 3k
+on a ring of three, with no error, and `nf` refused such a rule. v2.0.2 counts
+it once per complex in the rule's rate, but the picks NFsim made when the rule
+fired still worked once per match, which v2.0.3 fixes. Where the function
+differs between molecules, v2.0.2 fired the rule on the wrong ones. Where a
+firing can be turned down, on the first reactant's own complex or by an
+`include_reactants` or `exclude_reactants` filter, it turned down a complex that
+holds more matches more often than its count allows, so the rule ran too slowly,
+under an elementary rate as well: 30 substrates on a homodimer catalyst beside
+one free catalyst turned over at 2/3 of their rate. `nf` now runs these rules as
+the network does on the shapes measured: homodimers, rings of three and four,
+`E(d!+)`, a catalyst written as part of a larger complex, a filter on rings of
+two and three, and a product of two local functions beside a third, unmodified
+reactant. `rm` runs the two-reactant rules the same way; it refuses a function
+rate on three reactants.
 
 **A local function tagged on a molecule the rule does not change.** BioNetGen's
 network makes one reaction for each place a rule acts, meaning each set of
@@ -562,6 +564,32 @@ so `generate_network` writes the law into the `.net` as an ordinary rate
 constant, and there is no network result to check a network-free run against.
 BNG2.pl also rejects `TotalRate` on saturable, Michaelis-Menten, Hill and
 Arrhenius laws, and on local functions.
+
+**Filters.** `include_reactants`, `exclude_reactants`, `include_products` and
+`exclude_products` are tested when a rule fires: the engine picks reactants,
+works out the products, and drops the firing if a filter excludes either. That
+gives the network's rate wherever the rate is proportional to the reactant
+counts, which holds for a rate constant, a function and a local function. The
+rate laws below would run at the wrong rate, so they are refused:
+
+- *Michaelis-Menten*, on both engines. The substrate a filter excludes still
+  counts in the law, so it saturates the enzyme. With half the substrate
+  excluded, a rule at S = 200 and Km = 50 ran at 60% of its rate. Write the
+  condition in the pattern instead: `S(e,q~0)` for `S(e)` with
+  `exclude_reactants(2,S(q~1))`.
+- *`TotalRate`*, with a filter on the products on `nf` and with any filter on
+  `rm`. The law states the whole rate, and each dropped firing is lost from it.
+  `nf` picks reactants that pass the reactant filters, so those keep the rate.
+- *`Arrhenius`* (energy rules), with a filter on the products on `nf`, which
+  NFsim would leave off the rule, and with any filter on `rm`.
+
+**Michaelis-Menten rules that match several species.** Both engines apply one
+law to all the matches of a rule's patterns. BioNetGen's network writes one
+reaction for each species, each with a law of its own. With two substrate
+species at 100 each and Km = 50, the network runs 1.7 times as fast as either
+engine. `rm` warns about such a rule; `nf` does not. To get the network's
+reading, write a rule for each species. To have the species compete for the
+enzyme, write the mechanism: `S + E <-> SE -> P + E`.
 
 **Deleting a whole complex, and `MatchOnce`.** A rule that deletes a whole
 species without `DeleteMolecules` (`A(d!1).A(d!1) -> 0`, or `M() -> 0` on a

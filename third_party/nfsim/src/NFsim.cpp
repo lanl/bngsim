@@ -257,7 +257,7 @@ int runNFsimMain(int argc, char *argv[])
 {
 
 
-	string versionNumber = "2.0.2";
+	string versionNumber = "2.0.3";
 	cout<<"starting NFsim v"+versionNumber+"..."<<endl<<endl;
 	clock_t start,finish;
 	double time;
@@ -272,6 +272,7 @@ int runNFsimMain(int argc, char *argv[])
 	// tell (#170)
 	int status = 0;
 	map<string,string> argMap;
+	try {
 	if(NFinput::parseArguments(argc, const_cast<const char**>(argv), argMap))
 	{
 		//First, find the arguments that we might use in any situation
@@ -468,6 +469,10 @@ int runNFsimMain(int argc, char *argv[])
     // If we could not successfully parse the parameters, tell the user
 	if(!parsed) {
 		cout<<"   NFsim could not identify what you wanted to do.\n   Try running NFsim with the -help flag for advice."<<endl;
+		status = 1;
+	}
+	} catch (const std::exception &e) {
+		cerr << "Error: " << e.what() << endl;
 		status = 1;
 	}
 

@@ -4,9 +4,8 @@ A rule that makes a molecule of a population type maps its product, when the
 model is read, to the one molecule that carries the type's count. When no seed
 species listed the population, NFsim v2.0.2 printed a hint to add one with a
 count of 0 and called exit(1): the Python process ended, with no exception and
-no output. BioNetGen's network starts such a species at 0. bngsim carries a fix
-(bngsim/carry-unseeded-population in ``scripts/vendor_nfsim.py``) that makes
-the population at 0, as a seed species of count 0 would.
+no output. BioNetGen's network starts such a species at 0, and since v2.0.3 NFsim
+makes the population at 0, as a seed species of count 0 would.
 
 In ``tests/data/nfsim/population_type_without_a_seed_species.bngl`` the 40 PN
 turn into QN, which no seed species lists, at rate kf nE and back at kb nE,

@@ -1,7 +1,7 @@
-From 80b8744b31651c97622e2766ba473a86a949fb61 Mon Sep 17 00:00:00 2001
+From af5787558b3cfe5ce2650317d440f0fe679f2226 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 11:46:35 -0700
-Subject: [PATCH 24/41] bngsim: throw instead of exit(1) at the stops v2.0.2
+Subject: [PATCH 18/21] bngsim: throw instead of exit(1) at the stops v2.0.2
  added that a model can reach
 
 Upstream v2.0.2 adds nine exit(1) calls to the files bngsim vendors.
@@ -29,10 +29,10 @@ which only the command-line program's -rm flag turns on.
  3 files changed, 21 insertions(+), 14 deletions(-)
 
 diff --git a/src/NFcore/energyPattern.cpp b/src/NFcore/energyPattern.cpp
-index 83d16905..28de9d10 100644
+index 2a6a2e5..acc07eb 100644
 --- a/src/NFcore/energyPattern.cpp
 +++ b/src/NFcore/energyPattern.cpp
-@@ -484,10 +484,11 @@ void EnergyFunction::updateEnergiesFromSystem(const System *s) {
+@@ -540,10 +540,11 @@ void EnergyFunction::updateEnergiesFromSystem(const System *s) {
          if (ep.energyEvaluator) {
              const double val = ep.energyEvaluator(params);
              if (!std::isfinite(val)) {
@@ -49,10 +49,10 @@ index 83d16905..28de9d10 100644
              ep.energyValue = val;
          }
 diff --git a/src/NFfunction/compositeFunction.cpp b/src/NFfunction/compositeFunction.cpp
-index 0303cef5..e51a4b57 100644
+index 3d7e22d..217f82f 100644
 --- a/src/NFfunction/compositeFunction.cpp
 +++ b/src/NFfunction/compositeFunction.cpp
-@@ -677,7 +677,7 @@ double CompositeFunction::evaluateOn(Molecule **molList, int *scope, int *curRea
+@@ -734,7 +734,7 @@ double CompositeFunction::evaluateOn(Molecule **molList, int *scope, int *curRea
  			cout<<"Error evaluating composite function: "<<name<<endl;
  			cout<<"This function depends on local functions, but you gave no molecules"<<endl;
  			cout<<"or scope when calling this function.  Time to quit."<<endl;
@@ -62,10 +62,10 @@ index 0303cef5..e51a4b57 100644
  	}
  	
 diff --git a/src/NFreactions/reactions/DORreaction.cpp b/src/NFreactions/reactions/DORreaction.cpp
-index b8375d37..dcd7433b 100644
+index d49fb43..7aef1d8 100644
 --- a/src/NFreactions/reactions/DORreaction.cpp
 +++ b/src/NFreactions/reactions/DORreaction.cpp
-@@ -1022,9 +1022,11 @@ void EnergyRxnClass::resetBaseRateFromSystemParamter()
+@@ -1043,9 +1043,11 @@ void EnergyRxnClass::resetBaseRateFromSystemParamter()
  	if (phiExpression) {
  		const double newPhi = phiExpression();
  		if (!std::isfinite(newPhi)) {
@@ -80,7 +80,7 @@ index b8375d37..dcd7433b 100644
  		}
  		phi = newPhi;
  		changed = true;
-@@ -1032,15 +1034,19 @@ void EnergyRxnClass::resetBaseRateFromSystemParamter()
+@@ -1053,15 +1055,19 @@ void EnergyRxnClass::resetBaseRateFromSystemParamter()
  	if (ea0Expression) {
  		const double newEa0 = ea0Expression();
  		if (!std::isfinite(newEa0)) {
@@ -107,5 +107,5 @@ index b8375d37..dcd7433b 100644
  		if (!this->totalRateFlag) {
  			if (transformationSet->usingSymmetryFactor()) {
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

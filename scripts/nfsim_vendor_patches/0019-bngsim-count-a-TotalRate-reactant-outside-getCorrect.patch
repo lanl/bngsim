@@ -1,7 +1,7 @@
-From f1b27078b31aa34e3f6f6235ca2b9cd4b0052375 Mon Sep 17 00:00:00 2001
+From 89b88e0a418b328026a7c90a6cacf71bef6a5b26 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 18 Dec 2026 15:01:22 -0700
-Subject: [PATCH 28/41] bngsim: count a TotalRate reactant outside
+Subject: [PATCH 19/21] bngsim: count a TotalRate reactant outside
  getCorrectedReactantCount()
 
 v2.0.2 (#199) counts a TotalRate reactant that a reactant filter or a
@@ -20,10 +20,10 @@ counts are the same.
  2 files changed, 55 insertions(+), 31 deletions(-)
 
 diff --git a/src/NFreactions/reactions/reaction.cpp b/src/NFreactions/reactions/reaction.cpp
-index 19ee73a3..2b490b66 100644
+index 51ae0bd..86624a2 100644
 --- a/src/NFreactions/reactions/reaction.cpp
 +++ b/src/NFreactions/reactions/reaction.cpp
-@@ -985,38 +985,11 @@ int BasicRxnClass::getReactantCount(unsigned int reactantIndex) const
+@@ -1023,38 +1023,11 @@ int BasicRxnClass::getReactantCount(unsigned int reactantIndex) const
  }
  
  
@@ -66,7 +66,7 @@ index 19ee73a3..2b490b66 100644
  	// contextCountsPerComplex counts a reactant the rule never transforms once
  	// per complex, which is how BNG counts one.  A MatchOnce reactant is counted
  	// once per match like any other, and fire() thins a pick of it back to once
-@@ -1032,6 +1005,55 @@ int BasicRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
+@@ -1070,6 +1043,55 @@ int BasicRxnClass::getCorrectedReactantCount(unsigned int reactantIndex) const
  			 : reactantLists[reactantIndex]->size();
  }
  
@@ -123,10 +123,10 @@ index 19ee73a3..2b490b66 100644
  {
  	cout<<"BasicRxnClass: "<<name<<endl;
 diff --git a/src/NFreactions/reactions/reaction.hh b/src/NFreactions/reactions/reaction.hh
-index 5c51ffdb..8b5cc11b 100644
+index 00acd89..d6e9023 100644
 --- a/src/NFreactions/reactions/reaction.hh
 +++ b/src/NFreactions/reactions/reaction.hh
-@@ -80,6 +80,8 @@ namespace NFcore
+@@ -98,6 +98,8 @@ namespace NFcore
  		protected:
  			virtual void pickMappingSets(double randNumber) const;
  			bool hasValidTotalRateMatch() const;
@@ -136,5 +136,5 @@ index 5c51ffdb..8b5cc11b 100644
  			// AS-6/22
  			bool connectivityFlag;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

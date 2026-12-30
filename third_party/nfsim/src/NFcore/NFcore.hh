@@ -504,7 +504,7 @@ namespace NFcore
 			Compartment * getDefaultCompartment() const;  // For backwards compatibility
 			void setHasSpeciesCompartmentPatterns(bool val) { hasSpeciesCompartmentPatternsFlag = val; }
 			bool hasSpeciesCompartmentPatterns() const { return hasSpeciesCompartmentPatternsFlag; }
-			/* bngsim: true once a 2-D compartment is added (compartments are added at load) */
+			/* true once a 2-D compartment is added (compartments are added at load) */
 			bool hasSurfaceCompartment() const { return hasSurfaceCompartmentFlag; }
 
 			/* Energy-based BNG (eBNGL) support */
@@ -709,16 +709,16 @@ namespace NFcore
 			void notifyComplexTopologyChanged() { ++complexTopologyGeneration; }
 			void updateComplexCountDependentReactions();
 
-			/* bngsim: the molecule types a complex-scoped local function counts
-			 * (each has such a function among its type-II functions). A firing
-			 * that can join or split complexes refreshes their functions on its
+			/* The molecule types a complex-scoped local function counts (each
+			 * has such a function among its type-II functions). A firing that
+			 * can join or split complexes refreshes their functions on its
 			 * product complexes; see ReactionClass::fire(). Set in
 			 * prepareForSimulation(). */
 			const vector<MoleculeType *> &getComplexScopedTypeIIMoleculeTypes() const {
 				return complexScopedTypeIIMoleculeTypes;
 			}
-			/* bngsim: whether members holds a molecule that carries the value of
-			 * a complex-scoped local function (a type-I molecule of one). On a
+			/* Whether members holds a molecule that carries the value of a
+			 * complex-scoped local function (a type-I molecule of one). On a
 			 * complex that holds none, evaluating such a function sets nothing. */
 			bool holdsComplexScopedFunctionCarrier(const list<Molecule *> &members) const;
 
@@ -766,15 +766,11 @@ namespace NFcore
 			 * just evaluated every local function, and a snapshot restore,
 			 * which calls it, recounts observables without noting a change, so
 			 * the next refresh walks and takes the counts again. */
-			/* bngsim: a rule whose local functions gave a reactant a negative
-			 * rate factor (DORRxnClass::evaluateLocalFunctions). It is refused
-			 * only if the value is still negative once the counts are settled:
-			 * at the end of a refresh of the local functions, which ends each
-			 * firing and begins each step, and at the end of setup. A value
-			 * taken before then may come from a count that is not yet the
-			 * system's, while setup counts molecules one at a time or before a
-			 * firing tops a fixed species back up, and the refresh or setup takes
-			 * it again (noteGlobalLocalFunctionEvaluated). */
+			/* A rule whose local functions gave a reactant a negative rate
+			 * factor (DORRxnClass::evaluateLocalFunctions). It is refused only
+			 * if the value is still negative once the counts are settled: at
+			 * the end of a refresh of the local functions, which ends each
+			 * firing and begins each step, and at the end of setup. */
 			void notePendingNegativeRateFactor(ReactionClass *r) { pendingNegativeRateRxns.push_back(r); }
 			void refusePendingNegativeRateFactors();
 			void resetGlobalLocalFunctionRefresh() {
@@ -1156,8 +1152,8 @@ namespace NFcore
 			//vector <FunctionReference *> functionReferences;
 			vector <GlobalFunction *> globalFunctions;    /*!< container of all global functions available to the system */
 			vector <LocalFunction *> localFunctions;      /*!< container of all local functions available to the system */
-			vector <MoleculeType *> complexScopedTypeIIMoleculeTypes; /*!< bngsim: see getComplexScopedTypeIIMoleculeTypes() */
-			vector <char> carriesComplexScopedFunction; /*!< bngsim: by type ID; see holdsComplexScopedFunctionCarrier() */
+			vector <MoleculeType *> complexScopedTypeIIMoleculeTypes; /*!< see getComplexScopedTypeIIMoleculeTypes() */
+			vector <char> carriesComplexScopedFunction; /*!< by type ID; see holdsComplexScopedFunctionCarrier() */
 			bool hasGlobalDependentLocalFunctions = false;
 			bool globalLocalFunctionsDirty = false;
 			/* bngsim: the counts local functions read (Observable::isReadByLocalFunction),
@@ -1169,7 +1165,7 @@ namespace NFcore
 			bool refreshCountsTaken = false;
 			bool globalLocalFunctionEvaluatedSinceRefresh = false;
 			bool globalLocalFunctionsMustWalk = false;
-			vector <ReactionClass *> pendingNegativeRateRxns;  // bngsim
+			vector <ReactionClass *> pendingNegativeRateRxns;
 			vector <ReactionClass *> necessaryUpdateRxns; /*!< list of all  reactions that need to update propensity after each step*/
 
 			vector <CompositeFunction *> compositeFunctions;
@@ -1191,6 +1187,7 @@ namespace NFcore
 			// protected functions needed only by the system while running a simulation
 			double get_A_tot() const { return a_tot; };
 			double recompute_A_tot();
+			void checkFiniteAtot() const;
 			double getNextRxn();
 			double getMaxCpuTime() const { return max_cpu_time; };
 
@@ -1671,7 +1668,16 @@ namespace NFcore
 
 			/* constructors / deconstuctors */
 			Molecule(MoleculeType * parentMoleculeType, int listId, Compartment * compartment);
+			struct ShadowTag {};
+			Molecule(ShadowTag, MoleculeType * parentMoleculeType, Compartment * compartment);
 			~Molecule();
+
+			static void bindShadow(Molecule *m1, int cIndex1, Molecule *m2, int cIndex2);
+			static void unbindShadow(Molecule *m1, int cIndex);
+			void setShadowComponentState(int cIndex, int stateValue) {
+				if (cIndex >= 0 && cIndex < numOfComponents) component[cIndex] = stateValue;
+			}
+			void setShadowCompartment(Compartment *comp) { compartment = comp; }
 
 			/* basic get functions for name, type, complex, and IDs*/
 			int getMolListId() const { return listId; };
@@ -2136,10 +2142,10 @@ namespace NFcore
 
 			//For DOR reactions
 			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex) = 0;
-			/* bngsim: the rate factors this rule's local functions gave its
-			 * reactants that were negative when taken, read again now the counts
-			 * are settled (System::refusePendingNegativeRateFactors): why the
-			 * first still negative is refused, or empty. Clears the list. */
+			/* The rate factors this rule's local functions gave its reactants
+			 * that were negative when taken, read again now the counts are
+			 * settled (System::refusePendingNegativeRateFactors): why the first
+			 * still negative is refused, or empty. Clears the list. */
 			virtual string takePendingNegativeRateFactors() { return ""; }
 			virtual int getDORreactantPosition() const { cerr<<"Trying to get DOR reactant Position from a reaction that is not of type DOR!"<<endl;
 															cerr<<"this is an internal error, and so I will quit."<<endl; exit(1); return -1; };
@@ -2506,8 +2512,8 @@ namespace NFcore
 			// remember the molecule type of each product molecule a with typeII dependencies
 			vector <MoleculeType *> typeII_products;
 			vector <MoleculeType *>::iterator typeII_iter;
-			/* bngsim: per product complex, whether it holds a molecule that
-			 * carries a complex-scoped local function (see fire()). */
+			/* Per product complex, whether it holds a molecule that carries a
+			 * complex-scoped local function (see fire()). */
 			vector <char> productComplexHoldsCarrier;
 
 			//Used by the reaction class to make sure that it only updates

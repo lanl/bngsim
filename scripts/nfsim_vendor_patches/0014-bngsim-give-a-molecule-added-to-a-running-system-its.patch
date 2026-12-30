@@ -1,7 +1,7 @@
-From 1751f4f0563b20955bfe69f4e07ccf2e725cd2b7 Mon Sep 17 00:00:00 2001
+From ecd27a60b3d192a0e271883e88340649a957b0a6 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Sat, 12 Dec 2026 00:12:55 -0700
-Subject: [PATCH 19/41] bngsim: give a molecule added to a running system its
+Subject: [PATCH 14/21] bngsim: give a molecule added to a running system its
  local-function values
 
 Setup evaluates every local function on every molecule
@@ -42,10 +42,10 @@ System::evaluateLocalFunctionsOnNewComplex(), which gives both.
  3 files changed, 50 insertions(+), 52 deletions(-)
 
 diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
-index 57884df3..084d497e 100644
+index 480f744..d663ea0 100644
 --- a/src/NFcore/NFcore.hh
 +++ b/src/NFcore/NFcore.hh
-@@ -711,6 +711,13 @@ namespace NFcore
+@@ -726,6 +726,13 @@ namespace NFcore
  
  
  			void evaluateAllLocalFunctions();
@@ -60,7 +60,7 @@ index 57884df3..084d497e 100644
  			 * they read has changed; the refresh is deferred to the end of the
  			 * current reaction firing (ruleworld/nfsim#104). */
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index 01b9282f..64825e69 100755
+index 2f4c19f..f361239 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
 @@ -3,6 +3,7 @@
@@ -80,7 +80,7 @@ index 01b9282f..64825e69 100755
  	this->transformationSet->getListOfAddedMolecules(mappingSet,products,traversalLimit);
  
  	// Track molecules that were explicitly mapped by this firing when either
-@@ -1213,50 +1216,18 @@ string ReactionClass::fire(double random_A_number, bool track) {
+@@ -1254,50 +1257,18 @@ string ReactionClass::fire(double random_A_number, bool track) {
  		}
  	}
  
@@ -144,10 +144,10 @@ index 01b9282f..64825e69 100755
  
  	// A system observable that some local function reads may have moved during
 diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
-index adb7ba57..b637f855 100644
+index 64d15cf..e273fe5 100644
 --- a/src/NFcore/system.cpp
 +++ b/src/NFcore/system.cpp
-@@ -1878,14 +1878,9 @@ bool System::replenishFixedSpeciesInFiring() {
+@@ -1922,14 +1922,9 @@ bool System::replenishFixedSpeciesInFiring() {
  				mt->addMoleculeToRunningSystem(fresh);
  				// a free molecule is a complex of its own (#178: guard with useComplex)
  				if (useComplex) addComplexToSpeciesObservables(fresh->getComplex());
@@ -165,7 +165,7 @@ index adb7ba57..b637f855 100644
  				updated = true;
  				current++;
  			}
-@@ -2660,6 +2655,31 @@ void System::refreshDirtyGlobalLocalFunctions() {
+@@ -2737,6 +2732,31 @@ void System::checkFiniteAtot() const {
  }
  
  
@@ -198,5 +198,5 @@ index adb7ba57..b637f855 100644
  
  	//Don't do all the work if we don't actually have to...
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

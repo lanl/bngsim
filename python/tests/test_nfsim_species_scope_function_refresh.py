@@ -7,8 +7,7 @@ only when a molecule the function counts was among the firing's products, and
 the products are the molecules the traversal limit reaches from the reaction
 center. With the counted molecule four links down a chain from the hub, an E
 that left the hub kept the hub's fast rate and an E that bound the hub kept
-its slow rate; NFsim's own ``-utl 50`` gave the right numbers. bngsim carries a
-fix (bngsim/carry-species-scope-refresh in ``scripts/vendor_nfsim.py``): a
+its slow rate; NFsim's own ``-utl 50`` gave the right numbers. In v2.0.3 a
 firing that can join or split complexes, or add or delete a molecule, evaluates
 every such function again on its product complexes.
 

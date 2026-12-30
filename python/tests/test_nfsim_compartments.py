@@ -22,12 +22,12 @@ the XML by BioNetGen 2.9.4 (RuleWorld/bionetgen#348), and four faults found on
 
 v2.0.2 still joined two molecules whose compartments do not touch, where the
 species they sat in did: a molecule in CP inside a PM complex has the species
-compartment PM, which touches EC. bngsim/carry-bond-compartment-adjacency tests
-the two molecules of each bond a rule makes, a moved or created one where the
-rule places it, and each bond a moved molecule keeps
+compartment PM, which touches EC. v2.0.3 tests the two molecules of each bond a
+rule makes, a moved or created one where the rule places it, and each bond a
+moved molecule keeps
 (test_a_bond_joins_only_touching_compartments, test_a_move_keeps_no_bond_across).
 
-What v2.0.2 still runs otherwise than BioNetGen is refused before NFsim loads
+What NFsim still runs otherwise than BioNetGen is refused before NFsim loads
 the model (_network_free_checks.refuse_nfsim_compartment_models; the fixtures'
 headers give both sides):
 

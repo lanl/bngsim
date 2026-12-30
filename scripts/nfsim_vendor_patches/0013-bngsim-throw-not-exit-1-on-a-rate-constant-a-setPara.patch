@@ -1,7 +1,7 @@
-From 699802d1ea7391723d15cdf2a19fdbd2d970adb3 Mon Sep 17 00:00:00 2001
+From 10c25d91573a75dea5fb6d9c7f537e2696700d07 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Fri, 11 Dec 2026 18:13:51 -0700
-Subject: [PATCH 16/41] bngsim: throw, not exit(1), on a rate constant a
+Subject: [PATCH 13/21] bngsim: throw, not exit(1), on a rate constant a
  setParameter makes negative
 
 Since v2.0.2 upstream refuses an elementary rate constant that is
@@ -26,7 +26,7 @@ negative propensity left 430 C at t = 1 where 1000/e = 368 should be.
  1 file changed, 18 insertions(+), 11 deletions(-)
 
 diff --git a/src/NFcore/reactionClass.cpp b/src/NFcore/reactionClass.cpp
-index ef39d9ae..01b9282f 100755
+index a18deb3..2f4c19f 100755
 --- a/src/NFcore/reactionClass.cpp
 +++ b/src/NFcore/reactionClass.cpp
 @@ -4,6 +4,9 @@
@@ -73,5 +73,5 @@ index ef39d9ae..01b9282f 100755
  		if ( transformationSet->usingSymmetryFactor() ) {
  			this->baseRate = transformationSet->getSymmetryFactor() * parameterRate;
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

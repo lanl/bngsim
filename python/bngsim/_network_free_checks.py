@@ -31,14 +31,13 @@ rate. ``test_nfsim_arrhenius.py`` holds every model of
 ``tests/data/nfsim/arrhenius`` that runs to its network's SSA, and writes of
 each kind to the network given the same write. NFsim refuses at load, when
 the run starts, an energy rule its expansion cannot represent: one that adds
-or deletes a molecule,
-makes or breaks two bonds, closes a ring, or has include or exclude
-constraints; an energy pattern more than one bond from the reaction center;
+or deletes a molecule, makes or breaks two bonds, or closes a ring; an energy
+pattern more than one bond from the reaction center;
 and, beside a binding rule, an energy pattern whose molecules are joined only
-by ``.`` (bngsim/carry-refuse-unjoined-energy-pattern, which the expansion
-otherwise left out of the rule's energy change). A rate-law type NFsim does not implement is
-refused here: BNG2.pl writes ``Hill`` into the XML, and NFsim drops such a rule
-with a message only its captured log holds, so the rule never fires.
+by ``.``, which the expansion would leave out of the rule's energy change. A
+rate-law type NFsim does not implement is refused here: BNG2.pl writes ``Hill``
+into the XML, and NFsim drops such a rule with a message only its captured log
+holds, so the rule never fires.
 
 A compartment model runs on NFsim. It was refused (issues #1067 and #519) until
 the vendored NFsim carried upstream's fixes for the faults it was refused for
@@ -47,10 +46,9 @@ pattern compartments, volume factors, created molecules, seed complexes,
 compartment adjacency, MoveConnected, a species-level compartment on a complex
 that spans a membrane, species and molecule transport of bound molecules, and
 zero-order synthesis, and BioNetGen 2.9.4 writes NumberPerQuantityUnit into the
-XML (RuleWorld/bionetgen#348). A carry makes NFsim join two molecules only where
-their compartments touch, as BioNetGen does (bngsim/carry-bond-compartment-
-adjacency). ``test_nfsim_compartments.py`` holds a model of each kind against
-BioNetGen's network.
+XML (RuleWorld/bionetgen#348). Since v2.0.3 NFsim joins two molecules only where
+their compartments touch, as BioNetGen does. ``test_nfsim_compartments.py``
+holds a model of each kind against BioNetGen's network.
 
 A parameter write on a compartment model is refused on NFsim
 (:func:`refuse_nfsim_compartment_param_writes`). BioNetGen 2.9.5 writes each
@@ -471,15 +469,124 @@ def local_functions_on_one_match(xml_path: str | Path) -> list[str]:
     return _unique(out)
 
 
+_REACTANT_FILTERS = ("ListOfIncludeReactants", "ListOfExcludeReactants")
+_PRODUCT_FILTERS = ("ListOfIncludeProducts", "ListOfExcludeProducts")
+
+
+def _filtered_rules(root: ET.Element | None, filters: tuple[str, ...], law: str) -> list[str]:
+    """The names of the rules with one of *filters* whose rate law is of type
+    *law*, or, for ``"TotalRate"``, carries that flag."""
+    if root is None:
+        return []
+
+    def is_law(element: ET.Element) -> bool:
+        if law == "TotalRate":
+            return _truthy_flag(element.get("totalrate"))
+        return element.get("type") == law
+
+    return _unique(
+        [
+            _rule_name(rule)
+            for rule in root.iter()
+            if _local(rule.tag) == "ReactionRule"
+            and any(is_law(element) for element in _children(rule, "RateLaw"))
+            and any(_children(rule, name) for name in filters)
+        ]
+    )
+
+
+_WRITE_THE_FILTER_AS_A_PATTERN = (
+    "Write what the filter asks for in the rule's reactant patterns where they can say it "
+    "(S(e,q~0) for S(e) with exclude_reactants(2,S(q~1)))"
+)
+
+
+def _filtered_rate_laws(root: ET.Element | None, backend: str) -> list[str]:
+    """The ``include_reactants``, ``exclude_reactants``, ``include_products`` and
+    ``exclude_products`` filters in *root* that would give their rule a wrong
+    rate on *backend* (``"nfsim"`` or ``"rulemonkey"``), one text for a message
+    for each kind of rate law.
+
+    Both engines pick reactants by the rule's rate and drop the firing if a
+    filter excludes it. That is the network's rate where the rate is
+    proportional to the reactants' counts, and these are not:
+
+    - A Michaelis-Menten law saturates on every match, those the filter excludes
+      too. With 100 S that pass, 100 that do not and Km = 50, the rule ran at 60%
+      of its rate on either engine.
+    - A ``TotalRate`` law is the rule's whole rate, and a dropped firing is lost
+      from it. NFsim picks reactants its reactant filters let react, so only its
+      product filters do this; RuleMonkey's all do.
+
+    NFsim v2.0.3 also runs an energy rule as if it had no product filter: it
+    splits the rule by context and copies only the reactant filters to the parts.
+    RuleMonkey refuses such a rule itself."""
+    engine = "NFsim" if backend == "nfsim" else "RuleMonkey"
+    every = _REACTANT_FILTERS + _PRODUCT_FILTERS
+    out = []
+    if rules := _filtered_rules(root, every, "MM"):
+        out.append(
+            "an include or exclude filter on a Michaelis-Menten rule: "
+            + ", ".join(f"'{n}'" for n in rules)
+            + f". {engine} counts the molecules the filter excludes in the law, so they "
+            "saturate the enzyme and the rule runs too slowly"
+        )
+    total = _PRODUCT_FILTERS if backend == "nfsim" else every
+    if rules := _filtered_rules(root, total, "TotalRate"):
+        which = (
+            "include_products or exclude_products" if backend == "nfsim" else "include or exclude"
+        )
+        out.append(
+            f"an {which} filter on a TotalRate rule: "
+            + ", ".join(f"'{n}'" for n in rules)
+            + f". {engine} drops a firing the filter excludes, so the rule would run below "
+            "the rate it states. A network run is no way round it: BNG2.pl writes the law of "
+            "a TotalRate rule into a network as an ordinary rate constant"
+        )
+    if backend == "nfsim" and (rules := _filtered_rules(root, _PRODUCT_FILTERS, "Arrhenius")):
+        out.append(
+            "an include_products or exclude_products filter on an Arrhenius (energy) rule: "
+            + ", ".join(f"'{n}'" for n in rules)
+            + ". NFsim would run the rule as if it had no such filter"
+        )
+    return out
+
+
+_USE_THE_NETWORK = (
+    " Or simulate it with method='ode' or method='ssa' on the network BNG2.pl generates."
+)
+
+
+def _filtered_total_rate(wrong: list[str]) -> bool:
+    """Whether *wrong* (:func:`_filtered_rate_laws`) names a ``TotalRate`` rule,
+    for which a network run is not the same model."""
+    return any("filter on a TotalRate rule" in text for text in wrong)
+
+
+def refuse_rulemonkey_filtered_rates(xml_path: str | Path) -> None:
+    """Raise :class:`ModelError` if *xml_path* has a filter on a rule whose rate
+    RuleMonkey would get wrong for it (:func:`_filtered_rate_laws`)."""
+    wrong = _filtered_rate_laws(_parse(xml_path), "rulemonkey")
+    if wrong:
+        raise ModelError(
+            "RuleMonkey (method='rm' / 'nf_exact') cannot run a model with "
+            f"{'; and with '.join(wrong)}. {_WRITE_THE_FILTER_AS_A_PATTERN}."
+            + ("" if _filtered_total_rate(wrong) else _USE_THE_NETWORK)
+        )
+
+
 def refuse_nfsim_rate_laws(xml_path: str | Path) -> None:
     """Raise :class:`ModelError` if *xml_path* has a rule NFsim would run wrong or
     not at all: a rate-law type NFsim does not implement, a reactant counted
     once per complex whose complex may hold two matches of its pattern, under a
-    Michaelis-Menten law or a local function read on one molecule (issue #1525)."""
+    Michaelis-Menten law or a local function read on one molecule (issue #1525),
+    or an include or exclude filter on a rate law NFsim would run wrong with one
+    (:func:`_filtered_rate_laws`)."""
     other = nfsim_unimplemented_rate_laws(xml_path)
     mm_per_complex = mm_rules_counted_per_complex(xml_path)
     one_match = local_functions_on_one_match(xml_path)
-    if not other and not mm_per_complex and not one_match:
+    filtered = _filtered_rate_laws(_parse_or_read_loosely(xml_path), "nfsim")
+    if not (other or mm_per_complex or one_match or filtered):
         return
     label, _ = _BACKENDS["nfsim"]
     parts = []
@@ -513,9 +620,16 @@ def refuse_nfsim_rate_laws(xml_path: str | Path) -> None:
             "takes it at its first embedding where NFsim would take their mean. A function "
             "read on the whole species (%x: before the pattern) runs"
         )
+    if filtered:
+        filtered[-1] += f". {_WRITE_THE_FILTER_AS_A_PATTERN}"
+        parts += filtered
     raise ModelError(
-        f"{label} cannot run a model with {'; and with '.join(parts)}. Simulate it with "
-        "method='ode' or method='ssa' on the network BNG2.pl generates."
+        f"{label} cannot run a model with {'; and with '.join(parts)}."
+        + (
+            ""
+            if _filtered_total_rate(filtered)
+            else " Simulate it with method='ode' or method='ssa' on the network BNG2.pl generates."
+        )
     )
 
 
@@ -1544,6 +1658,9 @@ _LOOSE_ATTRIBUTES = r"""((?:[^>"']|"[^"]*"|'[^']*')*)>"""
 _LOOSE_FUNCTION = re.compile(r"<Function\b" + _LOOSE_ATTRIBUTES)
 _LOOSE_EXPRESSION = re.compile(r"<Expression\b[^>]*>(.*?)</Expression\s*>", re.S)
 _LOOSE_PARAMETER = re.compile(r"<Parameter\b" + _LOOSE_ATTRIBUTES)
+_LOOSE_RULE = re.compile(r"<ReactionRule\b" + _LOOSE_ATTRIBUTES)
+_LOOSE_RATE_LAW = re.compile(r"<RateLaw\b" + _LOOSE_ATTRIBUTES)
+_LOOSE_FILTER = re.compile(r"<(ListOf(?:In|Ex)clude(?:Reactants|Products))\b")
 _LOOSE_ATTRIBUTE = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
 
 
@@ -1555,10 +1672,11 @@ def _loose_attributes(text: str) -> dict[str, str]:
 
 
 def _read_loosely(raw: bytes) -> ET.Element:
-    """The functions and parameters of a file Python's parser refuses, read
-    from its text. NFsim's TinyXML takes files that are not well-formed (an
-    ``&`` in the model's name, which BNG2.pl writes as it is; an unquoted
-    attribute), so the engine may run what Python cannot read."""
+    """The functions and parameters of a file Python's parser refuses, and the
+    rate law and filters of each rule, read from its text. NFsim's TinyXML takes
+    files that are not well-formed (an ``&`` in the model's name, which BNG2.pl
+    writes as it is; an unquoted attribute), so the engine may run what Python
+    cannot read."""
     text = _LOOSE_COMMENT.sub("", raw.decode("utf-8", "replace"))
     root = ET.Element("sbml")
     for opened in _LOOSE_FUNCTION.finditer(text):
@@ -1573,7 +1691,28 @@ def _read_loosely(raw: bytes) -> ET.Element:
             ET.SubElement(function, "Expression").text = html.unescape(expression.group(1))
     for attributes in _LOOSE_PARAMETER.findall(text):
         ET.SubElement(root, "Parameter", _loose_attributes(attributes))
+    for opened in _LOOSE_RULE.finditer(text):
+        rule = ET.SubElement(root, "ReactionRule", _loose_attributes(opened.group(1)))
+        end = text.find("</ReactionRule", opened.end())
+        body = text[opened.end() : end if end >= 0 else len(text)]
+        for attributes in _LOOSE_RATE_LAW.findall(body):
+            ET.SubElement(rule, "RateLaw", _loose_attributes(attributes))
+        for name in _LOOSE_FILTER.findall(body):
+            ET.SubElement(rule, name)
     return root
+
+
+def _parse_or_read_loosely(xml_path: str | Path) -> ET.Element | None:
+    """:func:`_parse`, or :func:`_read_loosely` for a file Python cannot parse,
+    which NFsim may run. ``None`` when the file cannot be read."""
+    try:
+        raw = Path(xml_path).read_bytes()
+    except OSError:
+        return None
+    try:
+        return ET.parse(io.BytesIO(raw)).getroot()
+    except ET.ParseError:
+        return _read_loosely(raw)
 
 
 def refuse_lost_tables(xml_path: str | Path, backend: str) -> None:
