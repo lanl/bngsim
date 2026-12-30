@@ -32,6 +32,7 @@ and rm were handed ``kph = 0`` alone and ran no RP.
 from __future__ import annotations
 
 import math
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Collection, Mapping
 from pathlib import Path
@@ -157,6 +158,25 @@ def _same_to_the_xmls_digits(value: float, written: float) -> bool:
     )
 
 
+#: What reads a number as true or false in a parameter's expression.
+_READS_TRUTH = re.compile(r"\b(?:if|and|or|not)\b|&&|\|\||[!~](?!=)")
+
+
+def _why_apart(text: str) -> str:
+    """What puts a parameter written *text* at two values, and what to do."""
+    if _READS_TRUTH.search(text):
+        return (
+            "BNG2.pl counts a zero written 0.0 as true in a parameter, and BNG2.pl 2.9.4 "
+            "and 2.9.5 give x && y the value of y. Write the zero as 0"
+        )
+    return "Write both files from one model"
+
+
+def _written(name: str, text: str) -> str:
+    # An SBML model has no text for a parameter that is a number.
+    return f"{name!r} ({text})" if text else repr(name)
+
+
 def _reached(start: Collection[str], readers: Mapping[str, list[str]]) -> set[str]:
     """The parameters worked out from one in *start*, at any depth."""
     found: set[str] = set()
@@ -211,20 +231,14 @@ def refuse_parameters_apart(
     alone = left - _reached(left, readers)
     name = next((n for n in texts if n in alone), min(left))
     reads = not texts.keys().isdisjoint(set(_names_in(texts[name])) - {name})
-    worked_out = reads or _number(texts[name]) is None
-    ways = [
-        "BNG2.pl counts a zero written 0.0 as true in a parameter, and BNG2.pl 2.9.4 "
-        "and 2.9.5 give x && y the value of y. Write the zero as 0"
-        if worked_out
-        else "Write both files from one model"
-    ]
+    ways = [_why_apart(texts[name])]
     if settable:
         say = f"say what {name!r} is with Model.set_param"
         if reads:  # a parameter that reads none is not known to be held
             say += f" (force_override=True to keep {loaded[name]:.8g})"
         ways.append(say)
     raise SimulationError(
-        f"parameter {name!r} ({texts[name]}) is {apart[name]:.8g} in the XML, which a "
+        f"parameter {_written(name, texts[name])} is {apart[name]:.8g} in the XML, which a "
         f"network-free run starts from, and {loaded[name]:.8g} in the model, which "
         f"method='ode' and method='ssa' run on. {', or '.join(ways)}."
     )
@@ -315,9 +329,8 @@ def refuse_parameters_read_two_ways(
         f"parameter {name!r} ({texts[name]}) reads a parameter the model has changed, and "
         f"RuleMonkey and the model do not agree on what it is now: {now:.8g} in "
         f"RuleMonkey, which reads it as BNG2.pl does, and {held:.8g} in the model, which "
-        "method='ode' and method='ssa' run on. BNG2.pl counts a zero written 0.0 as true "
-        "in a parameter, and BNG2.pl 2.9.4 and 2.9.5 give x && y the value of y. Write "
-        f"the zero as 0, or say what {name!r} is with Model.set_param "
+        f"method='ode' and method='ssa' run on. {_why_apart(texts[name])}, or say what "
+        f"{name!r} is with Model.set_param "
         f"(force_override=True to keep {held:.8g})."
     )
 

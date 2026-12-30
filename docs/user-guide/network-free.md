@@ -222,7 +222,7 @@ read, with a `ModelError`.
 A network-free run starts from the numbers in the XML, and `method="ode"` and
 `method="ssa"` from the model's. Where the two hold a parameter at different values, to
 the eight digits of the XML, a `method="nf"` or `method="rm"` run is refused with a
-`SimulationError` that names the parameter and both numbers. This happens in two ways:
+`SimulationError` that names the parameter and both numbers. The usual causes:
 
 - **BNG2.pl counts a zero written `0.0` as true in a parameter, and a model read from
   the `.net` does not.** With `x 0.0` and `c 5`, `if(x,c,7)` is 5 in the XML and 7 in the

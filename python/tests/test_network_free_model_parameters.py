@@ -22,7 +22,11 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
-from bngsim._network_free_params import parameter_overrides, xml_parameters
+from bngsim._network_free_params import (
+    parameter_overrides,
+    refuse_parameters_apart,
+    xml_parameters,
+)
 
 DATA = Path(__file__).resolve().parents[2] / "tests" / "data" / "nfsim"
 NET = DATA / "model_parameters.net"
@@ -311,6 +315,32 @@ def test_only_a_way_out_that_works_is_offered(method, tmp_path):
     model = bngsim.Model.from_net(str(APART_NET))
     with pytest.raises(bngsim.SimulationError, match="force_override=True to keep 7"):
         _apart(method, model)
+
+
+@pytest.mark.parametrize(
+    ("net", "xml", "zero"),
+    [("2/7", "2/8", False), ("2*c", "3*c", False), ("(x&&c)*7", "(x&&c)*7", True)],
+)
+@pytest.mark.parametrize("method", METHODS)
+def test_a_zero_is_blamed_only_where_one_can_be(method, net, xml, zero, tmp_path):
+    """``2/7`` is no plain number, and has no zero in it either."""
+    paths = _with_p(tmp_path, net, xml.replace("&", "&amp;"))
+    model = bngsim.Model.from_net(str(paths[0]))
+    with pytest.raises(bngsim.SimulationError, match="parameter 'p'") as refused:
+        _apart(method, model, paths[1])
+    said = str(refused.value)
+    assert ("Write the zero as 0" in said) is zero
+    assert ("Write both files from one model" in said) is not zero
+
+
+def test_a_parameter_with_no_text_is_named_without_it():
+    """An SBML model gives a plain number no expression."""
+    from types import SimpleNamespace
+
+    core = SimpleNamespace(param_names=["k"], param_expressions=[""], param_is_internal=[False])
+    model = SimpleNamespace(_core=core, _loaded_params={"k": 0.1})
+    with pytest.raises(bngsim.SimulationError, match=r"parameter 'k' is 0\.2 in the XML.*files"):
+        refuse_parameters_apart(model, {"k": 0.2}, {})
 
 
 @pytest.mark.parametrize("method", METHODS)
