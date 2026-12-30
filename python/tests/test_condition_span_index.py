@@ -89,9 +89,9 @@ _LONG_LAW = "+".join(f"if(x{i}>0,1,0)" for i in range(60_000))
 
 
 def _timed(fn, *args):
-    began = time.perf_counter()
+    began = time.process_time()
     out = fn(*args)
-    return time.perf_counter() - began, out
+    return time.process_time() - began, out
 
 
 @pytest.mark.parametrize("outside", [False, True])
@@ -101,7 +101,7 @@ def test_a_long_law_is_read_in_time(outside):
     doubling, so about 90 s here; by bisection, under half a second. And the
     answer: every comparison is in a condition, unless one is added outside.
 
-    Timed by the clock, as the other scaling tests here are: pytest-timeout is
+    Timed in processor time, which a busy machine does not add to: pytest-timeout is
     not installed, so a ``timeout`` mark is an unknown mark and holds nothing
     to any time."""
     seconds, found = _timed(_compares_outside_an_if, _LONG_LAW + ("+(y>1)" if outside else ""))

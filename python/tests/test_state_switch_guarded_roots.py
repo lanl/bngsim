@@ -119,9 +119,9 @@ def test_a_branch_holding_many_calls_is_read_once(tmp_path):
     path.write_text(_MANY_CALLS_NET.format(law=f"if(Xo>3,{'+'.join(['k*max(Xo-1,0)'] * n)},2*k)"))
     model = bngsim.Model.from_net(str(path))
     covered = model.time_discontinuity_conditions()
-    began = time.perf_counter()
+    began = time.process_time()
     roots = model._state_switch_roots_beside(covered)
-    elapsed = time.perf_counter() - began
+    elapsed = time.process_time() - began
     assert roots == ("Xo>3", "(Xo-1)<(0)")
     assert model._state_switch_guards_beside(covered) == (
         "",
