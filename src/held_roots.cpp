@@ -409,6 +409,7 @@ void held_lift_surfaces(const HeldSolver &solver, HeldRootRuntime *roots, double
                         const double *x) {
     if (roots == nullptr)
         return;
+    const std::vector<double> nothing(static_cast<std::size_t>(solver.data.model->n_species()));
     std::vector<int> species;
     std::vector<double> gx;
     double gt = 0.0;
@@ -420,7 +421,7 @@ void held_lift_surfaces(const HeldSolver &solver, HeldRootRuntime *roots, double
         const double g = held_eval_root(model, roots, static_cast<int>(r), t, x);
         held_eval_root_grad(model, roots, static_cast<int>(r), t, x, species, gx, gt);
         const double band = held::kHeldRestBand * std::sqrt(static_cast<double>(species.size())) *
-                            held_state_tol_g(0.0, solver.atol, solver.atol_v, x, species, gx);
+                            held_state_tol_g(solver.tolerances(), nothing.data(), species, gx);
         // The residual may be the sum's negative: `0 - N`.
         const double sign = !gx.empty() && gx.front() < 0.0 ? -1.0 : 1.0;
         bool below = false;
@@ -644,8 +645,8 @@ class RestOnSurface {
                   std::vector<double> &branches, double t, double t_prev, double t_end,
                   const double *x)
         : data_(solver.data), model_(*solver.data.model), roots_(roots), branches_(branches),
-          rtol_(solver.rtol), atol_(solver.atol), atol_v_(solver.atol_v), t_(t), t_end_(t_end),
-          horizon_(t_end - t_prev), x_(x), n_(static_cast<std::size_t>(model_.n_species())) {}
+          tol_(solver.tolerances()), t_(t), t_end_(t_end), horizon_(t_end - t_prev), x_(x),
+          n_(static_cast<std::size_t>(model_.n_species())) {}
 
     // Takes up the surface `r`. False where it is none a state can rest on, or its state has not
     // `arrived` there: come within the band of it after it was further off.
@@ -669,7 +670,7 @@ class RestOnSurface {
         if (sp_.empty())
             return false;
         band_ = held::kHeldRestBand * std::sqrt(static_cast<double>(sp_.size())) *
-                held_state_tol_g(rtol_, atol_, atol_v_, x_, sp_, gx_);
+                held_state_tol_g(tol_, x_, sp_, gx_);
         if (!(band_ > 0.0) || !std::isfinite(band_))
             return false;
         if (std::fabs(g_) > band_) {
@@ -811,7 +812,7 @@ class RestOnSurface {
             if (!on && !own_off.empty() && std::isfinite(own_off[i]) && std::isfinite(far_off[i]) &&
                 !(std::fabs(std::fabs(own_off[i] - far_off[i]) - size) <= 0.5 * size))
                 continue;
-            const double unit = rtol_ * std::fabs(x_[i]) + (atol_v_.empty() ? atol_ : atol_v_[i]);
+            const double unit = tol_.at(i, x_[i]);
             if (size * horizon_ > unit && size > largest.size)
                 largest = {static_cast<int>(i), size};
         }
@@ -869,9 +870,7 @@ class RestOnSurface {
     NetworkModel &model_;
     const HeldRootRuntime *roots_;
     std::vector<double> &branches_;
-    const double rtol_;
-    const double atol_;
-    const std::vector<double> &atol_v_;
+    const held::Tolerances tol_;
     const double t_;
     const double t_end_;
     const double horizon_;
@@ -956,15 +955,12 @@ std::string held_slots_text(const std::vector<int> &slots) {
                         "branch_not_unique");
 }
 
-double held_state_tol_g(double rtol, double atol, const std::vector<double> &atol_v,
-                        const double *x, const std::vector<int> &species,
-                        const std::vector<double> &gx) {
+double held_state_tol_g(const held::Tolerances &tol, const double *x,
+                        const std::vector<int> &species, const std::vector<double> &gx) {
     double sum_sq = 0.0;
     for (std::size_t k = 0; k < species.size(); ++k) {
         const int j = species[k];
-        const double atj = atol_v.empty() ? atol : atol_v[static_cast<std::size_t>(j)];
-        const double unit = rtol * std::fabs(x[j]) + atj;
-        const double c = std::fabs(gx[k]) * unit;
+        const double c = std::fabs(gx[k]) * tol.at(static_cast<std::size_t>(j), x[j]);
         sum_sq += c * c;
     }
     return std::sqrt(sum_sq);
@@ -978,12 +974,11 @@ double held_rounding_g(const double *x, const std::vector<int> &species,
     return held::kHeldOnToRounding * terms;
 }
 
-double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
-                       const std::vector<double> &atol_v, const double *x,
+double held_root_tol_g(const HeldRoot &root, const held::Tolerances &tol, const double *x,
                        const std::vector<int> &species, const std::vector<double> &gx) {
     if (!root.reads_state || species.empty())
         return 0.0;
-    return held_state_tol_g(rtol, atol, atol_v, x, species, gx);
+    return held_state_tol_g(tol, x, species, gx);
 }
 
 // The time a held run with roots to find sizes CVODE's first step after a

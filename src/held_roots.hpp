@@ -19,7 +19,22 @@ class HeldComparisons;
 struct HeldSolver;
 namespace held {
 class CrossingSides;
-}
+
+// The tolerances of a run. `each_atol` is by species, empty where one serves for all, and is what
+// `tracking` (issue #213) starts from where that is on.
+struct Tolerances {
+    double rtol = 0.0;
+    double atol = 0.0;
+    const std::vector<double> &each_atol;
+    const AtolTracking &tracking;
+
+    // What the solver's error weight holds a species to at the value `x`.
+    double at(std::size_t species, double x) const {
+        return tolerance_unit(tracking, rtol, each_atol.empty() ? atol : each_atol[species],
+                              species, x);
+    }
+};
+} // namespace held
 
 // ─── The held engine (issues #2052, #2055) ──────────────────────────────────
 //
@@ -482,16 +497,14 @@ std::string held_slots_text(const std::vector<int> &slots);
 [[noreturn]] void held_refuse_columns_on_a_slide(double t, const std::vector<int> &slots);
 [[noreturn]] void held_throw_branch_not_unique(double t, const std::vector<int> &slots);
 // The solver's tolerance band on a residual whose partials in the state are `gx`.
-double held_state_tol_g(double rtol, double atol, const std::vector<double> &atol_v,
-                        const double *x, const std::vector<int> &species,
-                        const std::vector<double> &gx);
+double held_state_tol_g(const held::Tolerances &tol, const double *x,
+                        const std::vector<int> &species, const std::vector<double> &gx);
 // How far from its surface a residual can be and be on it to rounding (kHeldOnToRounding), from its
 // gradient in the species and `others`, the size of the terms that read none of them.
 double held_rounding_g(const double *x, const std::vector<int> &species,
                        const std::vector<double> &gx, double others);
 
-double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
-                       const std::vector<double> &atol_v, const double *x,
+double held_root_tol_g(const HeldRoot &root, const held::Tolerances &tol, const double *x,
                        const std::vector<int> &species, const std::vector<double> &gx);
 double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y, double target,
                               double horizon, double rtol, double atol,

@@ -280,9 +280,8 @@ bool CvodeSimulator::Impl::CvodesIntegrator::came_back(Crossings &c, const RootH
         return false;
     std::vector<double> f(static_cast<std::size_t>(n_));
     Integrator::flows(t, x, f.data());
-    return held::stayed_within(
-        held_state_tol_g(solver_.rtol, solver_.atol, solver_.atol_v, x, g.species, g.gx),
-        g.gt + g.along(f.data()), gap);
+    return held::stayed_within(held_state_tol_g(solver_.tolerances(), x, g.species, g.gx),
+                               g.gt + g.along(f.data()), gap);
 }
 
 // A root that has not been crossed for some time is not taken to be crossed sooner than after
@@ -351,8 +350,7 @@ bool CvodeSimulator::Impl::CvodesIntegrator::goes_on_over(const std::vector<doub
     const auto n = static_cast<std::size_t>(n_);
     for (std::size_t k = 0; k < now.size(); ++k) {
         const std::size_t i = k % n;
-        const double atol = solver_.atol_v.empty() ? solver_.atol : solver_.atol_v[i];
-        const double tolerance = solver_.rtol * std::fabs(x_internal_[i]) + atol;
+        const double tolerance = solver_.tolerances().at(i, x_internal_[i]);
         if (!(std::fabs((now[k] - before[k]) * h) <= held::kHeldNoRestart * tolerance))
             return false;
     }

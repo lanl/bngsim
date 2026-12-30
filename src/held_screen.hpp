@@ -29,6 +29,8 @@ struct HeldSolver {
     const std::vector<double> &atol_v;
     // How many steps in a row may leave the time where it is.
     int max_steps;
+
+    held::Tolerances tolerances() const { return {rtol, atol, atol_v, data.atol_tracking}; }
 };
 
 // The roots of a run, watched step by step. CVODES finds a root whose function has changed

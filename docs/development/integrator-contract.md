@@ -1377,7 +1377,8 @@ tolerances, once the sum has been well above that. The rates it turns off there 
 smaller than the tolerances. `N == 0` is then read as `N <= 0`, and `N != 0` as `N > 0`. A
 guard that something else reads as well, such as an event, the threshold of another
 switch, or a rate that jumps where the sum is 0, changes sides at 0. So does one of a
-model whose sum starts smaller than that and stays so, as a count in moles may.
+model whose sum starts smaller than that and stays so, as a count in moles may. A
+tolerance that tracks each species (`atol="tracking"`) is read at its floor here.
 
 Phase 3.4 (#2051) builds this in the held copy, `bngsim._held`
 ([held branches](held-branches.md)). A projection moves each quantity the

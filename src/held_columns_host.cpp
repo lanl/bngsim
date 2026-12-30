@@ -156,8 +156,8 @@ double CvodeSimulator::Impl::HeldColumnsHost::root_tol_g(int r, const double *x,
                                                          const std::vector<double> &gx) const {
     if (!has_surface(r))
         return 0.0;
-    return held_root_tol_g(roots_->plan->roots[static_cast<std::size_t>(r)], solver_.rtol,
-                           solver_.atol, solver_.atol_v, x, species, gx);
+    return held_root_tol_g(roots_->plan->roots[static_cast<std::size_t>(r)], solver_.tolerances(),
+                           x, species, gx);
 }
 
 // By a difference along each column: the state moves with it, and its parameter.
@@ -319,8 +319,7 @@ held::HeldEventRootTau CvodeSimulator::Impl::HeldColumnsHost::eval_event_root_ta
     const TriggerPartials g = trigger_partials(at, t, x);
     const crossing::Sum gdot =
         crossing::sparse_dot_plus_scaled(g.species, g.gx, f_before, f_scale, f_terms, g.gt);
-    const double tol_g =
-        held_state_tol_g(solver_.rtol, solver_.atol, solver_.atol_v, x, g.species, g.gx);
+    const double tol_g = held_state_tol_g(solver_.tolerances(), x, g.species, g.gx);
     const double to_go = std::fabs(residual) / std::fabs(gdot.value);
     // Where the residual is flat, or stands off 0 though the trigger has just turned.
     const double close = held::kHeldOrderBand * tol_g / std::fabs(gdot.value) +
@@ -354,13 +353,12 @@ bool CvodeSimulator::Impl::HeldColumnsHost::is_the_same(int j, const std::vector
                                                         const std::vector<double> &s_after) const {
     const sunrealtype *atol_s = N_VGetArrayPointer(sens_.abstolS.arr[j]);
     const double band = held::kHeldRestBand * std::sqrt(static_cast<double>(x.size()));
-    const auto within = [&](double before, double after, double atol) {
-        const double size = std::max(std::fabs(before), std::fabs(after));
-        return std::fabs(after - before) <= band * (solver_.rtol * size + atol);
-    };
+    const auto larger = [](double a, double b) { return std::max(std::fabs(a), std::fabs(b)); };
     for (std::size_t i = 0; i < x.size(); ++i) {
-        const double atol = solver_.atol_v.empty() ? solver_.atol : solver_.atol_v[i];
-        if (!within(x[i], x_after[i], atol) || !within(s[i], s_after[i], atol_s[i]))
+        const double of_x = solver_.tolerances().at(i, larger(x[i], x_after[i]));
+        const double of_s = solver_.rtol * larger(s[i], s_after[i]) + atol_s[i];
+        if (!(std::fabs(x_after[i] - x[i]) <= band * of_x) ||
+            !(std::fabs(s_after[i] - s[i]) <= band * of_s))
             return false;
     }
     return true;
@@ -371,9 +369,8 @@ void CvodeSimulator::Impl::HeldColumnsHost::move_by_error(int j, std::vector<dou
     const sunrealtype *atol_s = N_VGetArrayPointer(sens_.abstolS.arr[j]);
     const double band = held::kHeldRestBand * std::sqrt(static_cast<double>(x.size()));
     for (std::size_t i = 0; i < x.size(); ++i) {
-        const double atol = solver_.atol_v.empty() ? solver_.atol : solver_.atol_v[i];
         const double part = band * held::part_of_its_own(i);
-        x[i] += part * (solver_.rtol * std::fabs(x[i]) + atol);
+        x[i] += part * solver_.tolerances().at(i, x[i]);
         s[i] += part * (solver_.rtol * std::fabs(s[i]) + atol_s[i]);
     }
 }
@@ -580,8 +577,7 @@ double CvodeSimulator::Impl::HeldColumnsHost::spread_of_turn(MovedTrigger &trigg
             const auto j = static_cast<std::size_t>(species[k]);
             const std::size_t both = way & k;
             const bool down = ((both ^ (both >> 1) ^ (both >> 2)) & 1U) != 0;
-            const double size = solver_.rtol * std::fabs(x[j]) +
-                                (solver_.atol_v.empty() ? solver_.atol : solver_.atol_v[j]);
+            const double size = solver_.tolerances().at(j, x[j]);
             error[j] = down ? -size : size;
         }
         const std::optional<double> turn = search.find(trigger.moved(error.data(), -1), 1.0, away);

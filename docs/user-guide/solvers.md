@@ -754,6 +754,8 @@ where the solver looks. `ln(max(S, 1e-12))` equals `ln(S)` for every `S` above
 1e-12 and is the cheapest fix. A guard such as `if(S > 0, sqrt(S), 0)` works where
 the law tends to a number as `S` goes to 0. So does `if(S > 0, S*ln(K/S), 0)`, which
 goes to 0, and `if(N > 0, b*S*I/N, 0)` where `N` is a sum that `S` or `I` is part of.
+That last guard turns off when `N` is still a few times `atol` above 0: what is left of a
+population there is the solver's error, and `I/N` would be anything.
 A law that grows without end there has no such number: `if(S > 0, ln(S), 0)`,
 `if(S > 0, k/S, 0)` and `ln(abs(S))` are refused with the code
 `solver.branch_not_finite` when `S` reaches 0.

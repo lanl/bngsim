@@ -34,7 +34,9 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
         double rtol;
         double atol;
         const std::vector<double> &atol_v;
-        CvodeUserData *data = nullptr;
+        CvodeUserData *data;
+
+        held::Tolerances tolerances() const { return {rtol, atol, atol_v, data->atol_tracking}; }
     };
     // `branches` are the values the slots hold. `names` are the columns, for the refusals.
     // `roots` may be null.

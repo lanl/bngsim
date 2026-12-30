@@ -58,8 +58,7 @@ SlidTriggers::Place SlidTriggers::place(const Match &m) const {
     for (const int i : out.own.species)
         x_[static_cast<std::size_t>(i)] =
             model_.species()[static_cast<std::size_t>(i)].concentration;
-    out.tolerance = held_state_tol_g(solver_.rtol, solver_.atol, solver_.atol_v, x_.data(),
-                                     out.own.species, out.own.gx);
+    out.tolerance = held_state_tol_g(solver_.tolerances(), x_.data(), out.own.species, out.own.gx);
     out.size = out.own.size(model_.current_time(), x_.data(), 0.0) + std::fabs(out.own.g);
     out.rounding = held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon() * out.size;
     return out;

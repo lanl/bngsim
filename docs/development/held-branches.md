@@ -145,7 +145,7 @@ flux goes to 0 at least as fast as the sum in each term that reads one of them. 
 sum has been more than twice a band above 0, `held_lift_surfaces` (`src/held_roots.cpp`)
 takes that band from the residual wherever the run reads it, and the guard turns off
 there. The band is the one a run is taken to be at rest within, 4n absolute tolerances
-for n species of weight 1. So `if(N > 0, b*S*I/N, 0)` is 0 from N of about 1e-11 on at the
+for n species of weight 1, and with `atol="tracking"` 4n times the floor. So `if(N > 0, b*S*I/N, 0)` is 0 from N of about 1e-11 on at the
 default tolerances, before `I/N` is noise, and the state goes on through 0 with
 nothing to cross. What jumps there is below the tolerances, so no sensitivity column
 jumps. An `==` or a `!=` on such a surface becomes one-sided, `N <= 0` or `N > 0`: read
