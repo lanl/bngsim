@@ -283,14 +283,33 @@ def table_breaks(node: Node, tables: Mapping[str, TableSpec]) -> tuple[int, ...]
     return breaking_knots(t.method or "linear", t.xs, t.ys)
 
 
+def _by_halves(leaves: Sequence[Node], passed: Callable[[int], Node]) -> Node:
+    """``leaves[i]``, ``i`` the number of the tests ``passed(1)``, ``passed(2)``, ...
+    that hold, each of which holds only where the one before it does. A test of a NaN
+    fails, so there it is ``leaves[0]``.
+
+    The tests are halved: the piece of a table of n points is log2(n) tests deep. With
+    one inside the next, a table of 5000 points was past the depth the parser takes and
+    was refused, and one of 1000 took 12 s to make a Simulator of."""
+
+    def pick(lo: int, hi: int) -> Node:
+        if hi - lo == 1:
+            return leaves[lo]
+        mid = (lo + hi) // 2
+        return If(passed(mid), pick(mid, hi), pick(lo, mid))
+
+    return pick(0, len(leaves))
+
+
 def table_piece(node: Node, at: Node, tables: Mapping[str, TableSpec]) -> Node:
     """The number of the piece a table read is on where its index is ``at``:
     how many of the knots it breaks at that is at or past."""
     _, xs, _, _ = _table_data(node, tables)
-    count: Node = _ZERO
-    for i, j in enumerate(table_breaks(node, tables)):
-        passed = Compare(">=", at, xs[j])
-        count = Arith("+", count, passed) if i else passed
+    breaks = table_breaks(node, tables)
+    count = _by_halves(
+        [Num(str(i)) for i in range(len(breaks) + 1)],
+        lambda i: Compare(">=", at, xs[breaks[i - 1]]),
+    )
     return If(Compare("==", at, at), count, at)
 
 
@@ -585,11 +604,9 @@ class _Build:
                 pieces.append(Arith("+", ys[j], Arith("*", frac, Arith("-", ys[k], ys[j]))))
         if breaks:
             pieces.append(ys[-1])
-        # Highest first, so a b that is not a number falls through to itself.
-        out: Node = _iff(Compare("<", b, Num("0.5")), pieces[0], b)
-        for j in range(1, len(pieces)):
-            out = _iff(Compare(">=", b, Num(f"{j - 0.5}")), pieces[j], out)
-        return out
+        # A b that is not a number passes no test, and falls through to itself.
+        pieces[0] = _iff(Compare("<", b, Num("0.5")), pieces[0], b)
+        return _by_halves(pieces, lambda j: Compare(">=", b, Num(f"{j - 0.5}")))
 
     # ── D8 ──
 

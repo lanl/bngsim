@@ -1,0 +1,6 @@
+- **An ODE run of a model with a table function of thousands of points runs again.**
+  The engine that became the default in this release wrote a table into its copy of
+  the model as one `if()` for each point, each inside the one before. A table of
+  5,000 points was refused ("ExprTk compilation failed"), and one of 1,000 took 12 s
+  to make a `Simulator` of. The piece is now found by halves, so 5,000 points nest 13
+  deep.
