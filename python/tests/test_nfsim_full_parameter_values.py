@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 import os
+import tempfile
 from pathlib import Path
 
 import bngsim
@@ -281,6 +282,31 @@ def test_an_xml_written_again_is_read_again_by_a_session(tmp_path):
         assert session.get_parameter("third") == 1 / 3
         session.step_to(T_END)
         assert session.get_observable_values()[0] == 0
+    finally:
+        session.destroy()
+
+
+def test_the_kept_copy_is_written_again_where_it_is_gone():
+    """The copy NFsim reads is kept between loads in the temporary directory,
+    which a system sweeps: the next load writes it again."""
+    session = bngsim.NfsimSession(str(DATA / "xml_digits.xml"))
+    try:
+        session.initialize(seed=1)
+        # Where the C++ library and Python each look for the directory.
+        folders = {tempfile.gettempdir(), *(os.environ.get(v) for v in ("TMP", "TEMP", "TMPDIR"))}
+        copies = [
+            copy
+            for folder in folders
+            if folder
+            for copy in Path(folder).glob(f"bngsim_paramxml_{os.getpid()}_*.xml")
+        ]
+        assert copies, "no copy with the full values was kept"
+        for copy in copies:
+            copy.unlink(missing_ok=True)  # one folder can be named twice
+        session.initialize(seed=1)
+        assert session.get_parameter("third") == 1 / 3
+        session.step_to(T_END)
+        assert session.get_observable_values()[0] < N0
     finally:
         session.destroy()
 

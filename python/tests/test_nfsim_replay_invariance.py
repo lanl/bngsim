@@ -85,7 +85,8 @@ SEED = 1
 # runs, and tfun_two_calls, tfun_if_branches and tfun_as_rate are refused.
 # 176 of 241 with xml_layout, the model whose XML is rewritten with other line breaks.
 # 177 of 242 with BNG2.pl 2.9.5's XML of rm_param_disagreement, which runs.
-FIXTURES_THAT_RUN = 177
+# 181 of 246 with the four xml_digits fixtures, which run.
+FIXTURES_THAT_RUN = 181
 
 
 def _observables(result) -> np.ndarray:
