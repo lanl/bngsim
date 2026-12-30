@@ -751,6 +751,47 @@ def test_bionetgen_2_9_5_two_tables_in_one_function(tmp_path, split):
     np.testing.assert_allclose(_ode_a(tmp_path / "m.bngl"), exact, rtol=1e-7, atol=1e-9)
 
 
+@pytest.mark.parametrize(
+    ("rate", "table", "factor"),
+    [
+        ("tfun('F.tfun',time)", "_rateLaw1", 1.0),
+        ("2*tfun('F.tfun',time)", "_rateLaw1__tfun0", 2.0),
+    ],
+)
+def test_a_rates_table_takes_new_data_under_any_header(tmp_path, rate, table, factor):
+    """As BioNetGen 2.9.7 writes a table given as a rule's rate. The file it was
+    loaded from, and another with that header, are taken as new data too."""
+    (tmp_path / "m.net").write_text(
+        f"begin functions\n    1 _rateLaw1() {rate}\nend functions\n"
+        "begin species\n    1 A() 0\nend species\n"
+        "begin reactions\n    1 0 1 _rateLaw1 #_R1\nend reactions\n"
+        "begin groups\n    1 Atot 1\nend groups\n",
+        encoding="utf-8",
+    )
+    _tables(tmp_path, {"F": 10.0})
+    (tmp_path / "new.tfun").write_text(_table(20.0, "time", "F"), encoding="utf-8")
+    for file, slope in (("F.tfun", 10.0), ("new.tfun", 20.0)):
+        model = bngsim.Model.from_net(str(tmp_path / "m.net"))
+        assert model.table_function_names == [table]
+        model.add_table_function(table, file=tmp_path / file)
+        np.testing.assert_allclose(_a(model), factor * slope / 2 * T**2, rtol=1e-6)
+
+
+def test_another_functions_table_still_needs_its_header(tmp_path):
+    """Control: a function the modeller named has its header checked."""
+    (tmp_path / "m.net").write_text(
+        "begin functions\n    1 F() 2*tfun('F.tfun',time)\nend functions\n"
+        "begin species\n    1 A() 0\nend species\n"
+        "begin reactions\n    1 0 1 F #_R1\nend reactions\n",
+        encoding="utf-8",
+    )
+    _tables(tmp_path, {"F": 10.0})
+    (tmp_path / "new.tfun").write_text(_table(20.0, "time", "G"), encoding="utf-8")
+    model = bngsim.Model.from_net(str(tmp_path / "m.net"))
+    with pytest.raises(bngsim.ModelError, match="header column 2 'G'"):
+        model.add_table_function("F__tfun0", file=tmp_path / "new.tfun")
+
+
 @pytest.mark.skipif(
     not _FIXED, reason=f"needs BioNetGen 2.9.7 or later; BNG2.pl here is {_VERSION or 'missing'}"
 )

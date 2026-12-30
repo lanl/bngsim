@@ -215,6 +215,7 @@ TableFunction TableFunction::from_file(const std::string &name, const std::strin
                 // wrapper-form tfun (synthetic runtime ID) validate against
                 // the original BNG function name.
                 if (!is_bng2_rate_law_name(expected_header) &&
+                    !is_bng2_rate_law_name(strip_paren_suffix(also_header)) &&
                     strip_paren_suffix(col2) != strip_paren_suffix(expected_header) &&
                     (also_header.empty() ||
                      strip_paren_suffix(col2) != strip_paren_suffix(also_header))) {
