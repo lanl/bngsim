@@ -236,14 +236,17 @@ the eight digits of the XML, a `method="nf"` or `method="rm"` run is refused wit
 Or say what the parameter is: `model.set_param("p", 5)` takes the XML's number, and
 `model.set_param("p", 7, force_override=True)` keeps the model's. Every method then runs
 on it. The second works for a parameter whose expression reads another, as `if(x,c,7)`
-does. NFsim takes neither for a compartment model. Sessions have no model beside the XML
-and run on the XML's numbers.
+does. NFsim takes neither for a compartment model. Sessions have no model beside the
+XML, so nothing is compared. A `RuleMonkeySession` works each parameter out as BNG2.pl
+does. An `NfsimSession` works each out in full from its expression, or reads the whole
+file as written where one of them is not what its expression gives (see
+[Rounding in the XML](../reference/expressions.md)).
 
 After `model.set_param("c", 4)` RuleMonkey, which works parameters out as BNG2.pl does,
 has 4 for `if(x,c,7)`, so the `"rm"` run is refused still. NFsim takes the model's 7.
 
-RuleMonkey reads the parameters in full, as the network does, where the XML has eight
-digits. NFsim reads the eight digits. See
+Both engines run on the parameters in full, as the network does, where the XML has
+eight digits. See
 [rounding in the XML](../reference/expressions.md#rounding-in-the-xml).
 
 Both engines hold a fixed (`$`) species at the count it was seeded with, as

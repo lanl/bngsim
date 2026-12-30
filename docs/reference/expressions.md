@@ -337,10 +337,27 @@ BNG2.pl writes `third 1/3` into the XML as 0.33333333, eight digits.
   functions, energy patterns, Arrhenius rates and derived parameters. So
   `third*3 == 1` is true, and `1-3*third` is 0. `get_parameter("third")` still
   gives 0.33333333, and setting a session's `third` to that number changes nothing.
-- **NFsim** works from the eight digits: there `third*3 == 1` is false, and a small
-  difference between large numbers, such as `(third-2*sixth)*1e9`, can be far off.
+- **NFsim** is loaded with 1/3 too: bngsim works each parameter out from its
+  `expr=` and writes the full value into the copy of the XML that NFsim reads.
+  `get_parameter("third")` gives 1/3 there, and a session's `third` set to
+  0.33333333 runs on that number, as the generated network does with the model's
+  `third` set to it.
 
-The two therefore differ where a model depends on the ninth digit of a parameter.
+Under NFsim these stay on the XML's number:
+
+- A parameter with no `expr=` (an XML written by hand or by another tool).
+- Every parameter of a model that has one whose `expr=` does not give its `value=`
+  back to eight digits, such as the `if(x,c,7)` above. That `value=` is BNG2.pl's
+  reading of it, and bngsim cannot work out its full value. With `a 1/3` and
+  `b if(x,1/3,7)`, both are 0.33333333 in the file and `a == b` there; a full `a`
+  beside that `b` would make it false. So NFsim reads the whole file as written,
+  when it is loaded with no parameter set. That is what an `NfsimSession` does. A
+  `Simulator` holds a model beside the XML and refuses the run where the two
+  disagree on a parameter (see [Network-free simulation](../user-guide/network-free.md)).
+- Every parameter of an XML with an expression bngsim cannot compile.
+
+A compartment's size is a number of its own in the XML, and NFsim reads it as
+written there.
 
 This applies to a `.net` file, a BNG XML file, and the BNG expression you give
 `NfsimSession.evaluate` or `RuleMonkeySession.evaluate`. `ModelBuilder` and SBML

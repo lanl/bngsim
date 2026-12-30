@@ -17,6 +17,11 @@ constants than it ran on before, and than BNG2.pl's ``simulate_nf`` runs it on.
 Compared with the XML's value as printed, a change in the ninth digit would be
 dropped. The model's own values at load (``Model._loaded_params``) are exact.
 
+The eight digits themselves are not this module's to mend. NFsim's wrapper works
+every parameter out from its ``expr=`` for the copy of the XML NFsim reads, with
+an override or with none (``NfsimSimulator::Impl::values_for_load``, issue
+#2516), and RuleMonkey reads the expressions itself.
+
 Only the parameters the XML declares are pushed: a backend refuses a name it
 does not have. When the XML cannot be read, which those are is not known, and a
 run that changed any is refused rather than run on the XML's values.

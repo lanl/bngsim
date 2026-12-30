@@ -166,6 +166,14 @@ class TempXmlFile {
 // source) is added to `*rounded` when given, on the returns that publish
 // `*applied`: on an error nothing was rounded, and the engine truncates.
 //
+// `written`, when given, holds each parameter's number as the XML the engine
+// alone would read has it, where `param_value_overlay` holds the same
+// parameters worked out in full (an XML's `value=` has eight digits). An amount
+// that is not whole in full and is the whole count it rounds to in that file
+// (`f*N` with f 0.57 and N 100: 56.99999999999999, written 57) is written as
+// that count and is not one of `*rounded`: nothing the engine alone reads was
+// rounded, and it starts from the same count.
+//
 // Returns the temp path if any concentration was rewritten; std::nullopt if the
 // copy would be byte-identical to the source (caller then loads the original and
 // pays no temp-file cost) or on any error (fail-safe: legacy truncation stands).
@@ -175,7 +183,8 @@ write_seed_rounded_xml(const std::string &src_xml_path,
                        const std::unordered_map<std::string, double> &param_value_overlay = {},
                        const std::unordered_map<std::string, double> &species_amount_overlay = {},
                        std::vector<std::string> *applied = nullptr,
-                       std::vector<RoundedSeed> *rounded = nullptr) {
+                       std::vector<RoundedSeed> *rounded = nullptr,
+                       const std::unordered_map<std::string, double> *written = nullptr) {
     namespace fs = std::filesystem;
     try {
         const auto text = xmltags::read_file(src_xml_path);
@@ -239,7 +248,17 @@ write_seed_rounded_xml(const std::string &src_xml_path,
                 } else if (auto value =
                                detail::resolve_token(tok, param_value_overlay, xml_values)) {
                     if (std::floor(*value) != *value) {
-                        note_rounded(tag, *value, false);
+                        // The count the file itself holds for this parameter.
+                        bool the_files_count = false;
+                        if (written != nullptr) {
+                            const auto as_written = written->find(detail::trim(tok));
+                            the_files_count = as_written != written->end() &&
+                                              as_written->second ==
+                                                  static_cast<double>(round_half_up_count(*value));
+                        }
+                        if (!the_files_count) {
+                            note_rounded(tag, *value, false);
+                        }
                         edits.push_back(
                             xmltags::set_value(*conc, std::to_string(round_half_up_count(*value))));
                     }
