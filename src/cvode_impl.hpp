@@ -1102,7 +1102,11 @@ struct HeldRestartLimit {
 
 // Format a double the way a diagnostic wants it: enough digits to see that a
 // concentration is -1.2e-09 rather than "0", without printf's 6-digit padding.
+// A NaN is "nan" whatever its sign bit, which means nothing: glibc prints the one
+// x86 answers for log(-1) as "-nan", and macOS prints "nan".
 inline std::string diag_number(double v) {
+    if (std::isnan(v))
+        return "nan";
     std::ostringstream os;
     os << std::setprecision(6) << v;
     return os.str();
