@@ -7,7 +7,7 @@ characters, past the limit for one law, so the model ran on the finite-differenc
 Jacobian. The held engine's copy of it, with the pulse's conditions as flags, is
 17.8 thousand, just under. So it was derived, and its Jacobian was one C function
 of 11 MB: a first result took 34 s and 12 GB under MIR, and 24 s and 2.4 GB under
-cc. The finite-difference Jacobian takes as many steps, and 2.5 s and 0.3 GB.
+cc. With jacobian="fd" it takes as many steps, and 2.5 s and 0.3 GB.
 """
 
 from __future__ import annotations

@@ -3824,8 +3824,9 @@ _FD_COSTLY_SPECIES = 2000
 # the held engine BIOMD0000000628's one shared function is just under that limit,
 # and 46 observables in each of its rate laws gave 26 million characters and an
 # 11 MB C function: 12 GB and 34 s to a first result under MIR, 2.4 GB and 24 s
-# under cc, where the finite-difference Jacobian needs 0.3 GB and 2.5 s and takes
-# as many steps.
+# under cc, where jacobian="fd" needs 0.3 GB and 2.5 s and takes as many steps.
+# With this limit the default needs 0.3 GB and 6 s, the time to derive up to it
+# included. A sensitivity run derives J*yS on its own and has no such limit.
 # It is the only model past this limit of the 1,286 of BioModels that build, on
 # either engine, and of 1,237 .net files. The next longest are BIOMD0000000505
 # and 506, at 2.5 million.
@@ -4746,7 +4747,8 @@ def attach_functional_jacobian(core) -> bool:
                     logger.debug("analytical Jacobian: reaction %d declined", rxn["rxn_idx"])
                     return False
                 derived[key] = terms
-                # Once a law, as the codegen prints it, not once a reaction.
+                # Once a law, as the codegen prints an SBML model's, not once a
+                # reaction. (It prints a per-observable law's for each reaction.)
                 text_length += sum(len(expr) for _wrt, expr in terms)
                 if text_length > text_limit:
                     if record is not None and _budget_cuts() == cuts_before:
@@ -4826,7 +4828,7 @@ def _decline_written_out(rate_expr: str | None, written_out: int, n_species: int
     if rate_expr is None:
         kind = "derivatives_too_long"
         reason = (
-            f"the derivatives of its rate laws came to {written_out:,} characters, "
+            f"the derivatives of its rate laws come to at least {written_out:,} characters, "
             "past the limit, and compiling them would take more time and memory than "
             "they save (set BNGSIM_JAC_DERIV_BUDGET_S=inf to keep them anyway)"
         )
