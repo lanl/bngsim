@@ -216,14 +216,20 @@ def drop_added_rows(core: Any, n_grid: int, lead: int, trail: int) -> None:
     one at the last firing's time, and it stays, however many rows there
     are. The same holds where the run's ``stop_if`` ended it at a firing; where
     it held before the first firing, the result is the start's row alone, and
-    that row stays though the grid added it: it is where the run ended."""
+    that row stays though the grid added it: it is where the run ended.
+
+    The rows a run wrote at firings (``run(output_step_interval=)``, issue
+    #2352) stay, before the first sample time and after the last too, as in
+    BNG2.pl's ``sample_times`` run. They lie between the grid's rows, so the
+    start's row is still the first and the end's the last."""
     if not (lead or trail):
         return
     n = int(core.n_times)
+    n_walked = n_grid + int(getattr(core.ssa_diagnostics, "n_output_step_rows", 0))
     stopped = bool(getattr(core.solver_stats, "steady_state_reached", False)) or bool(
         getattr(core.ssa_diagnostics, "ended_by", "")
     )
-    end = n - 1 if trail and n == n_grid and not stopped else n
+    end = n - 1 if trail and n == n_walked and not stopped else n
     first = min(lead, end)
     if first == end and end > 0 and getattr(core.ssa_diagnostics, "ended_by", "") == "stop_if":
         first = end - 1

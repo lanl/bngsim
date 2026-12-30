@@ -2074,6 +2074,12 @@ class SsaDiagnostics:
     def n_negative_crossings(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
+    def n_output_step_rows(self) -> int:
+        ...
+    @n_output_step_rows.setter
+    def n_output_step_rows(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
     def n_reverse_fires(self) -> int:
         ...
     @n_reverse_fires.setter
@@ -2144,15 +2150,15 @@ class SsaSimulator:
         """
         The events whose trigger the last run read ahead of the loop, if it passed any window on that reading; none otherwise.
         """
-    def run(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0, stop: typing.Any = None, stop_species_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], stop_observable_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], max_sim_steps: typing.SupportsInt | typing.SupportsIndex | None = None, stop_if: str | None = None) -> ResultCore:
+    def run(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0, stop: typing.Any = None, stop_species_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], stop_observable_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], max_sim_steps: typing.SupportsInt | typing.SupportsIndex | None = None, stop_if: str | None = None, output_step_interval: typing.SupportsInt | typing.SupportsIndex | None = None) -> ResultCore:
         """
-        Run exact SSA simulation with deterministic seed (releases GIL). timeout_seconds > 0 enables a wall-clock budget; on overrun, raises bngsim.SimulationTimeout. stop (issue #2018), when given, is called as stop(row, t, species, observables, at_root) at each row recorded, with the stop_species_columns of the state and the stop_observable_columns of the observables; where it returns True the run ends at that row. max_sim_steps (issue #2352), when given, caps the reactions the run fires: the run that reaches it ends at that firing, with one more row at the firing's time, and ssa_diagnostics.ended_by reads 'max_sim_steps'. It must be 1 or more, and cannot be given with stop. stop_if (issue #2352), when given, is an expression over the model's observables, parameters, functions and time(), asked once before the first firing and then after each firing: where it holds (a value that is not zero, a NaN included) the run ends there, at its start with the first row alone or at the firing with one more row at its time, and ssa_diagnostics.ended_by reads 'stop_if'. It cannot be given with stop.
+        Run exact SSA simulation with deterministic seed (releases GIL). timeout_seconds > 0 enables a wall-clock budget; on overrun, raises bngsim.SimulationTimeout. stop (issue #2018), when given, is called as stop(row, t, species, observables, at_root) at each row recorded, with the stop_species_columns of the state and the stop_observable_columns of the observables; where it returns True the run ends at that row. max_sim_steps (issue #2352), when given, caps the reactions the run fires: the run that reaches it ends at that firing, with one more row at the firing's time, and ssa_diagnostics.ended_by reads 'max_sim_steps'. It must be 1 or more, and cannot be given with stop. stop_if (issue #2352), when given, is an expression over the model's observables, parameters, functions and time(), asked once before the first firing and then after each firing: where it holds (a value that is not zero, a NaN included) the run ends there, at its start with the first row alone or at the firing with one more row at its time, and ssa_diagnostics.ended_by reads 'stop_if'. It cannot be given with stop. output_step_interval (issue #2352), when given as N, has the run write a row every N firings, counted from its start, at that firing's time with the state after it, among the rows at the grid's times; the firing a cap or a stop_if ends the run at has that end's row alone, and ssa_diagnostics.n_output_step_rows counts the rows. It must be 1 or more, and cannot be given with stop.
         """
-    def run_psa(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, poplevel: typing.SupportsFloat | typing.SupportsIndex = 100.0, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0, stop: typing.Any = None, stop_species_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], stop_observable_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], max_sim_steps: typing.SupportsInt | typing.SupportsIndex | None = None, stop_if: str | None = None) -> ResultCore:
+    def run_psa(self, times: TimeSpec, seed: typing.SupportsInt | typing.SupportsIndex = 42, poplevel: typing.SupportsFloat | typing.SupportsIndex = 100.0, timeout_seconds: typing.SupportsFloat | typing.SupportsIndex = 0.0, stop: typing.Any = None, stop_species_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], stop_observable_columns: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = [], max_sim_steps: typing.SupportsInt | typing.SupportsIndex | None = None, stop_if: str | None = None, output_step_interval: typing.SupportsInt | typing.SupportsIndex | None = None) -> ResultCore:
         """
         Run PSA (Partial Scaling Algorithm) simulation.
         Lin, Feng, Hlavacek, J. Chem. Phys. 150, 244101 (2019).
-        poplevel = N_c (critical population size, must be > 1). Releases GIL. timeout_seconds > 0 enables a wall-clock budget; on overrun, raises bngsim.SimulationTimeout. stop, stop_species_columns, stop_observable_columns, max_sim_steps and stop_if as for run(); a firing is a scaled firing.
+        poplevel = N_c (critical population size, must be > 1). Releases GIL. timeout_seconds > 0 enables a wall-clock budget; on overrun, raises bngsim.SimulationTimeout. stop, stop_species_columns, stop_observable_columns, max_sim_steps, stop_if and output_step_interval as for run(); a firing is a scaled firing.
         """
     def set_breakpoints(self, times: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         """

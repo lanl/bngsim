@@ -857,6 +857,28 @@ static std::int64_t checked_step_cap(const char *where, std::optional<std::int64
     return *max_sim_steps;
 }
 
+// Issue #2352: the firings between two rows a run writes at firings, as the
+// loops read it, INT64_MAX where none is set. run_network reads -I 0 as a step
+// limit that never advances and floors a fraction; here it is a whole number
+// of firings, 1 or more, or it is refused. So is one given with a stop (issue
+// #2018), which is asked at the grid's rows: these rows are not among them.
+static std::int64_t checked_step_interval(const char *where,
+                                          std::optional<std::int64_t> output_step_interval,
+                                          const StopCheck &stop) {
+    if (!output_step_interval)
+        return std::numeric_limits<std::int64_t>::max();
+    if (*output_step_interval < 1)
+        throw std::invalid_argument(std::string(where) +
+                                    ": output_step_interval must be 1 or more, got " +
+                                    std::to_string(*output_step_interval) +
+                                    ". Leave it unset for a run with no rows between the grid's.");
+    if (stop)
+        throw std::invalid_argument(std::string(where) +
+                                    ": output_step_interval cannot be given together with a "
+                                    "stop condition, which is asked at the grid's rows.");
+    return *output_step_interval;
+}
+
 // Issue #2352: a run's stop_if as the loops read it, the id of the expression
 // in the model's evaluator, or -1 where none is given. The text is compiled as
 // a function body of the model is (NetworkModel::compiled_expression: once a
@@ -900,28 +922,36 @@ void SsaSimulator::check_stop_if(const std::string &stop_if) {
 
 Result SsaSimulator::run(const TimeSpec &times, uint64_t seed, double timeout_seconds,
                          const StopCheck &stop, std::optional<std::int64_t> max_sim_steps,
-                         const std::optional<std::string> &stop_if) {
+                         const std::optional<std::string> &stop_if,
+                         std::optional<std::int64_t> output_step_interval) {
     const std::int64_t step_cap = checked_step_cap("SsaSimulator::run", max_sim_steps, stop);
+    const std::int64_t step_interval =
+        checked_step_interval("SsaSimulator::run", output_step_interval, stop);
     const int stop_if_expr = checked_stop_if(impl_->model, "SsaSimulator::run", stop_if, &stop);
     // poplevel = 0.0 means no scaling (exact SSA)
     return restoring_on_raise(impl_->model, [&] {
-        return run_internal(times, seed, 0.0, timeout_seconds, stop, step_cap, stop_if_expr);
+        return run_internal(times, seed, 0.0, timeout_seconds, stop, step_cap, stop_if_expr,
+                            step_interval);
     });
 }
 
 Result SsaSimulator::run_psa(const TimeSpec &times, uint64_t seed, double poplevel,
                              double timeout_seconds, const StopCheck &stop,
                              std::optional<std::int64_t> max_sim_steps,
-                             const std::optional<std::string> &stop_if) {
+                             const std::optional<std::string> &stop_if,
+                             std::optional<std::int64_t> output_step_interval) {
     if (!(poplevel > 1.0)) { // NaN too: it read as no scaling, exact SSA
         throw std::invalid_argument(
             "PSA poplevel (N_c) must be > 1. Got " + std::to_string(poplevel) +
             ". For exact stochastic simulation, use run() instead of run_psa().");
     }
     const std::int64_t step_cap = checked_step_cap("SsaSimulator::run_psa", max_sim_steps, stop);
+    const std::int64_t step_interval =
+        checked_step_interval("SsaSimulator::run_psa", output_step_interval, stop);
     const int stop_if_expr = checked_stop_if(impl_->model, "SsaSimulator::run_psa", stop_if, &stop);
     return restoring_on_raise(impl_->model, [&] {
-        return run_internal(times, seed, poplevel, timeout_seconds, stop, step_cap, stop_if_expr);
+        return run_internal(times, seed, poplevel, timeout_seconds, stop, step_cap, stop_if_expr,
+                            step_interval);
     });
 }
 
@@ -947,7 +977,8 @@ Result SsaSimulator::run_psa(const TimeSpec &times, uint64_t seed, double poplev
 
 Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, double poplevel,
                                   double timeout_seconds, const StopCheck &stop,
-                                  const std::int64_t step_cap, const int stop_if_expr) {
+                                  const std::int64_t step_cap, const int stop_if_expr,
+                                  const std::int64_t step_interval) {
     // Issue #1504 — a last time of inf ran a birth-death model until the budget
     // and for ever without one, and a NaN came back as a row at t = nan.
     times_in.require_walkable("SsaSimulator::run");
@@ -3373,11 +3404,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // before t_end can have the continuous loop fire past the last row, where
     // the result has no row left to write: it then keeps the grid's rows.
     bool cap_row = false;
-    // The cap's row in the fast and the discrete loop, as they record a row.
-    auto end_at_cap = [&]() BNGSIM_SSA_COLD_LAMBDA {
-        cap_met = true;
-        if (next_output >= n_out)
-            return;
+    // A row at a firing in the fast and the discrete loop, as they record a
+    // row: at the loop's time t, with the state as it stands, written where
+    // the next grid row goes.
+    auto record_at_firing = [&]() {
         model.update_observables(conc.data());
         for (int j = 0; j < n_obs; ++j)
             obs_buf[j] = model.observables()[j].total;
@@ -3392,9 +3422,59 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         }
         if (live_tags)
             relive_row(next_output, t, conc.data());
+    };
+    // The cap's row in those loops.
+    auto end_at_cap = [&]() BNGSIM_SSA_COLD_LAMBDA {
+        cap_met = true;
+        if (next_output >= n_out)
+            return;
+        record_at_firing();
         ++next_output;
         n_out = next_output;
         cap_row = true;
+    };
+
+    // Issue #2352: a row every step_interval firings (output_step_interval),
+    // as run_network's -I: at the firing that brings the run's count to a
+    // multiple of it, counted from the run's start, a row at that firing's
+    // time with the state after it. Each loop asks where it asks the cap, once
+    // the firing is complete, and the firing a cap or a stop_if ends the run
+    // at has that end's row alone. The row is written as a grid row is, where
+    // the next grid row goes (row next_output, which no grid row has taken
+    // yet), then moved out to step_rows, which leaves that row as it was; the
+    // rows go among the grid's once the run is over (Result::merge_rows), each
+    // before the grid row it was written in the place of. So no grid row is
+    // taken differently, and nothing is drawn or reordered: with the same seed
+    // the rows at the grid's times are those of the run without it. A firing
+    // past the grid's last row (see cap_row) writes none.
+    //
+    // next_mark is the count of firings at which a loop has something to do,
+    // the cap or the next of these rows, whichever is first: one comparison a
+    // firing, as for the cap alone, and the same one where no interval is
+    // set.
+    Result step_rows;
+    std::vector<int> step_before;
+    std::int64_t next_step_row = step_interval;
+    std::int64_t next_mark = std::min(step_cap, next_step_row);
+    auto keep_step_row = [&]() {
+        result.move_row_out(next_output, origin + t, step_rows);
+        step_before.push_back(next_output);
+    };
+    // The count the next of these rows is due at, once one is.
+    auto after_step_row = [&]() {
+        next_step_row = step_interval > std::numeric_limits<std::int64_t>::max() - next_step_row
+                            ? std::numeric_limits<std::int64_t>::max()
+                            : next_step_row + step_interval;
+        return std::min(step_cap, next_step_row);
+    };
+    // The row in the fast and the discrete loop; the count the loop next
+    // stops at.
+    auto step_row = [&]() BNGSIM_SSA_COLD_LAMBDA {
+        if (next_output < n_out) {
+            record_at_firing();
+            keep_step_row();
+        }
+        return after_step_row();
     };
 
     // ─── GH #190: RR-style recompute-all + flat-scan fast loop ────────────────
@@ -3585,9 +3665,12 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             ++total_steps;
             if (stop_if_expr >= 0 && stop_if_holds(t)) // issue #2352
                 stop_if_met = true;
-            if (stop_if_met || total_steps >= step_cap) { // issue #2352
-                end_at_cap();
-                break;
+            if (stop_if_met || total_steps >= next_mark) { // issue #2352
+                if (stop_if_met || total_steps >= step_cap) {
+                    end_at_cap();
+                    break;
+                }
+                next_mark = step_row();
             }
         }
     }
@@ -3938,6 +4021,24 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 relive_row(next_output, tk, conc.data());
             ++next_output;
             ask_stop();
+        };
+        // Issue #2352: the row at a firing that output_step_interval asks
+        // for, at t with the state as it stands: no dense step and no partial
+        // integral (the integrals were banked up to the firing), as for the
+        // row a cap ends the run at, and then the panel as it was, which the
+        // loop may go on in.
+        auto step_row_here = [&]() BNGSIM_SSA_COLD_LAMBDA {
+            if (next_output < n_out) {
+                const double hh_panel = hh, bank_panel = bank_th;
+                hh = 0.0;
+                bank_th = 0.0;
+                record_at(t, 0.0);
+                hh = hh_panel;
+                bank_th = bank_panel;
+                --next_output;
+                keep_step_row();
+            }
+            return after_step_row();
         };
 
         // The triggers the panel's probe watches: with rate rules any trigger
@@ -4573,6 +4674,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             // been asked where the run without one would have asked nothing.
             const bool capped = total_steps >= step_cap;
             bool ending = capped;
+            // Whether this firing has a row of its own (output_step_interval),
+            // written below once the firing is complete, unless the run ends
+            // at it.
+            const bool row_due = total_steps >= next_mark && !capped;
             if (!capped && n_events == 0 && th_cut < 1.0 && fire_keeps_panel[selected]) {
                 // Nothing a dynamic propensity reads moved, and no trigger is
                 // watching: stay in this panel. The static propensities the
@@ -4587,6 +4692,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                     refresh_after_firing(selected, false);
                 }
                 if (stop_if_expr < 0 || !stop_if_holds(t)) {
+                    if (row_due)
+                        next_mark = step_row_here();
                     carry = true;
                     fresh = false;
                     th0 = th_cut;
@@ -4623,6 +4730,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 }
                 break;
             }
+            if (row_due)
+                next_mark = step_row_here();
             // A delayed execution the drain has just queued inside this panel
             // ends it: the panel's end was fixed before the execution existed,
             // and kept, the loop stepped past it and the execution ran at the
@@ -4908,9 +5017,12 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 recompute_all_propensities();
             if (stop_if_expr >= 0 && stop_if_holds(t)) // issue #2352
                 stop_if_met = true;
-            if (stop_if_met || total_steps >= step_cap) { // issue #2352
-                end_at_cap();
-                break;
+            if (stop_if_met || total_steps >= next_mark) { // issue #2352
+                if (stop_if_met || total_steps >= step_cap) {
+                    end_at_cap();
+                    break;
+                }
+                next_mark = step_row();
             }
         }
 
@@ -5042,6 +5154,11 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         if (cap_row)
             result.set_time(n_asked, origin + t);
     }
+    // The rows written at firings go among the grid's, each before the grid
+    // row it was written in the place of (issue #2352). They hold the times
+    // they report already.
+    result.ssa_diagnostics().n_output_step_rows = step_rows.n_times();
+    result.merge_rows(std::move(step_rows), step_before);
     return result;
 }
 

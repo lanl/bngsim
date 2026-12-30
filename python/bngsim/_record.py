@@ -179,6 +179,10 @@ class RunCapture(NamedTuple):
     #: An SSA or PSA run's ``stop_if=``, the condition it ends at (issue
     #: #2352); ``None`` where none was set.
     stop_if: str | None = None
+    #: An SSA or PSA run's ``output_step_interval=``, the firings between two
+    #: of the rows it writes at firings (issue #2352); ``None`` where none was
+    #: set.
+    output_step_interval: int | None = None
 
 
 def _num(x: Any, kind: type = float) -> Any:
@@ -211,6 +215,7 @@ def run_and_backend(info: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         "max_step": _num(c.max_step),
         "max_sim_steps": _num(c.max_sim_steps, int),
         "stop_if": None if c.stop_if is None else str(c.stop_if),
+        "output_step_interval": _num(c.output_step_interval, int),
         "steady_state": bool(c.steady_state),
         "steady_state_tol": _num(c.steady_state_tol),
         "carry_sensitivities": bool(c.carry_sensitivities),

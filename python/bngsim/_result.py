@@ -57,6 +57,7 @@ def _empty_ssa_diagnostics() -> dict[str, Any]:
         # Nothing ran to say which backend evaluated the propensities;
         # "interpreted" would name one that was never used.
         "propensity_backend": "unknown",
+        "n_output_step_rows": 0,
     }
 
 
@@ -617,6 +618,9 @@ class Result:
                 # GH #190 — how propensities were evaluated: "cc"/"mir"
                 # (compiled recompute-all) or "interpreted".
                 "propensity_backend": getattr(ssa_diag, "propensity_backend", "interpreted"),
+                # Issue #2352 — the rows run(output_step_interval=) wrote at
+                # firings, which the result holds beside the grid's.
+                "n_output_step_rows": int(getattr(ssa_diag, "n_output_step_rows", 0)),
             }
             # GH #15 — PSA partial-scaling diagnostics (inactive dict on non-PSA).
             self._psa_diagnostics: dict[str, Any] = _psa_diagnostics_from_core(ssa_diag)
@@ -1105,7 +1109,8 @@ class Result:
             ``max_step``, ``timeout``, ``steady_state``, ``steady_state_tol``,
             ``method``, ``poplevel``, ``jacobian``, ``codegen``,
             ``max_sim_steps`` (``None`` for no cap), ``stop_if`` (``None``
-            for no condition); and
+            for no condition), ``output_step_interval`` (``None`` for the
+            grid's rows alone); and
             ``linear_solver`` (an ODE run's: ``"dense"``, ``"klu"``, or
             ``"auto"`` for the Simulator's own rule; the Simulator's
             ``force_dense_linear_solver`` and ``force_sparse_linear_solver``:
@@ -2901,6 +2906,12 @@ class Result:
           targets hold continuous values and are never rounded (issue #718).
         - ``first_rounded_species`` (str): name of the first rounded species;
           ``""`` if none.
+        - ``propensity_backend`` (str): how the run evaluated its
+          propensities, ``"cc"``, ``"mir"`` or ``"interpreted"``.
+        - ``n_output_step_rows`` (int): the rows the run wrote at firings,
+          between the rows at the grid's times
+          (``run(output_step_interval=)``, issue #2352), as the run
+          returned them; 0 without the argument.
 
         All zero/empty on every non-SSA backend.
         """
@@ -4968,6 +4979,7 @@ class Result:
                 "",
             ),
             "propensity_backend": next(iter(backends)) if len(backends) == 1 else "mixed",
+            "n_output_step_rows": sum(int(d.get("n_output_step_rows", 0)) for d in diags),
         }
 
         seeds = {r._seed for r in results}

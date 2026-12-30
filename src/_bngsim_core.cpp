@@ -1477,6 +1477,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("first_rounded_species", &bngsim::SsaDiagnostics::first_rounded_species)
         .def_readwrite("propensity_backend", &bngsim::SsaDiagnostics::propensity_backend)
         .def_readwrite("ended_by", &bngsim::SsaDiagnostics::ended_by)
+        .def_readwrite("n_output_step_rows", &bngsim::SsaDiagnostics::n_output_step_rows)
         // GH #15 — PSA partial-scaling diagnostics.
         .def_readwrite("psa_active", &bngsim::SsaDiagnostics::psa_active)
         .def_readwrite("psa_reaction_index", &bngsim::SsaDiagnostics::psa_reaction_index)
@@ -4842,7 +4843,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
             [](bngsim::SsaSimulator &self, const bngsim::TimeSpec &times, uint64_t seed,
                double timeout_seconds, py::object stop, std::vector<int> stop_species_columns,
                std::vector<int> stop_observable_columns, std::optional<std::int64_t> max_sim_steps,
-               std::optional<std::string> stop_if) {
+               std::optional<std::string> stop_if,
+               std::optional<std::int64_t> output_step_interval) {
                 const bngsim::StopCheck check =
                     make_stop_check(std::move(stop), std::move(stop_species_columns),
                                     std::move(stop_observable_columns));
@@ -4850,7 +4852,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
                 bngsim::Result result;
                 {
                     py::gil_scoped_release release;
-                    result = self.run(times, seed, timeout_seconds, check, max_sim_steps, stop_if);
+                    result = self.run(times, seed, timeout_seconds, check, max_sim_steps, stop_if,
+                                      output_step_interval);
                 }
                 return result;
             },
@@ -4858,6 +4861,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
             py::arg("stop") = py::none(), py::arg("stop_species_columns") = std::vector<int>(),
             py::arg("stop_observable_columns") = std::vector<int>(),
             py::arg("max_sim_steps") = py::none(), py::arg("stop_if") = py::none(),
+            py::arg("output_step_interval") = py::none(),
             "Run exact SSA simulation with deterministic seed (releases GIL). "
             "timeout_seconds > 0 enables a wall-clock budget; on overrun, "
             "raises bngsim.SimulationTimeout. stop (issue #2018), when given, is "
@@ -4873,13 +4877,19 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "firing and then after each firing: where it holds (a value that is not zero, "
             "a NaN included) the run ends there, at its start with the first row alone or "
             "at the firing with one more row at its time, and ssa_diagnostics.ended_by "
-            "reads 'stop_if'. It cannot be given with stop.")
+            "reads 'stop_if'. It cannot be given with stop. output_step_interval (issue "
+            "#2352), when given as N, has the run write a row every N firings, counted from "
+            "its start, at that firing's time with the state after it, among the rows at "
+            "the grid's times; the firing a cap or a stop_if ends the run at has that "
+            "end's row alone, and ssa_diagnostics.n_output_step_rows counts the rows. It "
+            "must be 1 or more, and cannot be given with stop.")
         .def(
             "run_psa",
             [](bngsim::SsaSimulator &self, const bngsim::TimeSpec &times, uint64_t seed,
                double poplevel, double timeout_seconds, py::object stop,
                std::vector<int> stop_species_columns, std::vector<int> stop_observable_columns,
-               std::optional<std::int64_t> max_sim_steps, std::optional<std::string> stop_if) {
+               std::optional<std::int64_t> max_sim_steps, std::optional<std::string> stop_if,
+               std::optional<std::int64_t> output_step_interval) {
                 const bngsim::StopCheck check =
                     make_stop_check(std::move(stop), std::move(stop_species_columns),
                                     std::move(stop_observable_columns));
@@ -4888,7 +4898,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
                 {
                     py::gil_scoped_release release;
                     result = self.run_psa(times, seed, poplevel, timeout_seconds, check,
-                                          max_sim_steps, stop_if);
+                                          max_sim_steps, stop_if, output_step_interval);
                 }
                 return result;
             },
@@ -4897,13 +4907,14 @@ PYBIND11_MODULE(_bngsim_core, m) {
             py::arg("stop_species_columns") = std::vector<int>(),
             py::arg("stop_observable_columns") = std::vector<int>(),
             py::arg("max_sim_steps") = py::none(), py::arg("stop_if") = py::none(),
+            py::arg("output_step_interval") = py::none(),
             "Run PSA (Partial Scaling Algorithm) simulation.\n"
             "Lin, Feng, Hlavacek, J. Chem. Phys. 150, 244101 (2019).\n"
             "poplevel = N_c (critical population size, must be > 1). Releases GIL. "
             "timeout_seconds > 0 enables a wall-clock budget; on overrun, "
             "raises bngsim.SimulationTimeout. stop, stop_species_columns, "
-            "stop_observable_columns, max_sim_steps and stop_if as for run(); a firing "
-            "is a scaled firing.")
+            "stop_observable_columns, max_sim_steps, stop_if and output_step_interval as "
+            "for run(); a firing is a scaled firing.")
         .def("check_stop_if", &bngsim::SsaSimulator::check_stop_if, py::arg("stop_if"),
              "Issue #2352: raise ValueError for a stop_if that run() would refuse for its "
              "text (blank, or not an expression of the model), and compile it otherwise.")
