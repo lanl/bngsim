@@ -1,17 +1,18 @@
 ---
-summary: "For contributors: the held engine, Simulator(model, switches=\"held\"), which holds each switch's branch between crossings and stops on each one; its plan, its run loop, state and unbracketable time roots (#2055), slides and the guard against endless crossings (#2057), the steady state (#2058), events (#2056), forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
+summary: "For contributors: the held engine, which runs every ODE model since #2060 and holds each switch's branch between crossings and stops on each one; its plan, its run loop, state and unbracketable time roots (#2055), slides and the guard against endless crossings (#2057), the steady state (#2058), events (#2056), forward-sensitivity columns, the integrator interface under it, and what it refuses by name (#2052)."
 ---
 
 # The held engine
 
-`Simulator(model, switches="held")` runs a model on the held engine (#2052,
-phase 3.5 of [#1781](https://github.com/lanl/bngsim/issues/1781)). The engine
-runs the model's [held copy](held-branches.md), whose switches read a branch
+Every ODE run uses the held engine (#2052, phase 3.5 of
+[#1781](https://github.com/lanl/bngsim/issues/1781); the default since #2060). The
+engine runs the model's [held copy](held-branches.md), whose switches read a branch
 vector `b`, on a run loop of its own. It holds each branch between the crossings
 the [crossing schedule](crossing-schedule.md) places, stops on each crossing
-exactly, flips the branch there and restarts the solver. The default,
-`switches="live"`, is today's engine, which compares the live state at every
-evaluation and finds crossings by root finding.
+exactly, flips the branch there and restarts the solver.
+`Simulator(model, switches="live")` runs the previous engine, which compares the
+live state at every evaluation and finds crossings by root finding. It stays until
+#2064 removes it.
 
 It takes plain ODE runs and forward-sensitivity columns (`sensitivity_params`,
 `sensitivity_ic`, `carry_sensitivities=True`) of models with time switches
@@ -20,7 +21,9 @@ switches (`root_on_t`, #2055), and SBML/Antimony events (#2056). A plain run
 follows a state that slides along a switch's surface, and a run whose crossings
 never end is refused by name (#2057). `steady_state()` finds the state such a run
 comes to rest in, by integration and by Newton's method (#2058). What the engine
-does not take yet is refused by name too, never run on today's engine in its place.
+does not take is refused by name too, never run on the previous engine in its place.
+The one exception is `jacobian="jax"`, which the constructor gives to the previous
+engine where `switches` is not passed.
 
 ```python
 from pathlib import Path
@@ -50,7 +53,7 @@ end groups
 """
 )
 model = bngsim.Model.from_net("model.net")
-sim = bngsim.Simulator(model, method="ode", switches="held")
+sim = bngsim.Simulator(model, method="ode")
 result = sim.run(t_span=(0.0, 3.0), n_points=13, rtol=1e-10, atol=1e-12)
 exact = 2.0 * np.maximum(result.time - 1.5, 0.0)
 print(np.max(np.abs(result.observables["Zobs"] - exact)) < 1e-12)  # True
@@ -67,11 +70,11 @@ forward-sensitivity columns (`sensitivity_params`, `sensitivity_ic`) of models
 with time switches, counter-clock switches, state switches, unbracketable
 `root_on_t` time switches (D11 (a)), and SBML/Antimony events (G7, #2056). It
 takes `steady_state()` of these models too, by integration and by Newton's method,
-with `sensitivity_params` ([below](#the-steady-state-2058)); as on today's engine,
+with `sensitivity_params` ([below](#the-steady-state-2058)); as on the previous engine,
 a steady state of a model with events or with a rate that reads the time is
-refused. A model with no switch at all runs on it as on today's engine, to the bit:
+refused. A model with no switch at all runs on it as on the previous engine, to the bit:
 the same rows, the same columns and the same solver counts, and the same steady
-state. A model with no species runs as on today's engine too, whatever switches its rules
+state. A model with no species runs as on the previous engine too, whatever switches its rules
 hold: nothing is integrated, and each output row is the rules read at the row's time.
 
 Everything else is refused by name, with a `NotSupportedError` whose code says
@@ -90,9 +93,9 @@ crossing on the run's last row sets that row's branches, and nothing is
 integrated after it, so its flows are not checked (a counter clock short of
 it is still moved, see D7 below): a model written only up to
 the run's end (an SBML piecewise with no otherwise, as in BIOMD0000000527)
-runs to that end. Its species there are today's. An output that reads the
+runs to that end. Its species there are those of the previous engine. An output that reads the
 switch reads on that row the side its condition gives at the end (D1, as
-revised for #2056), the last piece, as today's engine does; past the end no
+revised for #2056), the last piece, as the previous engine does; past the end no
 piece holds, and the value is NaN, as the loader's warning about a piecewise
 with no otherwise says.
 
@@ -106,7 +109,7 @@ the events of an instant, and before a restart (`Integrator::flows`,
 the rate is infinite and not NaN. A rate that is not finite at 0 either is still refused,
 and so is one with a pole below 0 (#2059).
 
-A sensitivity run is refused where today's engine refuses it before the run:
+A sensitivity run is refused where the previous engine refuses it before the run:
 a column whose parameter sits on a kink of a rate law (#1332) is refused as
 there, and the model given is asked, since the held copy reads the kink
 through a branch slot. So is every column of a rate that may cross the cut of
@@ -147,7 +150,7 @@ the schedule, over the run's (t_start, t_end] and from its starting state:
   run with columns, each flip the right-hand side reads carries its τ, below;
 - **stops**: the smooth pulses' stops (#1286, #2007), where nothing flips but
   the solver must not step over a pulse narrower than its step. The run
-  restarts at each, as today's engine does, so the fall after the peak is taken
+  restarts at each, as the previous engine does, so the fall after the peak is taken
   from a first step. A bell curve, a `cosh` or a `tanh` of the time itself has
   its stop from a formula, and every other smooth function of the time and the
   clocks has its stops from `bngsim._smooth_terms`
@@ -171,6 +174,16 @@ stretch is read at the start; a crossing that only touches its surface keeps
 the value; a switch with two sides takes the other one, unless the later
 crossing is not its own (below). A switch with more than two values and no
 double between its crossings is refused.
+
+A condition can also stand on its threshold by rounding alone. `exp(-time) > 0` holds
+at every time, and is false past 745, where the exponential rounds to 0: read there,
+`max(0, exp(-time))` held 0 for the whole of a run to 2,000 (#2060). So for each switch
+whose residual holds an operation that nears a limit (`exp`, a power, `tanh` and the
+like), the held copy has probes of the residual's two sides (`HeldModel.edges`). Where
+the two are one double at a point the stretch would be read at, the plan looks for a
+point where they are not: near the stretch's ends, then evenly over it, then at the
+pulses the schedule has found (`_held_plan.read_points`). Where there is none, the
+switch is read as before.
 
 A switch on a counter clock is placed as a time switch is (contract D7): the
 schedule follows each clock from where the run starts, `x_i(t) = x_i(t_start)
@@ -282,7 +295,7 @@ has taken as long to do so at its rate, so the time's doubles cover those. If
 the trigger reads the held value again there, the difference is the clock's
 rounding and the held value stands; otherwise the value read is taken. So a
 clock past a crossing still to come, for which a replan has no stop, still
-fires there, as on today's engine, and a threshold set between legs further
+fires there, as on the previous engine, and a threshold set between legs further
 than the clock's rounding is read as set. A clock an event stopped after the
 crossing (a rate set to 0) stands as short of it as where it stopped, and is
 carried along the rate it had where the schedule took the trigger's last
@@ -408,7 +421,7 @@ The plan reads no SymPy. The schedule is evaluated in ExprTk, its τ included,
 and the probes are the live model's own evaluations. `test_held_engine.py` runs
 held runs, plain and with columns, with SymPy's every call counted, and there
 are none. (The kink check that refuses a sensitivity run before it, above,
-reads the model given's rate laws with SymPy, as on today's engine.)
+reads the model given's rate laws with SymPy, as on the previous engine.)
 
 A run's plan is kept, and a later run that reads the same is given the plan
 kept instead of working one out (#2059). A fit or a sampler runs one Simulator
@@ -448,7 +461,7 @@ between such fires, and a fire works out again only what it changes
 (`bngsim._held_replan`, #2409).
 Worked out over the whole rest of the run at each fire, a run whose events
 fire F times did planning work that grew as F², and BIOMD0000000408 ran 50
-times slower held than on today's engine. A fire works out again:
+times slower held than on the previous engine. A fire works out again:
 
 - from the fire to the run's end, the crossings of each switch it moves
   (`CrossingSchedule.event_moves`), and of each switch on a counter clock with
@@ -544,7 +557,7 @@ contract's terms:
   flip of the run's, and an event's replan there replaces the slots it moves
   (`HeldRescheduleResult.row_flips`). The dependent slots and the rooted slots
   are read again with them, each rooted slot by its condition at the row's
-  state, as today's engine reads a row (`max(dose, X)` beside
+  state, as the previous engine reads a row (`max(dose, X)` beside
   `dose := piecewise(5, time <= 2, 0.5)` reads 5 at 2), and set back too. A
   row at the start or at an instant with no `row_flips` reads the rooted slots
   so as well: one on its own surface there holds the side G9 or the instant
@@ -558,7 +571,7 @@ contract's terms:
   parts in 1e14 of the time, is on it: which side it is on cannot be told. What
   the row shows is what the trigger holds on its threshold. Where that is true (`HeldEventStop::on_timer`: `T >= 2`),
   an instant a little after the row is taken at the row
-  (`Loop::take_timers_at_the_row`), as today's engine does. Where it is false
+  (`Loop::take_timers_at_the_row`), as the previous engine does. Where it is false
   (`HeldEventStop::past_timer`: `T > 2`), the event follows the row, as D17 has
   it for `time > 2`, and an instant a little before the row, or on it, is taken
   a double after it (`Loop::leave_timers_past_the_row`): the event alone, and
@@ -602,7 +615,7 @@ contract's terms:
   applied where the run stands, with no step, so CVODES' `CV_TOO_CLOSE` never
   reaches the caller. A row within the solver's roundoff of the start or of a
   restart is owed the same way (#1646), unless the model moves over that gap by
-  more than its tolerance, which today's engine refuses too.
+  more than its tolerance, which the previous engine refuses too.
 - **D7, D8**: at an instant whose flows on the branches just set are not
   finite, the loop moves each moving counter clock that stands within one
   instant of where the plan has it (`HeldPlan.clocks`, or those of the last
@@ -621,24 +634,24 @@ contract's terms:
   last row has its flows read for this alone: the clock is moved there as at
   any other instant, so the row reports the side the instant set (a counter
   of 99.99999999999999 would give a NaN rate in the last row of a run to day
-  100), and flows still not finite there are not refused (D8). One instant is today's
+  100), and flows still not finite there are not refused (D8). One instant is that engine's
   `one_switch_instant`, 64 ulps (`kSwitchInstantUlps`), read through the host
   (`Host::one_instant`), as the plan reads a clock's rounding
-  (`_within_clock_rounding`, #737). Today's engine moves every clock that
+  (`_within_clock_rounding`, #737). The previous engine moves every clock that
   stands short of its threshold onto the threshold, within 1e-9 of it (#82).
 
 The loop stops on every instant and pulse stop it reaches. The run's
 `timeout=` covers the whole run, the plan included: the plan reads the clock as
 it is worked out (a plan kept is not worked out again), and the loop at each row
 and each stop. It never hands a run
-to today's engine, and today's `CvodeSimulator::run()` has no mode for it: both
+to the previous engine, and its `CvodeSimulator::run()` has no mode for it: both
 engines call the same setup, row and teardown helpers, which were moved out of
 the warm run for this.
 
 ## The columns
 
 A run with `sensitivity_params` or `sensitivity_ic` integrates the
-forward-sensitivity columns with the state, under CVODES, as today's engine
+forward-sensitivity columns with the state, under CVODES, as the previous engine
 does. Between instants nothing differs. At an instant the columns jump by
 #2049's `crossing::batch_jump` (contract G5),
 
@@ -675,7 +688,7 @@ column after the bend misses it unless the run takes it. The loop jumps such
 a column at the bend as at a jump, by the flows of the bend's own flips, with
 the frame's c as its τ (`Jump::jump_tau`): the term is 0 in exact arithmetic,
 and that rise in floating point. Without it the columns of `on` and `D` are
-about 1e-3 off at every row after this edge, with no warning; today's engine
+about 1e-3 off at every row after this edge, with no warning; the previous engine
 gives them right. The bend is a bend in the plan only where the power is
 written as a number: where it is a parameter, `(1 − s)^(a − 1)`, the plan
 cannot tell that the law goes to 0 at the edge, takes the close for a jump,
@@ -702,7 +715,7 @@ before it takes a step: a plan that disagrees is a bug, and the run says so.
 closes as `(1 − (t − on)/D)^(a−1)`, with 1 < a < 2, has a right-hand side
 that is infinite at that edge in the column of each parameter that moves the
 edge: the column is finite and owed, but its forcing is not integrable by a
-step. Today's engine carries such a column across the edge in a frame that
+step. The previous engine carries such a column across the edge in a frame that
 moves with it, `V = S + c·f`, with `c = ∂t*/∂p` the rate the edge moves at
 (`ComovingFrames`), and the held engine's integrator does the same, with the
 same cases the generator writes (`bngsim_codegen_comoving_case`). A column
@@ -712,7 +725,7 @@ ahead of a closing edge; it leaves at the next restart. The integrator never
 steps past a frame's stop, and its right-hand side for a column in a frame is
 the comoving one. Where a column moves an edge it has no case for, or
 restarts too close before such an edge to enter, the run is refused as on
-today's engine. A frame takes out of its column only the powers whose edge
+the previous engine. A frame takes out of its column only the powers whose edge
 moves at its own `c`. Where another switch on the same instant is the edge of
 a singular power on the side of it the frame runs on, and the column moves
 that edge at another rate (two windows that close together, each with
@@ -725,11 +738,11 @@ power's edge (`bngsim_codegen_slot_power`). So the column of a window that
 opens at the instant another window closes, each with parameters of its own,
 is given. Where a power's base reads a counter clock, the generator cannot ask
 it at the crossing, and the power is taken to be at its edge at every
-crossing of its slots, on both sides. Today's engine refuses every column in a
+crossing of its slots, on both sides. The previous engine refuses every column in a
 frame at a closing edge that shares its instant with another switch. A switch on a parameter in the held copy (`if(t < tsw, on,
 on2)`) is a branch slot there, fixed between its crossings; the generator
 splits a law over its slots' sides, so each side is a plain window with a case
-of its own, where today's engine reads the condition and has none.
+of its own, where the previous engine reads the condition and has none.
 
 **An instant with several flips** is one batch (G7). Where every flip the
 right-hand side reads has the same τ in a column, the column jumps once, from
@@ -810,7 +823,7 @@ the same: the switch keeps its value through it, but the column opens or shuts
 a window there, so the slot is set again at the touch, to the value it has,
 with that column's τ NaN. Two crossings of one switch at one instant whose τ
 differ are folded into one by the schedule, with those columns NaN. At a tie,
-today's engine refuses every column of the run (`SensitivityUnsupportedError`);
+the previous engine refuses every column of the run (`SensitivityUnsupportedError`);
 off it, it runs them, declining its analytic sensitivity right-hand side for
 `max` and `min` with a warning. These columns stay refused here too (D20): one
 crossing with two forms has no order to compose.
@@ -890,7 +903,7 @@ p = 0). Where only its right-hand side is, the column is finite and owed
 (the contract's Refusals table), and is carried in its frame (above), whose
 right-hand side is the one checked: a pulse that starts as `((t − on)/D)^0.1`
 or ends as `(1 − (t − on)/D)^0.1` gives its columns, at the rows on its edges
-too, as today's engine does. A right-hand side in no frame can be infinite on
+too, as the previous engine does. A right-hand side in no frame can be infinite on
 the surface with a finite integral too, as d/dXth of `(X − Xth)^p` with
 0 < p < 1 is where X crosses Xth, or a counter whose rate is not 1 does. CVODES
 cannot take that integral: over a double of the time such a power moves by most
@@ -909,45 +922,45 @@ infinite at an edge the run comes to (a < 1), the run is refused (D8). So is a j
 flows before the instant are not finite, as where the stop rounds a double past
 the edge of a power's domain and the branch it leaves reads
 `(1 − s)^0.2` at 1 − s = −2.2e-16: the refusal names the switches and the
-values they leave. Today's engine fails there too.
+values they leave. The previous engine fails there too.
 
 **What is left on the model.** After the run the columns at its end are left on
-the model given as its dx/dθ, as today's engine leaves them, so a second run
+the model given as its dx/dθ, as the previous engine leaves them, so a second run
 with `carry_sensitivities=True` continues the first.
 
-**Where the held engine and today's differ.** A model with no switch gives
-today's columns to the bit. A model with time switches gives columns within the
-run's tolerance of today's: the two engines step differently around each
-crossing. Today's engine refuses the columns of some models the held engine
+**Where the two engines differ.** A model with no switch gives
+the previous engine's columns to the bit. A model with time switches gives columns within the
+run's tolerance of its: the two engines step differently around each
+crossing. The previous engine refuses the columns of some models the held engine
 runs: a sawtooth's (`floor`), a crossing the schedule solves (Kepler), and
 initial-value columns of models whose tables or `wrap` it has no analytic
 sensitivity right-hand side for. At a tie of the parameters that set a crossing
-time (`max(c, e)` at c = e), today's engine refuses every column of the run,
+time (`max(c, e)` at c = e), the previous engine refuses every column of the run,
 and the held engine the tied parameters' columns alone. The held engine's columns there agree with
 central differences of plain runs, or with the closed forms the tests hold
 them to.
 
 On a clock switch the held engine's columns are within the run's tolerance of
-today's off the crossings. On a row exactly on a clock crossing, today's
+the previous engine's off the crossings. On a row exactly on a clock crossing, the previous
 engine reports the columns of the side before it and the held engine those of
 the side after it (D1 (a)), as both do on a time crossing. Where the held copy
 reads a switch on a parameter as a branch slot (Frames, above), the held
-engine gives columns today's engine refuses: an onset chosen by a condition on
+engine gives columns the previous engine refuses: an onset chosen by a condition on
 a parameter (`if(t < tsw, on, on2)`), alone or beside a window whose onset no
 condition chooses, and a power's base that a parameter's time switches on
 (`(Ca/S)^m` with `Ca = piecewise(0, time < t0, …)`). A step on a pulse's
-closing edge, which today's engine refuses since its nudged probes read the
+closing edge, which the previous engine refuses since its nudged probes read the
 closing power a hair from its zero (#949), is placed from the schedule (G5),
 and its columns are given; so are those of a window whose closing edge
 another window opens on, on the time, with a power regular there. Where the
 opening power is singular, each window with parameters of its own, the
 opening window's columns are given and the closing window's are refused (the
 integrator enters their frame after the instant too). On a counter clock the
-closing window's columns are refused in both, as on today's engine. Where a
+closing window's columns are refused in both, as on the previous engine. Where a
 switch on the time picks the onset of a pulse whose closing power is singular
 (`onset = if(t < tsw, on, on2)` beside `(1 − (t − onset)/D)^0.1`), the held
 engine gives the columns, and refuses by name those of two such pulses that
-close at one time; today's engine runs neither (#2059). A crossing within an instant after an edge a
+close at one time; the previous engine runs neither (#2059). A crossing within an instant after an edge a
 column's frame moves is refused on both engines, by another message: on the
 held engine, as a restart too soon after a switch time.
 
@@ -997,7 +1010,9 @@ has only the reactions that change that species evaluated, with what their rates
 read (`ReadPlan::rates`). The whole right-hand side is evaluated for it only where
 that rate reads another species' `rateOf`, or where the model has a table function.
 The partials of the surfaces, which the check for a state at rest takes for each
-surface at every output row, are read the same way.
+surface at every output row, are read the same way. A partial can overflow where its
+surface does not: the slope of `1/(1 + exp(u))` is no number from u = 710 on. The speed
+of that surface is then a difference along the flow (`Classifier::speed_of`, #2060).
 
 **How many times.** A run that restarts at each crossing takes short steps after
 it. One that goes on over its crossings ("No needless restart", below) lets its
@@ -1021,7 +1036,7 @@ windows of a condition that turns many times in one step. `sin(20*X) > 0.9` is o
 where only the outputs read it and X grows at a rate that hardly changes. A window much
 shorter than the ones just before it can be missed too. The run says nothing then
 (contract D14 concedes a window narrower than the looks). The same condition written on
-the time is searched as below. Today's engine works out such an output from the state at
+the time is searched as below. The previous engine works out such an output from the state at
 each row, and has it right.
 
 At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
@@ -1068,10 +1083,12 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 4. **No needless restart**: when a grazing touch or 1-ulp bounce changes no
    branch slot, the integrator does not restart CVODES and steps smoothly past
    the touch. Nor does it where the crossing changes the flows by next to nothing
-   (contract D19): `flows_ahead` reads them at the crossing, and at the middle and the end
-   of what is left of the step, before the branches change, and `goes_on_over` reads them
-   again after and compares. (Without the reading at the crossing, a burst that begins there
-   and is over by the middle was lost whole, #2060.) The run goes on where the difference over the length of the
+   (contract D19): `flows_ahead` reads them at the crossing, a ten-millionth of the way
+   along what is left of the step, at its middle and at its end, before the branches
+   change, and `goes_on_over` reads them again after and compares. (Without the first two
+   readings, a burst that begins at the crossing and is over by the middle was lost whole,
+   #2060. The second is for a burst inside a `max(0, ...)`, which is 0 at the crossing
+   itself.) The run goes on where the difference over the length of the
    step is within `kHeldNoRestart` (1e-10) of every species' tolerance. The bar is that
    low because CVODES keeps the bend in its history, and enlarges it where its steps
    grow in the few steps after. It restarts anyway where an event fired, where there
@@ -1115,7 +1132,7 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
      gathered can be several hundred of them at a loose tolerance. Two
      crossings less than about 2e-5 apart, at `rtol` of 5e-7 and looser, can
      then come in the wrong order outside the band, with the columns of that
-     order and no refusal. A tighter tolerance gives the right ones. Today's
+     order and no refusal. A tighter tolerance gives the right ones. The previous
      engine confirms the order there with a second run at `rtol/100`.
 
 ## An event at its threshold
@@ -1291,12 +1308,12 @@ one is entered at the next.
 
 ## The steady state (#2058)
 
-`steady_state()` is the solver it is on today's engine (`src/steady_state.cpp`): the
+`steady_state()` is the solver it is on the previous engine (`src/steady_state.cpp`): the
 same march towards rest, the same ladder of Newton attempts, the same criteria and
 the same tests of what they find. On the held engine it asks another object two
 things, through the interfaces in `src/steady_march.hpp`: to take the next step of
 the march, and which branches the right-hand side is to be read on. A model with no
-switch, and no pulse on a clock, has neither, and is solved as today to the bit.
+switch, and no pulse on a clock, has neither, and is solved as on the previous engine, to the bit.
 
 **By integration.** The march is a held run with no rows and no columns
 (`HeldMarch`), taken through the same loop one step at a time. A crossing on the way
@@ -1332,7 +1349,7 @@ surface to within the root finder's tolerance agrees with either side.
 **What it returns.** The outputs are read with every switch as its condition gives it
 at the rest, as a run's row reads them, and along a slide they are the blend the slide
 holds. An output that reads the time has no value at a steady state, and is NaN, as on
-today's engine. The derivatives (`sensitivity_params`) are those of the branches the
+the previous engine. The derivatives (`sensitivity_params`) are those of the branches the
 state rests on. Where it rests on a surface, a parameter that moves it along the
 surface has that derivative too. One that takes it off the surface has a derivative
 only where both sides give the same, and is refused with
@@ -1394,14 +1411,14 @@ set by the moment at which the solver's error first takes X across, so that it c
 with the starting values and the tolerance. It is near the one for the side on which the
 rate is switched on. With `X' = 2 - X` rising to `th = 2` and `Y' = max(X - th, 0) - Y/2`,
 dY/dth at t = 40 is 0 upwards and -2 downwards. From X(0) = 1 the engine returns -2.00 at
-rtol 1e-6 and -1.99 at 1e-12, and from X(0) = 0 between -2.00 and -1.87. The default engine
+rtol 1e-6 and -1.99 at 1e-12, and from X(0) = 0 between -2.00 and -1.87. The previous engine
 returns 0. Where the threshold is written as the resting state (`X - a/b`), a column moves
 both together and has one value, and that is the one returned (#2059).
 
 ## The integrator interface
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)
-and nothing else, so that CVODES and IDAS can both sit under it. Today
+and nothing else, so that CVODES and IDAS can both sit under it.
 `CvodesIntegrator`, in `src/held_integrator.cpp`, puts CVODES there, in a plain run
 and in one with sensitivity columns.
 
@@ -1415,7 +1432,7 @@ and in one with sensitivity columns.
 | `restart(t, x, s)` | restarts at (t, x) with the columns `s`, dropping the history, so the next step is a first step (G4); CVODES does this with `CVodeReInit`, and `CVodeSensReInit` for the columns |
 | `flows_ahead(f)` | the right-hand side on what is left of the step it is inside of, on the branches held now; false where there is none, or where it has to restart anyway (D19) |
 | `goes_on_over(before)` | asked at the same time with the branches changed and `before` from `flows_ahead`: whether the integrator goes on past the crossing with its history, and no restart (D19) |
-| `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, so it cannot step there (D2 (a)); CVODES' band is `near_output`, the one today's warm run reads (#1501) |
+| `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, so it cannot step there (D2 (a)); CVODES' band is `near_output`, the one the previous engine's warm run reads (#1501) |
 | `flows(t, x, f, s, fs)` | the right-hand side on the branches the model holds now, and the columns' into `fs` where the integrator can evaluate it outside a step (it says whether it did) |
 | `flows_with_scale(t, x, f, f_scale, f_terms)` | evaluates the right-hand side together with per-species additive flow term scales and counts for `dot_plus_scaled` (G9, #2055) |
 | `parameters_changed()` | a branch slot was set: the integrator reads the parameters again |
@@ -1447,14 +1464,14 @@ What later parts add to the interface:
 
 ## The simulator
 
-`Simulator(model, switches="held")` returns a `HeldSimulator`. Its `model` is
+`Simulator(model)` with an ODE method returns a `HeldSimulator`. Its `model` is
 the model given, not the held copy. Before each run, what was set on the model
 given since the last run is carried into the held copy: its parameters, its
 state, its clock, the baseline `save_concentrations()` saved, and the flags and
 dx/dθ seeds that go with them (`NetworkModel.copy_run_state_from`). After the
 run, raised or returned, the run's end is left on the model given the same way,
-so a second run continues the first as it does on today's engine, and a reset
-returns where today's would.
+so a second run continues the first as it does on the previous engine, and a reset
+returns where that engine's would.
 
 The data of the model's tables is written into the laws of the held copy, which has no
 table of its own. So where `Model.add_table_function` has given a table new data since
@@ -1487,7 +1504,7 @@ copy does, since `start="initial"` resets the copy.
 Between runs the Simulator reads and writes the model given, not the held copy.
 So `set_state`, `get_state`, `set_time`, `save_concentrations`,
 `restore_concentrations`, `snapshot`, `restore`, `intervene` and `auto_atol` are
-the calls of today's engine, unchanged, and so are the calls that make runs one
+the calls of the previous engine, unchanged, and so are the calls that make runs one
 after another: `run_until`, `parameter_scan` and `bifurcate`. Only while a run or
 a steady-state solve is made does the Simulator read the copy
 (`_held_engine.on_the_copy`): the model given is carried into the copy first, and
@@ -1516,9 +1533,9 @@ thread ran before it: each starts with the sparse solver's pivots chosen afresh
 (`CvodeSimulator.forget_pivot_order`), where a second `run()` of one Simulator, on
 either engine, goes on from the first's. So a row gives the numbers that the first
 `run()` of a Simulator of its own gives, but for the last digits where a clone
-rounds a concentration in a compartment once more, as a row on today's engine does.
+rounds a concentration in a compartment once more, as a row on the previous engine does.
 
-`run_replicates` is for the stochastic methods, and says so as on today's engine.
+`run_replicates` is for the stochastic methods, and says so as on the previous engine.
 
 A fit clones one prepared model for every simulation, and makes a Simulator of each
 clone. So a new Simulator leaves an engine of its own kind on the model given
@@ -1528,7 +1545,7 @@ on, and the next Simulator of either model takes a copy of it (`HeldEngine.of`),
 cost of two clones, or of one for a model with no switch, event or table. No run uses
 the one kept. It is not used for a model whose tables were given new data since, which
 the held copy has written into its laws, and it is replaced when a later Simulator has
-made something it lacks, such as the code of the sensitivities. As on today's engine, a
+made something it lacks, such as the code of the sensitivities. As on the previous engine, a
 clone also has the first model's answer to whether the analytical Jacobian can be used.
 It was asked at the state that model stood at, so a model loaded afresh at another state
 can take the other Jacobian, and differ within the tolerances.
@@ -1551,9 +1568,9 @@ recorded, and at each instant between two rows, once everything there is applied
   by `and` for one, has no such place to find and is asked at the rows and the
   instants alone.
 - **The steady state** is asked at each row after the first, by the test and the
-  tolerances of today's engine: the size of the right-hand side, and with columns
+  tolerances of the previous engine: the size of the right-hand side, and with columns
   the size of each column's rate too (#1516). A model that a clock or an event can
-  still move is never asked, as on today's engine. The held copy reads a clock
+  still move is never asked, as on the previous engine. The held copy reads a clock
   through its slots and does not say so, so `HeldEngine.run_core` asks the model
   given.
 
@@ -1585,7 +1602,7 @@ pinned under "The new engine's constants" in the
 `kHeldPointsPerCrossing` (8), `kHeldMostScreenPoints` (1000), `kHeldScreenGolden` (24),
 `kHeldNoRestart` (1e-10), `kHeldCrossingsPassed` (5), `kHeldRootTolUlps` (100.0),
 `kHeldRestBand` (4.0), `kHeldOrderBand` (50.0) and `kHeldTimerApart` (1e-12). Its roundoff band is `near_output`, which reads `kSwitchInstantUlps` and
-`kPlainInstantFloor`, as today's warm run does. How far it moves a counter clock
+`kPlainInstantFloor`, as the previous engine's warm run does. How far it moves a counter clock
 at an instant is one instant of `kSwitchInstantUlps` too (the run loop, above). `_held_engine._NAMED` is how many
 of the run's starting branches a refusal names, and `_CHECK_EVERY` how many
 pieces of a slot's run the plan works out between two looks at the clock: a
@@ -1617,7 +1634,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_order.hpp`, `held_order.cpp` | whether the order of two crossings close together matters to a column |
 | `src/held_schedule.hpp`, `held_schedule.cpp` | the stops of the plan, in order |
 | `src/held_timers.hpp`, `held_timers.cpp` | the stops the run places itself after a fire, of the triggers that count from a time it set |
-| `src/held_turn_search.hpp`, `held_turn_search.cpp` | how the time a trigger turns moves, where the trigger's gradient does not show it; the default engine looks here too |
+| `src/held_turn_search.hpp`, `held_turn_search.cpp` | how the time a trigger turns moves, where the trigger's gradient does not show it; the previous engine looks here too |
 | `src/held_turns.hpp`, `held_turns.cpp` | the switches that turn at one instant, whose times can be a rounding error apart |
 | `src/held_as_written.hpp`, `held_as_written.cpp` | the switches as a row, or the events of an instant, read them |
 | `src/held_first_flows.hpp`, `held_first_flows.cpp` | the flows a run leaves an instant with, and its first step, where the branches set there have no value at the instant |
@@ -1641,12 +1658,12 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_events.hpp` | the event runtime: triggers, delays, priorities and firing |
 | `src/held_host.hpp`, `held_host.cpp` | the model behind `held::run`'s questions, and how a row is recorded |
 | `src/held_columns_host.hpp`, `held_columns_host.cpp` | the questions only a run with sensitivity columns is asked |
-| `src/value_difference.hpp`, `value_difference.cpp` | the checks on the differenced derivative of what an event assigns, which the default engine makes too |
+| `src/value_difference.hpp`, `value_difference.cpp` | the checks on the differenced derivative of what an event assigns, which the previous engine makes too |
 | `src/smooth_term.hpp`, `smooth_term.cpp` | where a smooth function of the time stands still and then moves, for the stops at smooth pulses |
 | `src/held_run_parts.hpp`, `held_run.cpp` | what `held::run` is given for a run, put together, and a run over it |
 | `src/steady_march.hpp` | what the steady-state solver in `src/steady_state.cpp` asks of the engine under it |
 | `src/held_march.hpp`, `held_march.cpp` | the held engine's answers: a run taken a step at a time, and the branches the solver's own evaluations are read on |
-| `src/cvode_impl.hpp` | what these files share with the default engine in `src/cvode_simulator.cpp` |
+| `src/cvode_impl.hpp` | what these files share with the previous engine in `src/cvode_simulator.cpp` |
 
 No function of the held engine may be longer than 100 lines of code, not counting
 blank lines and comments (#2428). `python scripts/held_function_sizes.py` lists the
@@ -1690,20 +1707,20 @@ rests worked out by hand (#2058).
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both
 engines ([its README](https://github.com/lanl/bngsim/tree/main/parity_checks/held_engine)
 has the results). The discontinuity suite's draws judge the held engine on the
-time-switch cases against today's:
+time-switch cases against the previous engine's:
 
 ```bash
-python parity_checks/discontinuity/discontinuity_draws.py record DIR --set runs1915 --cases time_window,table_index_function,periodic_window,pulse_time,gauss_time,table_step_switch_time,table_kink_switch_time,step_time,sawtooth_time,triangle_time,coincident_sum,coincident_and,kepler_time --sim-option switches=held
+python parity_checks/discontinuity/discontinuity_draws.py record DIR --set runs1915 --cases time_window,table_index_function,periodic_window,pulse_time,gauss_time,table_step_switch_time,table_kink_switch_time,step_time,sawtooth_time,triangle_time,coincident_sum,coincident_and,kepler_time
 ```
 
 Recorded on 2026-12-12 at `a988c495`, 480 draws of each of the 13 cases' 2,308
 points and convergence rows: the held engine fails no point on any draw.
 Compared with a record of `main` at `06264528`, 291 points pass on the held
-engine that fail on today's, beyond what the draws can tell apart, and none
+engine that fail on the previous one, beyond what the draws can tell apart, and none
 fails more often. They are every mark on these cases: #1995's 65 stalls,
 #1799's 80 short rows (on `gauss_time`, `triangle_time` and the coincident
 cases), #1646's 24 and #2003's 12 instants a double apart, #1805's 4, #1657's
 6, #1797's 4, and `kepler_time`'s 48 e and M columns and 48 k0 and k1 columns
-(#2082). The marks stay on today's engine until the held engine is the default
+(#2082). The marks came out when the held engine became the default
 (#2060). The first 24 draws recorded again at `3884fd8e`, after the fixes from
 review, give that record's outcome and error ratio on every point.

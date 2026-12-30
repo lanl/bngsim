@@ -165,20 +165,19 @@ var c = 0.5;
 E: at (time == c && c < 91): dose = dose + 100, c = c + 1;
 ```
 
-The run stops on each instant in turn: 0.5, 1.5, 2.5 and so on. This also works
-where `c` is read through an assignment rule, after a delay, with `!=`, and for
-a first dose or a later one (`time == t0 || (time == c + t0 && time < t_end)`).
-In a stochastic run, a value within rounding of a whole number is kept on that
-number.
+The run stops on each instant in turn: 0.5, 1.5, 2.5 and so on. In an ODE run any
+event may set `c`, one on the state included. This also works where `c` is read
+through an assignment rule, after a delay, with `!=`, and for a first dose or a later
+one (`time == t0 || (time == c + t0 && time < t_end)`).
 
-For this, each event that sets `c` must fire at a fixed time (`time >= t1`), on
-such an instant, or on a flag only events set (`on == 1`) at the instant another
-event raises it. And it must set a value known before the run: numbers,
-constants, parameters events set, or the instant's time. Several such events at
-one instant run together where none reads or sets what another sets.
-
-Otherwise the run is refused, with an error naming the parameter and why. It is
-refused when:
+A stochastic run places the instants before it starts, so it asks more. A value
+within rounding of a whole number is kept on that number. Each event that sets `c`
+must fire at a fixed time (`time >= t1`), on such an instant, or on a flag only
+events set (`on == 1`) at the instant another event raises it. And it must set a
+value known before the run: numbers, constants, parameters events set, or the
+instant's time. Several such events at one instant run together where none reads or
+sets what another sets. Otherwise the run is refused, with an error naming the
+parameter and why. It is refused when:
 
 - an event on the state sets the parameter, or reads such a parameter;
 - two events at one instant each set what the other reads, or a third reads
@@ -187,10 +186,6 @@ refused when:
   reads;
 - an event on `time > t1`, which fires at a root just after t1, makes a trigger
   rise, or executes beside an instant where their order matters;
-- in an ODE run, an instant falls within rounding of another instant's stop, or
-  of a fixed-time event that reads or sets what it does, since the integrator
-  merges them (every 8 h beside every 12 h, in days, puts 1/3 + 1/3 + ... at
-  1.9999999999999998 beside 2.0; a stochastic run takes both);
 - the events execute more than 10,000 times in one run. Run it in shorter legs.
 
 An equality that no double satisfies, such as `time - 1 == 1.3`, can never fire.
@@ -220,12 +215,7 @@ That evaluator reads a number written with 17 digits (`3.0700000000000003`, or
 a time between two short ones) more finely than a double holds it, so where
 several doubles of t give the threshold exactly, the stop can be several doubles
 after the first of them (up to 15 in a sweep of 400 thresholds, as in earlier
-versions), and a row on one of those doubles can read the state before the event. The
-stop can also land on one of those doubles before the row, and a counter, whose
-value is integrated, has not reached the threshold at that stop: the event is
-taken after the row, which reads the state before the event at every run length,
-where the same trigger written on the clock reads the state after it (`x >= 3.9`
-from `x = 3`, a row at 0.9; `x >= 1002.37` from `x = 1000`, a row at 2.37). A
+versions), and a row on one of those doubles can read the state before the event. A
 trigger written with `abs()` or a square,
 `abs(x - 3.1) <= 0.5` or `(x - 3.1)^2 <= 0.25`, is two such crossings, one per
 edge, each placed by the operator written. A strict `x > 2.6` (or
@@ -284,9 +274,9 @@ a first run is.
 
 ### An event beside a rate-law switch
 
-A forward-sensitivity run stops at a state-dependent switch in a rate law,
-`if(A < thr, ...)`, and restarts about 1e-13 of the time scale past it. An event
-whose trigger rises inside that step, such as `at (A < thr)` on the same
-threshold, has no crossing of its own to locate, so the run is refused rather
-than the event dropped. A trigger that falls there is recorded, so its next
-rise fires. Runs without sensitivities are not affected.
+An event may share a threshold with a rate law, such as `at (A < thr)` beside
+`if(A < thr, ...)`, or fall at the same time as a switch. A run with sensitivities
+takes both. Where a requested parameter moves one and not the other, and their order
+changes the result, the column of that parameter is refused. See
+[An event at the same time as a
+switch](sensitivities.md#an-event-at-the-same-time-as-a-switch).

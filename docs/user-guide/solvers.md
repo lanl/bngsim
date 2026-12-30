@@ -1,12 +1,12 @@
 ---
-summary: "ODE solver settings: tolerances and their defaults, per-species and tracking atol, the Jacobian, dense and sparse (KLU) linear solvers, rate laws that switch on time, runs far from t = 0, failed solves, and logging."
+summary: "ODE solver settings: tolerances and their defaults, per-species and tracking atol, the Jacobian, dense and sparse (KLU) linear solvers, rate laws that switch, runs far from t = 0, failed solves, and logging."
 ---
 
 # Solver configuration
 
 This page covers the settings of the ODE solver (CVODE): tolerances, step
 limits, the Jacobian, the linear solver, and what to expect from rate laws that
-switch on time, runs that start far from 0, and solves that fail.
+switch, runs that start far from 0, and solves that fail.
 
 The examples share one small model whose species span ten decades, as they do
 in a signaling model in molar units (see
@@ -326,7 +326,7 @@ sim = bngsim.Simulator(model, method="ode", jacobian="fd")          # finite dif
 | `"auto"` (default) | Analytical where available, else finite differences. If the analytical run fails to integrate, it retries once with finite differences. |
 | `"analytical"` | Exact derivatives. A failure is raised, not retried. A model with no complete analytical Jacobian (its derivation ran out of budget, a derivative is infinite where the model starts, or `BNGSIM_ANALYTICAL_FUNCTIONAL_JAC=0` is set) is refused, with an error that says so; `"auto"` runs it on finite differences. |
 | `"fd"` | Finite differences: SUNDIALS' difference quotient for dense models, graph-colored differences for sparse (KLU) ones. |
-| `"jax"` | The Jacobian by JAX autodiff, for research: much slower than `"auto"`, and it warns so. Needs `jax` and `jaxlib`; ODE only. |
+| `"jax"` | The Jacobian by JAX autodiff, for research: much slower than `"auto"`, and it warns so. Needs `jax` and `jaxlib`; ODE only, on [the previous engine](#the-previous-engine). |
 
 After a run, `sim.jacobian_strategy` reports what was used: `"analytical"`,
 `"fd"` or `"jax"`. It reports `"fd"` whenever finite differences were used,
@@ -345,10 +345,9 @@ step places a bet at every step too. The retry is logged once per Simulator, so
 on a model where the attempt always fails, such a loop pays for it at each step
 with one warning: pass `"fd"` to skip it.
 
-The retry under `"auto"` exists because a rate law that jumps in a state
-variable (an `if()` on a threshold the state sits at) has an exact derivative
-that ignores the jump, which can stop CVODE's corrector. Use `"fd"` to compare
-against the analytical Jacobian, or if you suspect it. For a system SUNDIALS of
+The retry under `"auto"` exists because a rate law can have an exact derivative
+that CVODE's corrector cannot use, such as the infinite one of `sqrt(S)` at `S = 0`.
+Use `"fd"` to compare against the analytical Jacobian, or if you suspect it. For a system SUNDIALS of
 another release, see [Installation](../installation.md#from-source).
 
 ### Derivation budgets
@@ -483,122 +482,92 @@ counts the BLAS factorizations. A smaller model keeps the built-in LU, and
 `solver_stats["linear_solver"]` reports it (0). `BNGSIM_LAPACK_DENSE_MIN_N` sets
 the 256 and `BNGSIM_LAPACK_DENSE_K` the five.
 
-## Rate laws that switch on time
+## Rate laws that switch
 
 A rate law that is flat on both sides of a short window, such as
 `if(time() >= 100 && time() <= 100.5, k, 0)`, shows an adaptive solver no
-error, so a step can jump over the window entirely. BNGsim finds the times
-where such a rate law changes before the run, stops the integration at each,
-and restarts there. It handles:
+error, so a step can jump over the window entirely. BNGsim holds every
+condition of a model on the side it is on, finds the time at which it changes,
+stops the integration exactly there, and restarts on the other side. The
+solver never sees a jump inside a step. This needs no setting, and it holds for
+conditions on the time, on a counter species fed at a constant rate, and on the
+model's state.
 
-- comparisons of the clock with constants, in an `if()` or as a number
-  (`k*((time()>=100)*(time()<=140))`);
+### Conditions on the time
+
+These are solved exactly, before the run:
+
+- comparisons of the clock with constants or parameters, in an `if()` or as a
+  number (`k*((time()>=100)*(time()<=140))`);
 - `floor`, `ceil`, `trunc`, `round`, `rint`, `frac`, `sign` and `mod` of the
-  clock, and repeating schedules written with them;
-- windows written with `abs`, `min`, `max`, powers, exponentials or sinusoids,
-  and pulses that only bend (`max(0, 1 - abs(time()-t0)/w)`);
+  clock, and repeating schedules written with them or with `%`;
+- windows written with `abs`, `min`, `max`, squares, powers, exponentials,
+  logarithms or sinusoids, at any width, and pulses that only bend
+  (`max(0, 1 - abs(time()-t0)/w)`);
 - the breakpoints of a table function over time;
-- the same conditions on a counter species fed at a constant rate;
-- smooth bumps: `exp` of a quadratic in the clock with a negative leading term
-  (also written `_e^` or `pow(_e, ...)`), and `cosh` or `tanh` of a linear
-  function of it, such as `1/cosh(u)^2`. BNGsim stops at each bump's center. A
-  bump centered just past the end of the run gets a stop at the end.
+- the same conditions on a counter species fed at a constant rate.
 
-A condition of a shape BNGsim knows is solved exactly. Any other is evaluated
-over the run on finer and finer grids until the number of changes agrees, and
-a stop is placed at each. That evaluation is redone when the run window or a
-parameter it reads changes, which adds up in a loop of short `run_until` legs
-or a fit.
+A condition of any other shape is searched ahead of the run, on finer and finer
+places, and its changes are found to the last digit.
+
+The run also stops on each smooth pulse of the time or of a counter: `exp` of a
+quadratic, `1/cosh(u)^2`, or any other shape, one that repeats
+(`exp(-((mod(time(), 24) - 12)/0.75)^2)`) or one that an event moves included.
 
 **Many stops cost accuracy.** Each restart spends about one unit of the local
 error tolerance. With tens of thousands of stops, a quantity of order
 `n_stops × atol` is lost: `mod(time(), 0.0003)` over 10 time units (33,000
-stops) accumulates 1.5e-3 at `atol=1e-8`, and 2e-8 at `atol=1e-14`. Tighten
-`atol` for runs with many stops and small quantities.
+stops) integrates to 1.5e-3, and is 4e-4 off at `atol=1e-8` and 4e-7 off at
+`atol=1e-14`. Tighten `atol` for runs with many stops and small quantities.
 
-Between stops, after a restart where the rate law is flat, the run checks each
-long step at its quarter points before taking it, so a pulse at the start of a
-stretch is not stepped over. It cannot see a pulse that is zero at all those
-points, or one inside a step shorter than a quarter of what is left of its
-stretch, and runs with sensitivity columns skip the check. For these, and for a
-narrow pulse in a run with no stops, pass `max_step` no larger than the pulse.
+### Conditions on the state
+
+A condition such as `if(S > 5, ...)` changes at a time that is not known before
+the run. The run watches it, and stops where it changes. Three things can happen
+there:
+
+- **The state crosses.** The run restarts on the other side.
+- **The state slides.** Where both sides push the state back to the threshold, as
+  `if(X < 1, 2, -1)` does, it can only stay on it. The run follows it along the
+  threshold, and a rate that reads the condition gets the mean that keeps it
+  there.
+- **The crossings never end.** A model whose crossings come ever closer together,
+  such as `sin(1/(time()-t0)) > 0.5`, is refused as `solver.chattering`. The
+  error names the condition and the time. Run it up to that time.
+
+A window on the state that is narrower than a step can resolve may be missed.
+Pass `max_step` no larger than the time the state takes to cross it.
 
 ### What it does not cover
 
-- **A smooth pulse of another shape**, such as `exp(-u)/(1+exp(-u))^2`, or a
-  bump on a counter whose feed reads the state or is changed by an event.
-  Pass `max_step` no larger than the pulse's width. A counter that an event
-  resets gets a stop only on the first bump, and a warning says so.
-  `Simulator(model, switches="held")` needs no `max_step` for a pulse of the time
-  or of a counter: it stops on each one, whatever its shape, one that repeats
-  (`exp(-((mod(time(), 24) - 12)/0.75)^2)`) or one an event moves included. One
-  dose on a drift more than a sixteenth as steep as itself, inside the same rate
-  term, still needs it.
-- **A window narrower than 1/8,192 of the run that no sample can see**, such as
-  `exp(-((time()-t0)/s)^2) > 0.5` with a tiny `s`, or one made with the `%`
-  operator. Windows made by the calls listed above are found at any width.
-- **A condition whose changes cannot be counted**, such as
-  `sin(1/(time()-t0)) > 0.5`. The run is refused with an error that names it.
-  Run it in shorter legs with `run_until`, or pass `max_step` no larger than
-  half the shortest stretch between switches, which then stands in for the
-  stops.
-- **A step call whose argument rounds back and forth across a level.**
-  `sign(time()^3 - 15*time()^2 + 75*time() - 125)` flips between -1 and 1 near
-  5, because the terms cancel below their rounding. The run is refused with an
-  error naming the call and the stretch. Write it as `(time() - 5)^3`.
-  `max_step` does not help here.
-- **A step call whose argument stays within rounding of a level.**
-  `floor(1e9 + 3e-7*sin(time()))` and `floor(tanh(u))` creep along their last
-  places near a level. BNGsim reads such a call finely for up to two million
-  evaluations and places a stop at every change. Past that, the run is refused
-  with an error naming the call and the stretch.
-- **More than 1,000,000 switches in one run.** A repeating schedule or sinusoid
-  that is the only switch in the model is then run under a step bound of half
-  its shortest stretch. Anything else is refused with an error naming the
-  condition. Run it in shorter legs with `run_until`, or pass `max_step` no
-  larger than half the shortest stretch between switches. A `max_step` wider
-  than a stretch BNGsim knows of is tightened to half of it. A bound that would
-  take more than 1e8 steps is refused.
-
-### Step calls on a clock far from 0
-
-Far from 0, a line such as `1e12 + time()` holds each double for a stretch of
-time, so a step call on it (`floor((1e10 + time())/0.01)`, a `mod` of
-`1e12 + time()`) is a staircase. Where the reading above refuses such a law or
-leaves it without stops, BNGsim reads it one double of its argument at a time
-instead, with a stop on each change. Between stops the rate is constant and is
-integrated exactly.
-
-- **Up to 1,000,000 stops.** A law that needs more is refused by name, whatever
-  `max_step` you pass, because a step bound does not keep it within tolerance.
-  The error gives a leg length: run it in `run_until` legs no longer than that.
-- **A slow sawtooth** such as a time of day,
-  `100*mod(1.7e9 + time(), 86400)/86400`, is integrated as the near-straight
-  line it is. One whose stops do not fit is integrated without them, with a
-  warning to run it in legs that fit.
-- **A `mod` whose argument is more than 2^48 periods from 0** returns its
-  argument's rounding, not a sawtooth. The run uses it as the model reads it,
-  and warns. Take the offset out of what the call divides to get a sawtooth.
-- **SBML's `quotient`** on such a clock is refused by name.
-- **`x - P*floor(x/P)` and SBML's `rem`** on such a clock are not read this
-  way: they are refused where the reading above refuses them, and otherwise run
-  without stops.
-- **Not read this way:** changes closer than 3.5e-13 of the time apart, two
-  such laws in one run, one beside a condition past the stop budget, more than
-  4.2 million treads in a law, and runs with sensitivity columns, an event
-  trigger, a counter clock, or a stochastic method.
+- **A window of an unusual shape that is very short.** A window that none of the
+  shapes above covers, such as
+  `u/(1 + u^4) > 0.3` with `u = (time() - t0)/w`, can be missed where it is
+  shorter than about a 2,000th of the run. Pass `max_step` no larger than the
+  window.
+- **One smooth dose on a steep drift.** A smooth pulse gets no stop where the rest
+  of the same rate term is more than a sixteenth as steep as the pulse itself.
+  Pass `max_step` no larger than the pulse.
+- **More than 1,000,000 switches in one run.** The run is refused with an error
+  that names the condition. Run it in shorter legs with `run_until`.
+- **A step call on a clock far from 0.** The doubles there are coarse, so
+  `floor((1e10 + time())/0.01)` steps where its argument rounds. The run uses it as
+  the model reads it.
 
 ### With sensitivities
 
-In a run with sensitivity columns, the same stops are placed for conditions
-that read none of the requested parameters, and for pulses that only bend. A
-step call whose step times move with a requested parameter
-(`floor((time()-w)/P)` with `w` or `P` requested) is refused by name, since the
-jump in that column is not computed.
+The same stops are placed in a run with sensitivity columns, and each column gets
+the jump that belongs to the crossing. See
+[Rate laws that switch at a time](sensitivities.md#rate-laws-that-switch-at-a-time).
 
-A condition that reads the model's state (`if(S > 5, ...)`) switches at a time
-not known before the run. It is handled as a CVODE root instead; see
-[Events](events.md) and the sensitivities guide.
+### The previous engine
+
+Release 0.22 replaced the part of the ODE solver that handles switches. Results move
+at the rounding level for most models. They move by more where the previous engine
+was wrong at a switch. `Simulator(model, switches="live")` runs the previous engine,
+which also takes `jacobian="jax"`. It will be removed in a later release. Its limits
+are in the documentation of release 0.21, but for one: the sensitivity to a fitted
+delay that stands at 0 can come back as 0 there, with no warning.
 
 ## A run that starts far from t = 0
 
@@ -782,9 +751,11 @@ So do species that drive each other there: `X' = -(1 + Y^2)`,
 can name only the state.
 
 Fix it in the model: constrain the species, or write the law so it is defined
-where the solver looks. `ln(abs(S))` equals `ln(S)` for every `S > 0` and is
-the cheapest fix. An `if()` guard also works, but a state-dependent condition
-in a declared rate law is a switch that forward sensitivities refuse.
+where the solver looks. `ln(max(S, 1e-12))` equals `ln(S)` for every `S` above
+1e-12 and is the cheapest fix. A guard such as `if(S > 0, sqrt(S), 0)` works where
+the law has a value at `S = 0`. A logarithm has none there: `if(S > 0, S*ln(S), 0)`
+and `ln(abs(S))` are refused with the code `solver.branch_not_finite` when `S`
+reaches 0.
 
 Before it gives up, a run whose right-hand side or Jacobian is not finite tries
 once more with concentrations below 0 read as 0. The solver's own error often
@@ -840,8 +811,8 @@ python script.py 2> sundials.log                        # both, with the rest of
 ```
 
 - **Set them before the `Simulator` first runs.** They are read when a solver
-  context is made. A `Simulator` running a model with no events, switches or
-  sensitivities makes one on its first run and reuses it. Other runs, each
+  context is made. A `Simulator` makes one on its first run without
+  sensitivities, and reuses it for the next such runs. Sensitivity runs, each
   `run_batch` row and each steady-state solve make their own, and read the
   variables again.
 - **A file name is overwritten, not appended.** Each solver context empties
@@ -850,10 +821,9 @@ python script.py 2> sundials.log                        # both, with the rest of
 - **A name SUNDIALS cannot open** (a file in a missing directory) stops every
   run and steady-state solve, with an error that names the variable.
 
-BNGsim drops the warnings itself for runs whose rate laws switch on state, or
-on time in an SBML model, since they restart at each switch, and for KINSOL
-solves, unless `SUNLOGGER_WARNING_FILENAME` is set. A BNGL rate law that
-switches on time keeps its warnings. The `[ERROR]` lines of a solve BNGsim
+BNGsim drops the warnings itself for models with switches or events, whose runs
+restart at each one, and for KINSOL solves, unless `SUNLOGGER_WARNING_FILENAME` is
+set. The `[ERROR]` lines of a solve BNGsim
 expects to fail and recovers from are always dropped, and so is the one of a
 solver call that `timeout=` ends, or that BNGsim ends because CVODE's step
 passed the largest double: the run raises its own error.

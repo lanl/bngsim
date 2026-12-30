@@ -90,13 +90,14 @@ name: nightly-parity
 # parity_checks/nightly/pr_legs.py maps them, and the corpus job only where one
 # of those reads the corpus (#1387); a scheduled or dispatched run runs them all.
 #
-# SWITCHES (issue #2053). A manual run may set `switches: held`: every leg that runs
-# bngsim's ODE engine against a reference (pr_legs.py's HELD_LEGS) then runs it as
-# Simulator(..., switches="held"), and no other leg runs. Its diff against the
-# committed baselines, which are live runs, is what the held engine does
-# differently; a later night is never compared to it, nor it to a live one
-# (compare.sh), it opens no tracking issue, and its verdicts are no baseline. It
-# cannot record. The scheduled nights and pull requests run live.
+# SWITCHES (issues #2053, #2060). The scheduled nights and pull requests run bngsim's
+# default engine, the held one. A manual run may set `switches: live`: every leg that
+# runs bngsim's ODE engine against a reference (pr_legs.py's ODE_LEGS) then runs it as
+# Simulator(..., switches="live"), the engine that was the default before #2060, and
+# no other leg runs. Its diff against the committed baselines, which are held runs, is
+# what that engine does differently; a later night is never compared to it, nor it to
+# one on the default (compare.sh), it opens no tracking issue, and its verdicts are no
+# baseline. It cannot record.
 #
 # Scheduled workflows run only from the default branch, and GitHub disables them
 # after 60 days without repository activity.
@@ -115,10 +116,10 @@ on:
         options: [replay, live, record]
         default: replay
       switches:
-        description: "live: today's engine; held: the ODE legs only, each with Simulator(..., switches=\"held\") (no record)"
+        description: "held: the default engine; live: the ODE legs only, each with Simulator(..., switches=\"live\"), the default before #2060 (no record)"
         type: choice
-        options: [live, held]
-        default: live
+        options: [held, live]
+        default: held
   pull_request:
     paths:
       - ".github/workflows/nightly-parity.yml"
@@ -160,9 +161,9 @@ env:
   PYTHONUNBUFFERED: "1"
   NIGHTLY_OUT: nightly-out
   ALLOW_MISSING_BASELINE: ${{ github.event_name == 'pull_request' && '1' || '' }}
-  # bngsim's switches for the ODE legs' runners (--switches) and compare.sh: live
-  # except on a manual run that asks for held (see the header).
-  PARITY_SWITCHES: ${{ inputs.switches || 'live' }}
+  # bngsim's switches for the ODE legs' runners (--switches) and compare.sh: held
+  # except on a manual run that asks for live (see the header).
+  PARITY_SWITCHES: ${{ inputs.switches || 'held' }}
   # BioNetGen 2.9.6 (BNG2.pl + run_network + NFsim 2.0.2), the latest release, pinned
   # by sha256 (GitHub's digest of the asset agrees). Earlier references: 2.9.5, with
   # NFsim 2.0.1: 857aae078d30e02c47a54db02f1d94c565abb96c0c0b9dc2a582eba91ee2deca;
@@ -210,8 +211,8 @@ jobs:
             gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --paginate \
               --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt"
             python3 parity_checks/nightly/pr_legs.py < "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/legs.txt"
-          elif [ "$PARITY_SWITCHES" = held ]; then
-            python3 parity_checks/nightly/pr_legs.py --held > "$RUNNER_TEMP/legs.txt"
+          elif [ "$PARITY_SWITCHES" = live ]; then
+            python3 parity_checks/nightly/pr_legs.py --ode > "$RUNNER_TEMP/legs.txt"
           else
             python3 parity_checks/nightly/pr_legs.py --all > "$RUNNER_TEMP/legs.txt"
           fi
@@ -229,14 +230,14 @@ jobs:
             schedule) if [ "$SCHEDULE" = "17 8 * * 0" ]; then mode=live; else mode=replay; fi ;;
             *) if [ -f parity_checks/nightly/reference_archive.json ]; then mode=replay; else mode=live; fi ;;
           esac
-          if [ "$mode" = record ] && [ "$PARITY_SWITCHES" != live ]; then
-            echo "::error::A record run records the reference side beside today's engine; run it with switches: live."
+          if [ "$mode" = record ] && [ "$PARITY_SWITCHES" != held ]; then
+            echo "::error::A record run records the reference side beside the default engine; run it with switches: held."
             exit 1
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "Reference side: **$mode**" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$PARITY_SWITCHES" != live ]; then
-            echo "bngsim's switches: **$PARITY_SWITCHES**. Each leg's diff against its committed baseline, a live run, is what this engine does differently; these verdicts are no baseline." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$PARITY_SWITCHES" != held ]; then
+            echo "bngsim's switches: **$PARITY_SWITCHES**. Each leg's diff against its committed baseline, a run of the default engine, is what this engine does differently; these verdicts are no baseline." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # ------------------------------------------------------------------------- #
@@ -383,10 +384,10 @@ jobs:
       # ROOT and would leave its committed, hash-pinned copy of the cases.
       # DSMTS is stochastic: a held run (see the header) skips it.
       - name: Run DSMTS
-        if: always() && env.PARITY_SWITCHES == 'live'
+        if: always() && env.PARITY_SWITCHES == 'held'
         run: uv run --no-sync python harness/run_dsmts.py --quiet || true
       - name: Compare (DSMTS)
-        if: always() && env.PARITY_SWITCHES == 'live'
+        if: always() && env.PARITY_SWITCHES == 'held'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash parity_checks/nightly/compare.sh dsmts dsmts harness/results/dsmts.json
@@ -398,7 +399,7 @@ jobs:
           path: nightly-out/sbml_semantic/
           retention-days: 30
       - uses: actions/upload-artifact@v4
-        if: always() && env.PARITY_SWITCHES == 'live'
+        if: always() && env.PARITY_SWITCHES == 'held'
         with:
           name: nightly-dsmts
           path: nightly-out/dsmts/
@@ -1246,7 +1247,7 @@ jobs:
           cat body.md >> "$GITHUB_STEP_SUMMARY"
           echo "alert=$([ "$rc" -ne 0 ] && echo 1 || echo 0)" >> "$GITHUB_OUTPUT"
       - name: Open or update the tracking issue
-        if: steps.sum.outputs.alert == '1' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && env.PARITY_SWITCHES == 'live'
+        if: steps.sum.outputs.alert == '1' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && env.PARITY_SWITCHES == 'held'
         env:
           GH_TOKEN: ${{ github.token }}
           TITLE: "Nightly parity: regressions detected"

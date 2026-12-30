@@ -12,8 +12,8 @@ between crossings; this is the model that guarantee integrates. The
 interpreter and generated C read the copy's texts, and so do its analytic
 Jacobian and its sensitivity right-hand side, so every evaluation reads `b`.
 
-Today's engine keeps its own model, its own texts and its own generated C.
-The [held engine](held-engine.md), `Simulator(model, switches="held")` (#2052),
+The previous engine keeps its own model, its own texts and its own generated C.
+The [held engine](held-engine.md) (#2052), which every ODE run uses since #2060,
 runs the held copy and moves `b` at the crossings the schedule places.
 
 ```python
@@ -47,7 +47,7 @@ end groups
 model = bngsim.Model.from_net("model.net")
 held = held_model(model)
 print([(s.name, s.construct) for s in held.slots])
-held.fill(0.0, [3.0, 0.0])  # b from today's comparison at X = 3: the first branch
+held.fill(0.0, [3.0, 0.0])  # b from the live comparison at X = 3: the first branch
 print(held.rhs(0.0, [1.0, 0.0]))  # read past its surface, at X = c: k1*sqrt(0)
 ```
 
@@ -62,7 +62,7 @@ Each switch #1922's [switch table](switch-table.md) lists in a function or a
 derived parameter gets one slot, an internal parameter appended after the
 model's own, so no index the model has moves. A rate law reads functions and
 parameters, so these are every switch the right-hand side reads; an event's
-switches are its trigger's, which the engine locates as it does today. The
+switches are its trigger's, which the engine locates as the previous engine does. The
 exception is an inequality of a counter clock in a trigger that also compares
 the state, such as `c > 5` in `c > 5 && X > 1`: it gets a slot too, set where
 a trigger on `c > 5` alone turns, so the two events fire at the same instant
@@ -87,9 +87,9 @@ most of a run whose clock's parameters had moved.
 | `a % m` | `trunc(a/m)`, the quotient ExprTk's `%` (C's `fmod`) leaves | `a - b*m` |
 | a table read | how many of the knots the table breaks at (`_switch_table.breaking_knots`: where it bends, or steps) are at or below the index | the table's piece there, a line between two of those knots |
 
-`HeldModel.fill(t, y)` sets `b` from today's comparisons at a state, through
+`HeldModel.fill(t, y)` sets `b` from the live comparisons at a state, through
 probes read on a clone of the loaded model. With `b` so filled, the copy's
-right-hand side is today's, bit for bit, except for `a % m`, where `a - b*m`
+right-hand side is the live model's, bit for bit, except for `a % m`, where `a - b*m`
 may round where `fmod` does not.
 
 A table that is a function's whole body (`g() = tfun(...)`) is left out of
@@ -143,7 +143,7 @@ A marked residual that is not affine in what it reads (`Xobs*Yobs > c` over
 [`parity_checks/branch_vector`](https://github.com/lanl/bngsim/blob/main/parity_checks/branch_vector/README.md)
 holds two checks: `oracle.py` runs the held copy against every discontinuity
 suite case with a spec (the model written by hand, its branch variables
-explicit), and `corpus.py` against today's right-hand side on every model of
+explicit), and `corpus.py` against the live model's right-hand side on every model of
 the corpora. `python/tests/test_held_branches.py` covers each construct at
 ties and NaN, the clamp, the projection and the refusals, and runs the oracle
 on five cases.

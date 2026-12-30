@@ -257,16 +257,15 @@ hold between two samples, and ends at that time: here `e.result.time[-1]` is
 where `Bound_hot` falls through 10000, not the sample after it. A strict
 comparison that sits on its threshold at the start and leaves it at once
 (`Ctot > 0` with C made from 0) ends the run just after the start, within the
-solver's root tolerance of it. Three cases are asked at the samples alone, so
-the run ends at the next sample that holds the condition: a condition that
-reads the time, in a run integrated on the time since a start far from zero; a
-crossing that, in such a run, rounds onto the time of the sample before it; and
-a crossing at the instant an event's trigger rises, since a sample there holds
-the state after the event. A delayed event is not looked ahead to: a crossing
-within the root tolerance before its assignments are made ends the run with
-the state before them, as a sample there would record it. `e.result` ends at
-the stop, the model is left at its state, and `sim.current_time` is its time,
-so a following `run_until` continues from the stop.
+solver's root tolerance of it. An expression of another form, such as two
+comparisons joined by `and`, is asked at the samples alone.
+
+An ODE run also asks at the time of each event, dose and switch, of the state
+after it. A dose at 2.5 that makes the condition hold ends the run at 2.5.
+
+`e.result` ends at the stop, the model is left at its state, and
+`sim.current_time` is its time, so a following `run_until` continues from the
+stop.
 
 A comparison that only rounding decides, such as a conserved total compared
 with its own value or a decaying species compared with 0, is met wherever
@@ -280,12 +279,9 @@ there, unless an expression condition ends it first; the callable is then
 asked of the result up to that stop. These are also asked only after the run,
 which goes to the end: a condition that reads a species whose reported value
 is set after the run (an assignment rule's target, or a species in a
-compartment whose size changes), any condition on a network-free run, and any
-on an ODE run of a `.net` model whose rate law switches on its state (an `if`
-that reads a species or an observable), which can record a sample again once
-it finds the switch's crossing. Where several conditions hold at the same
-sample, the one added first names the stop; one added later that holds earlier
-ends the run first.
+compartment whose size changes), and any condition on a network-free run.
+Where several conditions hold at the same sample, the one added first names the
+stop; one added later that holds earlier ends the run first.
 
 To continue from where a step started instead, take a snapshot first:
 

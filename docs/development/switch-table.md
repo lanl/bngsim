@@ -1,5 +1,5 @@
 ---
-summary: "For contributors: the switch table, a pass over the expression tree that lists every comparison and kink of a model, with its root function, its sides, whether it jumps or bends, what it reads, and contract D8's marks; what it decides and leaves, and how it is checked against today's code and the discontinuity suite (#1922)."
+summary: "For contributors: the switch table, a pass over the expression tree that lists every comparison and kink of a model, with its root function, its sides, whether it jumps or bends, what it reads, and contract D8's marks; what it decides and leaves, and how it is checked against the previous engine's code and the discontinuity suite (#1922)."
 ---
 
 # The switch table
@@ -97,6 +97,13 @@ A comparison inside a logical condition is a switch of its own, and so is each
 comparison or kink inside another switch's condition: `floor(X) > 2` is two.
 `sides` holds what the switched node is worth on either side, where it has two
 (a comparison's 1 and 0, `max(a, b)`'s a and b, `abs(u)`'s u and −u).
+
+A comparison can also turn where one of its sides stops being a number: `sqrt(X - c) < 2`
+is false below c, where a NaN compares false, and turns at c with no zero of its residual.
+`in_domain` writes such a comparison with its edge, `X - c >= 0 and sqrt(X - c) < 2`,
+before the pass reads the model, so that the edge is a switch of its own (#2060). It does
+this for `sqrt`, the logarithms and powers whose argument is written so that it may be
+negative. A sum or a product of concentrations is not.
 
 Not listed: the smooth pulses of #1286, which flip no branch, and `atan2`'s cut
 (a jump of 2π where its first argument crosses 0 with its second below 0), which
@@ -324,7 +331,7 @@ parameters followed. Anything it cannot show is a jump.
   set of rules reads every spelling: whether an expression built from
   `exp`, `log` and `abs` is 0 everywhere cannot be decided in general. A
   step the pass misses is no worse off than one on no switch's surface:
-  the table lists neither, and a run crosses it as today's engine does. A
+  the table lists neither, and a run crosses it as the previous engine does. A
   bend is continuous as far as the pass can show, not more.
 - **0 on a part.** A term holding a positive power of a factor that is 0 on the
   part is 0 there. The other terms must cancel where the part is solved for a
@@ -616,17 +623,17 @@ MODEL1006230090, most of it in reading the steps beside its bends.
   what a condition reads, clocks included; the marks, and where there are none;
   switches in events and algebraic equations; nests deeper than Python's
   recursion limit and cycles of functions.
-- **Against today's code.** `parity_checks/switch_table/oracle.py` reads back
-  every condition today's code roots on or stops at, and matches each to a
+- **Against the previous engine's code.** `parity_checks/switch_table/oracle.py` reads back
+  every condition that engine's code roots on or stops at, and matches each to a
   switch of the table. Those conditions are the time and state root lists, the
   SBML-registered conditions, and the knots of a table read at time or at a
-  unit-rate counter. Each switch of the table that today has no surface for
+  unit-rate counter. Each switch of the table that the previous engine has no surface for
   must have a reason: it reads parameters only, no rate law reads it, it is in
   an event expression read only when the event fires, it is an equality or a
   value read as a truth value, or it sits inside another switch's residual,
-  where today writes the outer condition through it. The read-back keys each
+  where that code writes the outer condition through it. The read-back keys each
   surface with the pass's own polynomials, so it shows that no surface of
-  today's is missing, not that a residual is right.
+  the previous engine's is missing, not that a residual is right.
 - **Against the engine.** The same oracle asks the engine, which binds each
   name and refreshes each observable and function at a state as a run does,
   what the pass decides. It checks three things at random states and times:

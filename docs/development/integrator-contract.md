@@ -12,12 +12,15 @@ decisions were taken by the maintainer, each as proposed: D1 to D13 on
 #2046 built the cases for the last gaps, D14 on 2026-12-04, as #2071 built
 its cases, D17 on 2026-12-21, as #2428 cleaned up the held engine, D18 on
 2026-12-27, before #2489 gave it stop conditions, and D19 and D20 on 2026-12-29,
-before #2060 makes it the default. They are listed at the end
+before #2060 made it the default. They are listed at the end
 with the options not taken. A guarantee that rests on one names it.
 
-This page states what the integrator owes. It does not describe what the engine
-does today: [Forward-sensitivity terms](sensitivity-terms.md) does that, term by
-term. Each guarantee below says where today's engine falls short, and which
+This page states what the integrator owes. It was written while every run used
+the engine that came before #2060, which `Simulator(model, switches="live")`
+still runs. "Today" and "today's engine" on this page mean that engine, and
+[Forward-sensitivity terms](sensitivity-terms.md) describes it, term by term.
+[The held engine](held-engine.md) describes the one that every run uses since
+#2060. Each guarantee below says where today's engine falls short, and which
 phase-0 cases check it. The evidence is phase 0's suite,
 `parity_checks/discontinuity/` (65 cases, 11,775 nightly rows, 1,142 marks when
 this page was signed off; since #2046 part 1, 77, 12,912 and 1,400; since its
@@ -1695,7 +1698,9 @@ where no flow differs, at either place, by more than 1e-10 of its species' toler
 over the length of the step. The middle is read because a state that turns back to
 the surface by the end of the step has no difference there.
 *Added 2026-12-29 (#2060):* the flows are read at the crossing as well, since a burst
-that begins there can be over by the middle.
+that begins there can be over by the middle. They are also read a ten-millionth of the
+way to the end of the step, since a burst that `max(0, ...)` lets through is 0 at the
+crossing itself.
 
 The bar is far below the tolerance because the solver's history keeps the bend. Where
 the steps grow in the few steps after it, they enlarge what the bend put in, until the
@@ -1837,9 +1842,10 @@ Phase 3.5 (#2052) found three more with no case in the suite:
 ## The cases, and the guarantees each checks
 
 Generated from the "Checked by" paragraphs above: each case lists the guarantees
-whose paragraph names it. "Marks today" counts its marks by the issue each names.
+whose paragraph names it. "Marks before #2060" counts the marks that today's engine
+had when this page was written, by the issue each names.
 
-| case | family | guarantees | marks today |
+| case | family | guarantees | marks before #2060 |
 |---|---|---|---|
 | `time_window` | pulse | G2, G5 | none |
 | `table_index_function` | pulse | G2 | #1657 (6) |

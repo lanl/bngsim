@@ -253,6 +253,4 @@ reason means either nothing to report or nothing recorded;
 `has_analytic_sens_rhs` tells the two apart.
 
 The reason tells you what to change. For example, "uses unsupported construct:
-`abs()`" names the thing to rewrite. One case is worse than slow: a rate law
-that switches at a crossing whose time depends on the parameters would get a
-gradient that is wrong at and after the crossing, so BNGsim refuses that run.
+`tgamma()`" names the thing to rewrite.
