@@ -269,6 +269,20 @@ def test_a_law_that_has_no_derivative_is_quoted_as_the_model_writes_it(tmp_path,
             assert law.format(call) in text
 
 
+def test_why_there_is_no_analytical_jacobian_reads_the_same_on_either_engine():
+    """Where the numbers of the reason are numbers, not text, the default's raised TypeError."""
+    text = "species X = 0, Y = 1; k = 1; Y -> X; k*Y; X -> ; k*sqrt(X)\n"
+    said = {}
+    for switches in ("held", "live"):
+        model = _sbml(text)
+        Simulator(model, switches=switches).run((0, 5), n_points=6)
+        said[switches] = model.analytical_jacobian_decline
+        assert model.describe()
+    assert any(not isinstance(v, str) for v in said["held"].values())
+    assert said["held"].keys() == said["live"].keys()
+    assert said["held"]["reason"] == said["live"]["reason"]
+
+
 def test_a_column_refused_at_a_tie_names_what_ties():
     text = (
         "species A, B; A = 1; B = 0; t0 = 2; t1 = 2; A -> ; 0.1*A\n"

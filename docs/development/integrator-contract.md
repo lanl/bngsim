@@ -1369,6 +1369,16 @@ rate multiplies by S. The species that the guard adds up are taken not to be bel
 the parameters that weigh them to be above 0. A branch that has no limit at its surface
 (`1/N`, `ln(N)`) is refused by name as above.
 
+A population that dies out by a constant share is never 0. Once N is under the absolute
+tolerances, its sign, and `I/N`, are the solver's error. So where a guard compares a sum of
+two species or more with 0, and every rate that reads the guard goes to 0 with the sum at
+least as fast as the sum itself, the guard changes sides at a few times the absolute
+tolerances, once the sum has been well above that. The rates it turns off there are
+smaller than the tolerances. `N == 0` is then read as `N <= 0`, and `N != 0` as `N > 0`. A
+guard that something else reads as well, such as an event, the threshold of another
+switch, or a rate that jumps where the sum is 0, changes sides at 0. So does one of a
+model whose sum starts smaller than that and stays so, as a count in moles may.
+
 Phase 3.4 (#2051) builds this in the held copy, `bngsim._held`
 ([held branches](held-branches.md)). A projection moves each quantity the
 residual reads by its share of the residual's gradient, and needs the residual

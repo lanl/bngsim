@@ -4247,6 +4247,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("reads_slots", &bngsim::HeldRoot::reads_slots)
         .def_readwrite("reads_state", &bngsim::HeldRoot::reads_state)
         .def_readwrite("has_jump", &bngsim::HeldRoot::has_jump)
+        .def_readwrite("fades", &bngsim::HeldRoot::fades)
         .def_readwrite("grad_complete", &bngsim::HeldRoot::grad_complete)
         .def_readwrite("gp_complete", &bngsim::HeldRoot::gp_complete);
     py::class_<bngsim::HeldDependent>(m, "HeldDependent")

@@ -1904,7 +1904,10 @@ class Model:
             solved = self._held_kept
             if solved is None or (why := solved.model.analytical_jacobian_decline) is None:
                 return None
-            return {k: solved.held.as_given(v, self._core) for k, v in why.items()}
+            return {
+                k: solved.held.as_given(v, self._core) if isinstance(v, str) else v
+                for k, v in why.items()
+            }
         return dict(self._jac_decline or _NO_DECLINE_RECORD)
 
     # ─── Load-phase timing accessors ──────────────────────────────────────

@@ -39,7 +39,9 @@ _SOME = 1e-3
 
 _LOGS = frozenset(("ln", "log", "log10", "log2"))
 # Near an argument of 0, as the argument; elsewhere finite.
-_LIKE_ARGUMENT = frozenset(("asinh", "atan", "erf", "expm1", "log1p", "sin", "sinh", "tan", "tanh"))
+_LIKE_ARGUMENT = frozenset(
+    ("asinh", "atan", "erf", "expm1", "log1p", "sin", "sinh", "tan", "tanh")
+)
 # Finite, and not 0, near an argument that is.
 _LIKE_ONE = frozenset(("cos", "cosh", "exp"))
 
@@ -119,6 +121,18 @@ class Nearing:
         self.leaves = frozenset(self.powers)
         self._memo: dict[tuple, _Order] = {}
 
+    def fades(self, p: _Poly, factors: float, counts: Callable[[tuple], bool]) -> bool:
+        """Whether each term of ``p`` that ``counts``, times ``factors`` powers
+        of ``z``, goes to 0 as ``z`` does, or faster (or slower by a few
+        logarithms)."""
+        for m in p:
+            if counts(m):
+                moving = tuple((f, e) for f, e in m if not self.model.is_constant(f))
+                lo = self._term(moving)[0]
+                if lo is None or lo + factors < 1 - _SOME:
+                    return False
+        return True
+
     def order(self, p: _Poly) -> _Order:
         """The order of a polynomial: of its terms, or of the one that leads."""
         if not p:
@@ -138,18 +152,22 @@ class Nearing:
 
     def _floor(self, terms: list[tuple[_Order, tuple, bool]]) -> float | None:
         """``hi`` of a sum of terms none of which takes from another: at least
-        each of them, and at least ``z`` where its species are all there."""
+        each of them, and at least ``z^k`` where each of its species is there to
+        the power ``k`` or a lower one, as in ``S*S + 2*S*I + I*I``."""
         if len({up for _, _, up in terms}) > 1:
             return None
         if not all(self._not_negative(f) for _, m, _ in terms for f, _ in m):
             return None
         found = [hi for (_, hi), _, _ in terms if hi is not None]
-        whole: dict = {}
+        alone: dict[tuple, float] = {}  # by species, the power of ``z`` it is to its own
         for _, m, _ in terms:
-            if len(m) == 1 and m[0][1] == 1:
-                whole.update(self.model.linear_form(m[0][0]) or {})
-        if whole and self.leaves <= {s for s, w in whole.items() if w > 0}:
-            found.append(max(self.powers.values()))
+            if len(m) == 1 and m[0][1] > 0:
+                for x, w in (self.model.linear_form(m[0][0]) or {}).items():
+                    if w > 0 and x in self.leaves:
+                        k = m[0][1] * self.powers[x]
+                        alone[x] = min(alone.get(x, k), k)
+        if alone and self.leaves == alone.keys():
+            found.append(max(alone.values()))
         return min(found, default=None)
 
     def _term(self, factors: tuple) -> _Order:

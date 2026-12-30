@@ -401,7 +401,34 @@ void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
 double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                       const double *x) {
     roots->refresh(model, t, x);
-    return model.evaluator().evaluate(roots->roots[static_cast<std::size_t>(r)].residual_id);
+    const HeldRootRuntime::RootEntry &re = roots->roots[static_cast<std::size_t>(r)];
+    return model.evaluator().evaluate(re.residual_id) - re.lift;
+}
+
+void held_lift_surfaces(const HeldSolver &solver, HeldRootRuntime *roots, double t,
+                        const double *x) {
+    if (roots == nullptr)
+        return;
+    std::vector<int> species;
+    std::vector<double> gx;
+    double gt = 0.0;
+    for (std::size_t r = 0; r < roots->roots.size(); ++r) {
+        double &lift = roots->roots[r].lift;
+        if (!roots->plan->roots[r].fades || lift != 0.0)
+            continue;
+        NetworkModel &model = *solver.data.model;
+        const double g = held_eval_root(model, roots, static_cast<int>(r), t, x);
+        held_eval_root_grad(model, roots, static_cast<int>(r), t, x, species, gx, gt);
+        const double band = held::kHeldRestBand * std::sqrt(static_cast<double>(species.size())) *
+                            held_state_tol_g(0.0, solver.atol, solver.atol_v, x, species, gx);
+        // The residual may be the sum's negative: `0 - N`.
+        const double sign = !gx.empty() && gx.front() < 0.0 ? -1.0 : 1.0;
+        bool below = false;
+        for (std::size_t k = 0; k < species.size(); ++k)
+            below = below || sign * gx[k] * x[species[k]] < 0.0;
+        if (std::isfinite(band) && (below || sign * g > 2.0 * band))
+            lift = sign * band;
+    }
 }
 
 void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t, const double *x,
@@ -412,7 +439,7 @@ void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t
         return;
     roots->refresh(model, t, x);
     for (std::size_t r = 0; r < nr; ++r)
-        u[r] = model.evaluator().evaluate(roots->roots[r].residual_id);
+        u[r] = model.evaluator().evaluate(roots->roots[r].residual_id) - roots->roots[r].lift;
 }
 
 void held_eval_root_grad(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
@@ -631,6 +658,8 @@ class RestOnSurface {
         }
         if (!root_->reads_state || !root_->has_jump || root_->surface_kind != HeldSurfaceKind::Zero)
             return false;
+        if (roots_->roots[r].lift != 0.0)
+            return false; // what jumps there is below the tolerances
         g_ = held_eval_root(model_, roots_, r_, t_, x_);
         if (!std::isfinite(g_))
             return false;

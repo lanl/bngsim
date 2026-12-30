@@ -526,7 +526,9 @@ The marks do not say whether the branch has a limit on its surface. `table.quiet
 does: by switch and side, it lists the parts of the branch that go to 0 there or stay
 bounded, where every mark of the side on the surface is in one
 ([held branches](held-branches.md#contract-d8)). `if(X > 0, X*log(X), 0)` is marked, and
-quiet.
+quiet. `table.fading` lists the switches on a sum of species, in guards of this kind, where
+every rate that reads one goes to 0 with that sum, and nothing else reads one. A held run
+changes the sides of those a little above 0.
 
 **Past the surface** (`on_surface` false), the reading is loose, since a wrong
 mark costs only a check. The argument need be 0 on only one part of the

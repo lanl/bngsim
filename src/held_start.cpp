@@ -15,6 +15,7 @@ namespace bngsim::held {
 
 void Loop::start() {
     check_clocks(plan.clocks, n);
+    host.lift_surfaces(t0, integ.state());
     settle_at_start();
     if (has_events) {
         fire_at_start();

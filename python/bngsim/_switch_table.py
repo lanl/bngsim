@@ -545,6 +545,10 @@ class SwitchTable:
     #: not finite on its surface, where each goes to 0 there or stays bounded
     #: (:mod:`bngsim._surface_limits`).
     quiet: Mapping[tuple[int, int], QuietParts] = field(default_factory=dict)
+    #: The switches on what a guard adds up, where every rate that reads one
+    #: goes to 0 with that sum: ``N > 0`` in ``if(N > 0, b*S*I/N, 0)``. By
+    #: switch, 1 where its residual is the sum and -1 where it is its negative.
+    fading: Mapping[int, int] = field(default_factory=dict)
 
     def __len__(self) -> int:
         return len(self.switches)
@@ -3459,7 +3463,102 @@ def _read_switches(text: ModelText) -> SwitchTable:
         unresolved=frozenset(model.unresolved),
         atan2_cut=_atan2_cut(exprs, rhs, model),
         quiet=quiet,
+        fading=_fading(switches, quiet, exprs, model),
     )
+
+
+def _fading(
+    switches: Sequence[Switch],
+    quiet: Mapping[tuple[int, int], QuietParts],
+    exprs: Sequence[tuple[str, str, Node]],
+    model: _Model,
+) -> dict[int, int]:
+    """:attr:`SwitchTable.fading`: the switches of each surface with a side in
+    ``quiet``, or an equality, that is a sum of two species or more, where each
+    reaction's flux goes to 0 with that sum in every term that reads one of
+    them, and nothing but the reactions reads one."""
+    out: dict[int, int] = {}
+    guards = {k for k, _ in quiet} | {s.id for s in switches if s.holds in ("==", "!=")}
+    for first in sorted({switches[k].surface for k in guards}):
+        here = [s for s in switches if s.surface == first]
+        ways = {s.id: _way_up(model.poly(s.residual), model) for s in here}
+        g = model.poly(switches[first].residual)
+        near = Nearing(g if ways[first] > 0 else _poly_scale(g, -1.0), model)
+        if len(near.leaves) < 2 or set(near.powers.values()) != {1.0}:
+            continue
+        if any(s.construct != "compare" or s.where not in ("function", "parameter") for s in here):
+            continue
+        if _fluxes_fade(near, _Readers(here, model), switches, exprs, model):
+            out.update(ways)
+    return out
+
+
+def _way_up(g: _Poly, model: _Model) -> int:
+    """1 where ``g`` is a sum of species, and -1 where it is one's negative."""
+    return 1 if Nearing(g, model).leaves else -1
+
+
+def _fluxes_fade(
+    near: Nearing,
+    reads: _Readers,
+    switches: Sequence[Switch],
+    exprs: Sequence[tuple[str, str, Node]],
+    model: _Model,
+) -> bool:
+    """Whether every flux that reads a switch fades, and nothing else reads one."""
+    for r in model.text.reactions:
+        if reads.names.isdisjoint(r.rate):
+            continue
+        if r.rate_law != "functional" or len(r.rate) != 1:
+            return False
+        reactants = () if r.whole_flux else r.reactants
+        powers = sum(near.powers.get(("x", i), 0.0) for i in reactants)
+        if not near.fades(model.poly(Sym(r.rate[0])), powers, reads.in_term):
+            return False
+    others = [s.residual for s in switches if s.id not in reads.ids]
+    others += [tree for where, _, tree in exprs if where not in ("function", "parameter")]
+    return not any(reads.in_term(m) for tree in others for m in model.poly(tree))
+
+
+class _Readers:
+    """What reads some comparisons: ``names``, the functions and derived
+    parameters that do, themselves or through others, and :meth:`in_term`,
+    whether a term of a polynomial does."""
+
+    def __init__(self, switches: Sequence[Switch], model: _Model) -> None:
+        self.ids = frozenset(s.id for s in switches)
+        self._texts = frozenset(to_exprtk(s.node) for s in switches)
+        self._model = model
+        self._memo: dict[tuple, bool] = {}
+        names = [
+            n for n, _ in (*model.text.functions, *model.text.parameters) if model.has_body(n)
+        ]
+        found = {s.owner for s in switches}
+        size = 0
+        while len(found) != size:
+            size = len(found)
+            found.update(n for n in names if not found.isdisjoint(model.names_in_body(n)))
+        self.names = frozenset(found)
+
+    def in_term(self, factors: tuple) -> bool:
+        return any(self._in_factor(f) for f, _ in factors)
+
+    def _in_factor(self, f: tuple) -> bool:
+        hit = self._memo.get(f)
+        if hit is None:
+            self._memo[f] = False  # while it is open
+            hit = self._memo[f] = self._look(f)
+        return hit
+
+    def _look(self, f: tuple) -> bool:
+        if f[0] == "p":
+            return any(self.in_term(m) for m, _ in f[1])
+        if f[0] != "a":
+            return False
+        node, kids = self._model.atom_info(f)
+        return (isinstance(node, Compare) and to_exprtk(node) in self._texts) or any(
+            self.in_term(m) for kid in kids for m in kid
+        )
 
 
 def _atan2_cut(exprs, rhs: frozenset[str], model: _Model) -> str | None:

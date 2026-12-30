@@ -180,8 +180,11 @@ struct HeldRoot {
     // derived parameters and other slots too: where one of them flips, the
     // residual can jump, and its own slots are read again (contract G7).
     std::vector<int> reads_slots;
-    bool reads_state = true;   // false for D11 (a) root_on_t time switches
-    bool has_jump = true;      // whether any slot on this surface jumps the RHS
+    bool reads_state = true; // false for D11 (a) root_on_t time switches
+    bool has_jump = true;    // whether any slot on this surface jumps the RHS
+    // Whether the residual is a sum of species, and every rate that reads a slot goes to 0 with
+    // it, as `if(N > 0, b*S*I/N, 0)` does: a run reads the slots a little above 0 (contract D8).
+    bool fades = false;
     bool grad_complete = true; // false when symbolic gx/gt needs FD fallback (e.g. rateOf)
     bool gp_complete = true;   // false when symbolic gp needs FD fallback
 };

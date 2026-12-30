@@ -851,6 +851,12 @@ to the solver as well. Where an event gives a dose, resets a timer or counts,
 the result depends on when the state crossed, or on whether it did, and the
 column is refused.
 
+**A guard on what dies out (D8).** `HeldRoot::fades` marks a surface that is a sum of
+species, `N > 0`, where every rate that reads it goes to 0 with N. `Host::lift_surfaces`
+is asked at the start and at each row, and from when N has been well above its absolute
+tolerances the run reads that surface a little above 0
+([held branches](held-branches.md#contract-d8)).
+
 **Flows with no value at an instant (D8).** `if(A + B > 0, A/(A + B), 0)` is 0/0
 where two empty pools begin to fill, and `if(time > on, (time - on)^(b - 1), 0)`
 with b < 1 is infinite at `on`. `read_first_flows` (`src/held_first_flows.cpp`)

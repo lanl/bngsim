@@ -37,6 +37,9 @@ struct HeldRootRuntime {
         int n_cvode_slots = 1; // 1 for Zero, 2 for cell-bounded [lo, hi]
         double lo = -std::numeric_limits<double>::infinity();
         double hi = std::numeric_limits<double>::infinity();
+        // What the run takes from the residual where it reads it: not 0 on a surface that is read
+        // from a little above 0 (held_lift_surfaces).
+        double lift = 0.0;
     };
     struct EventRootEntry {
         int event_idx = -1;
@@ -193,7 +196,7 @@ struct HeldRootRuntime {
         auto &eval = model.evaluator();
         for (std::size_t r = 0; r < roots.size(); ++r) {
             const RootEntry &re = roots[r];
-            const double u = eval.evaluate(re.residual_id);
+            const double u = eval.evaluate(re.residual_id) - re.lift;
             if (re.n_cvode_slots == 1) {
                 gout[re.cvode_offset] = u;
             } else {
@@ -439,6 +442,14 @@ void maybe_refuse_d8_branch(NetworkModel &model, const HeldRootRuntime *rt,
 void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
                                 const std::vector<double> &branches, double t, const double *x,
                                 const HeldInstant &instant, const HeldClocks *clocks);
+// From here on reads the switches of each surface that `fades` (HeldRoot) from a few times the
+// absolute tolerances above 0, once the residual has been well above that. All that it adds up is
+// the solver's error below it, of either sign, and `S*I/(S + I)` there is as large as rounding
+// makes it. A run that begins with a part below 0 has been there. One that begins small, with no
+// part below 0, is a model in small units, and is read at 0 until it has grown.
+void held_lift_surfaces(const HeldSolver &solver, HeldRootRuntime *roots, double t,
+                        const double *x);
+
 double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                       const double *x);
 void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t, const double *x,

@@ -403,6 +403,12 @@ class Host {
                                                   const HeldInstant &instant,
                                                   const HeldClocks *clocks) = 0;
 
+    // Reads a guard on a sum of species from a little above 0 once it has been well above it,
+    // where what it guards goes to 0 with the sum (HeldRoot::fades).
+    virtual void lift_surfaces(double, const double *) {}
+    // Whether surface `r` is one it reads so. What jumps across it is below the tolerances.
+    virtual bool lifted(int) const { return false; }
+
     // Checks #1548's rest refusal at (t, x) over horizon [t_prev, t_end]:
     // refuses a jump switch whose state came to rest within tolerance of its
     // surface without crossing (contract G9). When `from_root` is true, a root

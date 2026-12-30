@@ -364,6 +364,9 @@ bool CvodeSimulator::Impl::CvodesIntegrator::goes_on_over(const std::vector<doub
     if (!mid_step_ && !std::equal(g_before.begin(), g_before.end(), g_ahead_.begin(), same_sign))
         return false;
     solver_.data.nonfinite_witness = {};
+    // The watch on the poles reads the slots where it is primed, and nothing else primes it here.
+    if (solver_.data.pole_watch != nullptr)
+        solver_.data.pole_watch->primed = false;
     screen_->start_at(t_now_, state());
     return true;
 }

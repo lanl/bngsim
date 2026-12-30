@@ -138,6 +138,21 @@ jumps (`RestOnSurface`, `src/held_roots.cpp`) reads the rates of either side wit
 species a millionth as large, and with the signs that put them on that side.
 `b*S*I/N` has no jump there, and `A/(A + B)` has one.
 
+A guard whose rates all go to 0 with its sum is not left to that error. The table's
+`fading` lists the switches of such a surface (`_fading`, `bngsim._switch_table`): a sum
+of two species or more, compared with 0 in functions and rate laws alone, where every
+flux goes to 0 at least as fast as the sum in each term that reads one of them. Once the
+sum has been more than twice a band above 0, `held_lift_surfaces` (`src/held_roots.cpp`)
+takes that band from the residual wherever the run reads it, and the guard turns off
+there. The band is the one a run is taken to be at rest within, 4n absolute tolerances
+for n species of weight 1. So `if(N > 0, b*S*I/N, 0)` is 0 from N of about 1e-11 on at the
+default tolerances, before `I/N` is noise, and the state goes on through 0 with
+nothing to cross. What jumps there is below the tolerances, so no sensitivity column
+jumps. An `==` or a `!=` on such a surface becomes one-sided, `N <= 0` or `N > 0`: read
+as written, an equality that rounding misses leaves the division taken at an N of either
+sign. A function that is only reported (`share := if(N > 0, I/N, 0)`) reads its other
+branch from there too.
+
 Refused by name, a `SimulationError` with the code `solver.branch_not_finite`
 whose details name the switch, the side held, the expression and the
 operation:

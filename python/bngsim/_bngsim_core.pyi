@@ -545,6 +545,7 @@ class HeldRescheduleResult:
     def stops(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
 class HeldRoot:
+    fades: bool
     gp_complete: bool
     grad_complete: bool
     gt_expr: str
