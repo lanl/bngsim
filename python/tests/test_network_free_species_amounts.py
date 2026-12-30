@@ -354,6 +354,32 @@ def test_a_run_warns_of_a_seed_amount_it_rounds_and_records_it(method, tmp_path)
 
 
 @pytest.mark.parametrize("method", METHODS)
+def test_an_amount_a_rounding_off_a_whole_number_gives_no_warning(method, tmp_path):
+    """0.57*100 is 56.99999999999999, and 57 in the XML and to the SSA. The
+    warning said that the engine on its own starts at 56."""
+    import warnings
+
+    assert 0.57 * 100 != 57.0
+    xml = tmp_path / "product.xml"
+    old = 'id="L0" type="Constant" value="300" expr="300"'
+    text = XML.read_text()
+    assert text.count(old) == 1
+    new = 'id="L0" type="ConstantExpression" value="57" expr="0.57*100"'
+    xml.write_text(text.replace(old, new))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with _session(method)(str(xml)) as session:
+            session.set_param("kp", 0.02)  # works L0 out
+            session.initialize(seed=1)
+            start = session.simulate(0.0, 1e-9, n_points=2)
+        assert _observable(start, "Lfree")[0] == 57.0
+        # An amount set on the model is judged alike.
+        result = _run(method, _model(**{FREE_L: 0.57 * 100}), t_end=1e-9)
+    assert result.notices == []
+    assert _observable(result, "Lfree")[0] == 57.0
+
+
+@pytest.mark.parametrize("method", METHODS)
 def test_whole_number_seed_amounts_give_no_warning(method):
     import warnings
 
