@@ -208,6 +208,7 @@ def test_a_sensitivity_run_beside_a_sign_on_the_state(tmp_path):
     np.testing.assert_allclose(np.asarray(run.sensitivities)[:, 0, 0], expected, rtol=1e-6)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("body", ["k*sgn(A+1)"])
 def test_a_sensitivity_run_beside_a_step_on_the_state_is_refused(tmp_path, body):
     """``sgn`` is ``sign`` to the engine, and its derivative in the state is 0

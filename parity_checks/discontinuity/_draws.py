@@ -142,9 +142,8 @@ def _runs1914_1915() -> list[float]:
 
 #: The named sets. ``runs1914`` is the 263 runs #1914's flips were first counted
 #: over (d = 1e-12 is in both ``sym24`` and ``up23``, so it runs twice);
-#: ``runs1915`` the 480 that ``_flips.FLIPS_1915``, ``_flips.FLIPS_1912``,
-#: ``_flips.FLIPS_2046`` and ``_flips.FLIPS_2046_2`` count; ``runs1914_1915`` the 545
-#: that ``_flips.FLIPS`` counts (#2037).
+#: ``runs1915`` the 480 every later case's are counted over; ``runs1914_1915`` the
+#: 545 that #1914's cases are now (#2037, ``_flips_input.set_of``).
 SETS: dict[str, Callable[[], list[float]]] = {
     "d0": lambda: [0.0],
     "sym24": _sym24,
@@ -209,7 +208,7 @@ def select(cases, points: str = "all", keys: str | None = None) -> dict[str, tup
                     "all": True,
                     "kept": k in kept,
                     "marked": k in case.known,
-                    "flips": k in _flips.ALL,
+                    "flips": k in _flips.FLIPS,
                     "slice": k in sliced,
                 }[points]
                 if take and (keys is None or fnmatch.fnmatchcase(k, keys)):

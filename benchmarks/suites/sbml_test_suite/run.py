@@ -161,7 +161,7 @@ def find_sbml_file(case_dir, case_id):
     return None
 
 
-def run_case(case_dir, case_id, engines, *, sbml_test_suite=False, switches="live") -> dict:
+def run_case(case_dir, case_id, engines, *, sbml_test_suite=False, switches="held") -> dict:
     """Run one suite case across the requested engines. Returns a result dict
     with a flat ``tags`` list (for emit) plus, per engine, ``<eng>_status`` /
     ``<eng>_error`` / ``<eng>_max_err`` / ``<eng>_wall_s``. ``bngsim`` is also
@@ -345,7 +345,7 @@ def generate_markdown(payload: dict, outpath: Path) -> None:
         ),
         *(
             [f"- bngsim's switches: `{payload['switches']}`"]
-            if payload.get("switches", "live") != "live"
+            if payload.get("switches", "held") != "held"
             else []
         ),
         f"- cases run: {payload['n_cases']}  (in-scope TimeCourse denominator, identical per engine)",
@@ -442,10 +442,10 @@ def main():
     parser.add_argument(
         "--switches",
         choices=SWITCHES,
-        default="live",
+        default="held",
         help="the engine for the model's switches in bngsim's runs, Simulator(switches=...): "
-        "'live' (the default) today's engine, 'held' the held engine, which refuses by name "
-        "what it does not take yet (issue #2053)",
+        "'held' (the default) bngsim's own default, which refuses by name what it does not "
+        "take, 'live' the engine that was the default before issue #2060",
     )
     add_effort_arg(parser)
     args = parser.parse_args()

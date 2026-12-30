@@ -67,7 +67,7 @@ def test_a_slide_is_refused(tmp_path, law, s0, rtol, atol):
     one."""
     sim = bngsim.Simulator(_model(tmp_path, law, s0), method="ode", sensitivity_params=["amp"])
     with pytest.raises(
-        Exception, match="slides along the switching surface, on neither branch of the rate law"
+        Exception, match="slides along the surface, on neither branch of the rate law"
     ):
         sim.run(sample_times=[0.0, 0.5, 1.5], rtol=rtol, atol=atol, timeout=10.0)
 
@@ -381,6 +381,9 @@ def test_a_blow_up_beside_a_state_switch_fails_as_it_did(tmp_path):
         sim.run(sample_times=[0.0, 2.0], rtol=1e-8, atol=1e-10, timeout=60.0)
     msg = str(err.value)
     if re.search("CV_REPTD_SRHSFUNC_ERR.*non-finite", msg):
+        return
+    if m := re.search(r"CVODE stalled at t = ([0-9.eE+-]+): step size collapsed", msg):
+        assert float(m.group(1)) == pytest.approx(1.0, abs=1e-5), msg
         return
     stall = re.search(
         r"CVODE made no progress .*? at t=([0-9.eE+-]+) with step size h=([0-9.eE+-]+)",

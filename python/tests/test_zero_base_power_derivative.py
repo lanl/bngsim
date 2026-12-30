@@ -347,6 +347,7 @@ def test_a_zero_folded_into_a_rewrite_condition_is_refused_not_printed():
     assert "once the emitters' rewrites have run" in J.unemitted_derivative_reason(deriv, prepared)
 
 
+@pytest.mark.previous_engine
 def test_a_window_whose_bounds_end_in_zero_declines_the_sensitivity_rhs_cleanly(tmp_path):
     """The Jacobian attaches — ∂/∂t carries no logarithm — and the sensitivity run
     completes on CVODES' difference quotient, saying why, instead of raising."""

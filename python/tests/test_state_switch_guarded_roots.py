@@ -149,6 +149,7 @@ def test_a_crossing_with_its_branch_off_steps_as_if_unrooted(monkeypatch):
     np.testing.assert_allclose(y, t, rtol=1e-6)  # S = t: J2 is off throughout
 
 
+@pytest.mark.previous_engine
 def test_a_crossing_with_its_branch_on_still_restarts(monkeypatch):
     """S decays through 0.001 at t = 2·ln(2000) with the branch on: the root
     restarts there, so the counters are not the unrooted run's."""
@@ -167,6 +168,7 @@ def _has_cc() -> bool:
         return False
 
 
+@pytest.mark.previous_engine
 @pytest.mark.skipif(not _has_cc(), reason="no C compiler available")
 def test_the_compiled_backend_takes_the_guards_too(monkeypatch):
     """The guards are read by the core, beside the roots, whatever computes the
@@ -226,6 +228,7 @@ def _net_counters(tmp_path, F, monkeypatch=None, codegen=False):
     return stats["n_steps"], stats["n_rhs_evals"], stats["n_jac_evals"]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("codegen", [False, True], ids=["exprtk", "codegen"])
 @pytest.mark.parametrize("F", ["0.3", "-1", "2"])
 def test_a_numeric_condition_is_on_where_exprtk_takes_its_branch(
@@ -240,6 +243,7 @@ def test_a_numeric_condition_is_on_where_exprtk_takes_its_branch(
     assert rooted != _net_counters(tmp_path, F, monkeypatch=monkeypatch, codegen=codegen)
 
 
+@pytest.mark.previous_engine("one-on")
 @pytest.mark.parametrize(
     ("second", "restarts"), [("time > 60", False), ("time < 5", True)], ids=["both-off", "one-on"]
 )
@@ -256,6 +260,7 @@ def test_two_branches_on_one_surface_restart_where_either_is_on(monkeypatch, sec
     assert (counters != counters0) is restarts
 
 
+@pytest.mark.previous_engine
 def test_a_guard_that_does_not_compile_restarts(monkeypatch):
     """The core cannot read a guard it cannot compile, so it restarts at the
     crossing as it did before guards: the counters are the unguarded run's."""

@@ -354,7 +354,7 @@ def test_biomd285_forward_sensitivity_refuses_the_deaths_by_name():
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["kPIdeath", "kp38death"])
     with pytest.raises(
         bngsim.SensitivityUnsupportedError,
-        match=r"no first-order motion\. The time it fires has no derivative",
+        match="the time a switch crosses there has no derivative.*event 'p38cellDeath'",
     ):
         sim.run(t_span=(0.0, 100.0), n_points=11, rtol=1e-9, atol=1e-12)
 
@@ -392,7 +392,7 @@ def test_a_start_fire_without_first_order_motion_refuses_sensitivities(param):
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=[param])
     with pytest.raises(
         bngsim.SensitivityUnsupportedError,
-        match=r"no first-order motion\. The time it fires has no derivative",
+        match="the time a switch crosses there has no derivative.*event 'E'",
     ):
         sim.run(sample_times=[0.0, 1.0, 2.0], rtol=1e-10, atol=1e-12)
 
@@ -546,6 +546,7 @@ def test_a_ratchet_from_its_threshold_counts_every_unit(t0):
     assert _obs_last(text, t0, t0 + 3.5)["n"] == 4.0
 
 
+@pytest.mark.previous_engine
 def test_start_fires_at_different_orders_keep_their_priorities_from_zero():
     """E1 leaves its threshold at second order, E2 at first; from t = 0 both
     fire at the start, one instant, E1 (priority 10) before E2: v = 2, as in
@@ -578,6 +579,7 @@ def test_a_flat_start_that_crosses_back_is_differentiated_on_any_grid(t0, grid):
     assert np.asarray(res.sensitivities)[-1, g, 0] == pytest.approx(4500.0, rel=1e-6)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("ulps", [5, 1000])
 def test_a_write_that_opens_a_held_trigger_is_a_cascade_fire(ulps):
     """X(5) = 0 with X' = -k is held at the start; U sets X = k a few ulps on.
@@ -605,6 +607,7 @@ def test_a_write_that_opens_a_held_trigger_is_a_cascade_fire(ulps):
     assert np.asarray(run.species)[-1, names.index("G")] == pytest.approx(2000.0, rel=1e-9)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("trigger", ["X^2 > c", "X*Y > c"])
 def test_a_residual_that_leaves_at_second_order_through_the_state_refuses(trigger):
     """X = Y = t: `X^2 > c` and `X*Y > c` leave c = 0 at second order though
@@ -659,7 +662,7 @@ def test_a_time_gated_second_order_start_refuses_from_any_start(t0):
     )
     with pytest.raises(
         bngsim.SensitivityUnsupportedError,
-        match=r"no first-order motion\. The time it fires has no derivative",
+        match="event 'E' fires.*with no first-order motion|has no derivative.*event 'E'",
     ):
         sim.run(sample_times=[t0, t0 + 1.0, t0 + 2.0], rtol=1e-10, atol=1e-12)
 

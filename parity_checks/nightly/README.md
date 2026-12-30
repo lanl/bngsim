@@ -303,6 +303,6 @@ to a live night (`compare.sh` records the switches in each verdict file's
 archive. The scheduled nights and pull requests run live; the nightly does not
 run the legs twice.
 
-The `differential` leg runs the held engine against today's every night,
+The `differential` leg runs the held engine against the previous engine's every night,
 whatever the switches (`held_vs_live` and `held_sens_vs_live`, in
 `parity_checks/differential/_held_check.py`).

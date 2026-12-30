@@ -431,6 +431,7 @@ def test_a_mistyped_token_names_the_two_that_exist(decay_sim):
         sim.run(t_span=(0.0, 1.0), atol="trackng")
 
 
+@pytest.mark.previous_engine
 def test_a_solver_failure_under_tracking_names_tracking(tmp_path):
     """CVODE's own report never mentions the tolerance mode that caused it.
 
@@ -462,6 +463,7 @@ def test_a_solver_failure_under_tracking_names_tracking(tmp_path):
         sim.run(t_span=(0.0, 648.0), n_points=649, atol="tracking")
 
 
+@pytest.mark.previous_engine
 def test_a_solver_failure_without_tracking_says_nothing_about_it(tmp_path):
     """The other half: the hint is not glued onto every failure.
 

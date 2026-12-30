@@ -97,7 +97,7 @@ T_FALL = 1 - 0.01 * math.log(1.01 / 0.01)
     ["max(X, -9)", "piecewise(X, time < 5, 1)", "piecewise(X, X > -9, 1)", "(X - floor(Y/2))"],
 )
 def test_a_denominator_with_a_switch_in_it_is_watched(denominator):
-    """Between two crossings it is the quantity of the branch it is on. The default engine
+    """Between two crossings it is the quantity of the branch it is on. The previous engine
     watches a ``max`` here, and no ``if``."""
     at, _ = refusal(model(f"-1 - e/{denominator}", x0=1.0))
     assert at == pytest.approx(T_FALL, abs=1e-4)
@@ -164,7 +164,7 @@ def test_without_what_the_slots_stand_for_the_quotient_is_not_listed():
     assert len(pole_guards(copy._core, copy._branch_reads)) == 1
 
 
-def test_a_choice_between_parameters_is_watched_on_the_default_engine_too():
+def test_a_choice_between_parameters_is_watched_on_the_previous_engine_too():
     """``if(k > 5, X, 1)`` jumps nowhere in a run."""
     m = model("-1 - e/piecewise(X, k > 5, 1)", x0=1.0)
     with pytest.raises(bngsim.SimulationError) as info:

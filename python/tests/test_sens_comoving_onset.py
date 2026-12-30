@@ -140,6 +140,7 @@ def test_every_column_matches_the_closed_form_past_the_onset(tmp_path, clock, on
     assert max(errors.values()) < 1e-5, errors
 
 
+@pytest.mark.previous_engine
 def test_the_same_run_with_every_column_plain_still_fails(tmp_path, monkeypatch):
     """The A/B: the comoving column is what carries the run past the onset."""
     model, sim = _simulator(tmp_path, TIME_NET, onset=">", a=1.2, scaled=False)
@@ -233,6 +234,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine
 def test_a_window_opening_on_a_state_switch_enters_the_frame_at_its_root(tmp_path, monkeypatch):
     """`a = 1.9` keeps the forcing mild enough that CVODE accepts the step that
     brackets the root. Sharper than that and no step spanning the onset passes the

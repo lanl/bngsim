@@ -68,7 +68,7 @@ def test_an_event_on_a_switch_threshold_fires_or_is_refused(k):
         # Well clear of the restart step the two are separate crossings, and
         # the run must not be refused.
         assert k in (0, 50, 100, 300, -100), str(e)
-        assert "state-dependent rate-law switch" in str(e) and "event" in str(e)
+        assert "Crossing there: event 'E'; switch 0" in str(e), str(e)
         return
     assert sens["W"] == 1.0 and sens["B"] == pytest.approx(want_b, rel=1e-8)
     # dB/da = −dt*/da = ln(A0/thr2)/a²; thr1 and kb do not move the event.
@@ -77,7 +77,7 @@ def test_an_event_on_a_switch_threshold_fires_or_is_refused(k):
 
 def test_the_same_threshold_written_twice_is_refused_not_skipped():
     """k = 0, the natural spelling. The message names the switch and the event."""
-    with pytest.raises(SimulationError, match="event 'E'"):
+    with pytest.raises(SimulationError, match="Crossing there: event 'E'"):
         _final(RISE.format(thr2=2.0), ["a", "thr1", "kb"], times=(0.0, 4.0, 8.0))
 
 

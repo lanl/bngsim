@@ -3,7 +3,7 @@
 ``w := max(0, time - T)`` is 0 up to ``T`` and rises from there, so ``at (w > 0)`` fires as ``w``
 leaves 0. At ``T`` the trigger still reads false, and a root search does not see a value that was
 0 all along cross it: the run reads its triggers once more just past each bend. The states are
-compared with the default engine's, and the columns with differences of plain runs.
+compared with the previous engine's, and the columns with differences of plain runs.
 """
 
 from __future__ import annotations

@@ -1000,6 +1000,7 @@ def test_a_delayed_event_refuses_forward_sensitivities_as_the_run_does():
         assert reason["message"] in str(ei.value)
 
 
+@pytest.mark.previous_engine
 def test_forward_sensitivities_are_never_ok(tmp_path):
     """Whether the rate laws differentiate is decided when a run builds its
     code: a floor() in a rate law loads, describes as undecided, and the run

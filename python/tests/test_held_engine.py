@@ -6,7 +6,7 @@ crossing schedule (#2050) places and setting the branch slots there. What is
 checked here, by the contract's numbers
 (``docs/development/integrator-contract.md``):
 
-* a model with no switch runs as today's engine runs it, to the bit;
+* a model with no switch runs as the previous engine runs it, to the bit;
 * G2, G4: a time switch is a stop hit exactly, and the run restarts there on
   the branch after it, so a law that is constant between its switches is
   integrated exactly;
@@ -34,7 +34,7 @@ And its forward-sensitivity columns, each against a closed form:
   are owed where the order does not matter and refused by their code where it
   does, a switch time on a table's step included;
 * G6, D1 (a), D2 (a) and #1646 hold for the columns as for the state;
-* with no switch, today's columns to the bit;
+* with no switch, the previous engine's columns to the bit;
 * a column whose right-hand side is not finite on the branch just set is
   refused by name;
 * a derived parameter pinned by ``set_param`` moves no crossing through its
@@ -118,7 +118,7 @@ TIGHT = {"rtol": 1e-10, "atol": 1e-12}
 
 def test_switches_takes_live_or_held(tmp_path):
     model = _load(tmp_path, _net("k1*Xobs"))
-    assert type(bngsim.Simulator(model, method="ode")) is bngsim.Simulator
+    assert type(bngsim.Simulator(model, method="ode")) is HeldSimulator
     assert type(bngsim.Simulator(model, method="ode", switches="live")) is bngsim.Simulator
     held = _held(model)
     assert isinstance(held, HeldSimulator)
@@ -128,13 +128,13 @@ def test_switches_takes_live_or_held(tmp_path):
     assert e.value.code == "usage.invalid_argument"
 
 
-# ── No switch: today's engine, to the bit ───────────────────────────────────
+# ── No switch: the previous engine, to the bit ───────────────────────────────────
 
 
 @pytest.mark.parametrize("codegen", [False, True], ids=["interpreted", "codegen"])
 @pytest.mark.parametrize("law", ["k1*Xobs", "k1"], ids=["function", "constant"])
 def test_a_model_with_no_switch_runs_as_today_to_the_bit(tmp_path, codegen, law):
-    """The held engine's loop with no instant and no stop is today's warm
+    """The held engine's loop with no instant and no stop is the previous engine's warm
     run, step for step: every row, every output and the solver's counts."""
     runs = []
     for switches in ("live", "held"):
@@ -221,7 +221,7 @@ def test_a_switch_that_moves_where_the_schedule_has_no_crossing_is_refused(tmp_p
 
 
 def test_a_time_switch_in_sbml_is_held(tmp_path):
-    """An SBML piecewise on the time, whose loader marks a trigger for today's
+    """An SBML piecewise on the time, whose loader marks a trigger for the previous
     engine to find by a root: the held engine stops on it instead."""
     text = "model m\n Z = 0; c = 1.5; k1 = 2\n J1: -> Z; piecewise(k1, time > c, 0)\nend"
     model = bngsim.Model.from_antimony_string(text)
@@ -255,7 +255,7 @@ def test_a_value_read_off_a_function_that_switches_takes_each_side(tmp_path, law
 
 def test_a_narrow_pulse_is_stopped_on(tmp_path):
     """A Gaussian pulse narrower than a step the solver would take from 0 to
-    50 is stopped on at its centre, as today's engine stops on it (#1286):
+    50 is stopped on at its centre, as the previous engine stops on it (#1286):
     Y takes the pulse's whole area."""
     text = _net(
         "0.5*kx/((w/4)*sqrt(_pi))*exp(-((time()-c25)/(w/4))^2)",
@@ -267,10 +267,10 @@ def test_a_narrow_pulse_is_stopped_on(tmp_path):
 
 
 def test_a_pulse_stop_restarts_the_run_as_today(tmp_path):
-    """A smooth pulse's stop restarts the run, as today's engine restarts it
+    """A smooth pulse's stop restarts the run, as the previous engine restarts it
     (#1286): the fall after the peak is taken from a first step, not from the
     step that reached the peak. With no switch beside the pulse, the held run
-    takes today's steps; carried on from the peak instead, it took 19 fewer."""
+    takes the previous engine's steps; carried on from the peak instead, it took 19 fewer."""
     text = _net(
         "kx*exp(-((time()-c25)/w)^2)",
         params="    4 kx 2\n    5 w 0.1\n    6 c25 25.37\n",
@@ -289,7 +289,7 @@ def test_a_pulse_stop_on_an_instant_still_restarts_the_run(tmp_path):
     """A pulse's stop and an instant on one double are one stop, and it
     restarts the run as the pulse's stop alone does, even when the instant's
     flips are read only by an output (g, which no reaction reads): the held run
-    takes today's steps."""
+    takes the previous engine's steps."""
     text = _net(
         "kx*exp(-((time()-c25)/w)^2)",
         params="    4 kx 2\n    5 w 0.1\n    6 c25 25.37\n",
@@ -483,7 +483,7 @@ def test_a_model_written_only_up_to_the_run_end_runs_to_it():
     """BIOMD0000000527: an SBML piecewise with no otherwise is NaN past its
     last piece. A run that ends where the pieces end integrates nothing on the
     side after it, so the flows there are not checked: the run reaches its end,
-    as on today's engine. A run that goes past it is refused by name."""
+    as on the previous engine. A run that goes past it is refused by name."""
     text = "model m\n Z = 0; k1 = 2\n J1: -> Z; piecewise(k1, time <= 1.5)\nend"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -528,7 +528,7 @@ def test_events_run_plain_and_with_sensitivities():
     held_res = _held(model, sensitivity_params=["k"]).run(
         t_span=(0.0, 2.0), n_points=5, start="initial", rtol=1e-9, atol=1e-11
     )
-    live_res = bngsim.Simulator(model, sensitivity_params=["k"]).run(
+    live_res = bngsim.Simulator(model, sensitivity_params=["k"], switches="live").run(
         t_span=(0.0, 2.0), n_points=5, start="initial", rtol=1e-9, atol=1e-11
     )
     np.testing.assert_allclose(
@@ -556,7 +556,7 @@ def test_sensitivities_on_rooted_switches_match_reference(tmp_path, kind):
         t_span=(0.0, 2.0), n_points=5, start="initial", rtol=1e-9, atol=1e-11
     )
     if kind == "state":
-        live_res = bngsim.Simulator(model, sensitivity_params=["k1"]).run(
+        live_res = bngsim.Simulator(model, sensitivity_params=["k1"], switches="live").run(
             t_span=(0.0, 2.0), n_points=5, start="initial", rtol=1e-9, atol=1e-11
         )
         np.testing.assert_allclose(
@@ -569,7 +569,7 @@ def test_sensitivities_on_rooted_switches_match_reference(tmp_path, kind):
             atol=1e-8,
         )
     else:
-        # Today's engine refuses k1 on an unbracketable time condition (#2082);
+        # The previous engine refuses k1 on an unbracketable time condition (#2082);
         # verify held's column against central FD of plain trajectories.
         h = 1e-6
         m_hi = _ROOTED_SENS[kind](tmp_path)
@@ -619,14 +619,14 @@ def test_a_model_with_no_species_runs_as_on_todays_engine():
     model.set_param("p", 3.0)
     second = sim.run(t_span=(2, 4), n_points=3)
     np.testing.assert_array_equal(second.expressions["q"], [12.0, 18.0, 24.0])
-    today = bngsim.Simulator(bngsim.Model.from_antimony_string(RULES_ALONE))
+    today = bngsim.Simulator(bngsim.Model.from_antimony_string(RULES_ALONE), switches="live")
     assert _same(first.expressions[:], today.run(t_span=(0, 2), n_points=5).expressions[:])
 
 
 @pytest.mark.parametrize("switches", ["live", "held"])
 def test_a_column_of_a_rule_that_steps_is_refused_on_both_engines(switches):
     """floor(time*p) steps at times that move with p. A model with no species has no
-    plan to refuse its column, so the held engine asks today's check."""
+    plan to refuse its column, so the held engine asks the previous engine's check."""
     model = bngsim.Model.from_antimony_string("model m\n p = 1; q := floor(time*p)\nend")
     sim = bngsim.Simulator(model, switches=switches, sensitivity_params=["p"])
     with pytest.raises(bngsim.SensitivityUnsupportedError):
@@ -643,7 +643,7 @@ def test_a_model_with_no_species_keeps_the_engines_refusals(kwargs):
 
 def test_a_value_set_on_a_derived_parameter_reaches_the_held_run(tmp_path):
     """kd = 2*k1 given the value 7 on the model given is no longer derived
-    there (issue #188). The held run holds it at 7 as today's engine does:
+    there (issue #188). The held run holds it at 7 as the previous engine does:
     with k1 moved to 3.5 before the run, where the held copy would derive 7
     itself, and after k1 moves on. Written back to its expression's value it
     is derived again, and follows k1."""
@@ -669,13 +669,13 @@ def test_a_value_set_on_a_derived_parameter_reaches_the_held_run(tmp_path):
     after = np.maximum(np.linspace(0.0, 3.0, 7) - 1.5, 0.0)
     for (_, kd), live, held in zip(steps, runs["live"], runs["held"], strict=True):
         np.testing.assert_allclose(held, kd * after, rtol=0, atol=1e-12)
-        # Today's engine steps over c, to its tolerance.
+        # The previous engine steps over c, to its tolerance.
         np.testing.assert_allclose(live, held, rtol=0, atol=1e-9)
 
 
 def test_the_timeout_covers_the_plan(tmp_path):
     """timeout= is the whole run's: a switch that flips 100,000 times takes
-    the plan over a second to work out, and the run is stopped there as today's
+    the plan over a second to work out, and the run is stopped there as the previous engine's
     would be, not after the plan and a loop that each fit the budget alone."""
     model = _load(tmp_path, _net("if(time()-1e-6*floor(time()/1e-6)<5e-7,k1,0)"))
     with pytest.raises(SimulationTimeout) as e:
@@ -744,12 +744,14 @@ def test_a_reset_or_a_concentration_set_on_the_model_reaches_the_held_run(tmp_pa
 
 def test_a_held_result_is_made_again_on_the_held_engine(tmp_path, monkeypatch):
     """The run's record names its engine, so Result.rerun() and Result.check()
-    make a held run again on the held engine, never on today's, which steps
+    make a held run again on the held engine, never on the previous one, which steps
     over the crossing and leaves Z(1.5) at 1.6e-11 where it is 0."""
     model = _load(tmp_path, _net("if(time()>c,k1,0)"))
     first = _held(model).run(t_span=(0.0, 3.0), n_points=7, **TIGHT)
     assert first.record["run"]["switches"] == "held"
-    live = bngsim.Simulator(_load(tmp_path, _net("k1"), name="live"), method="ode")
+    live = bngsim.Simulator(
+        _load(tmp_path, _net("k1"), name="live"), method="ode", switches="live"
+    )
     assert live.run(t_span=(0.0, 1.0), n_points=2).record["run"]["switches"] == "live"
 
     todays = []
@@ -789,7 +791,7 @@ def test_the_run_leaves_its_end_on_the_model_and_the_next_run_continues_it(tmp_p
 def test_a_baseline_saved_after_the_simulator_is_built_is_where_a_reset_starts(tmp_path):
     """save_concentrations() on the model given, after the held Simulator is
     built, makes its state the initial conditions a reset returns to: a run
-    with start='initial' starts there, as on today's engine, not at the held
+    with start='initial' starts there, as on the previous engine, not at the held
     copy's own."""
     starts = {}
     for switches in ("live", "held"):
@@ -852,7 +854,7 @@ def test_columns_jump_at_each_instant_by_the_schedules_tau(tmp_path, shape):
     """G5 and D1 (a): Z' is a step, a pulse or a sawtooth in time, and each
     column of Z is its closed form at every row, a row on a crossing reporting
     the side after it. The sawtooth's onset moves by n with its period at the
-    n-th crossing, and today's engine refuses its columns: floor() is not
+    n-th crossing, and the previous engine refuses its columns: floor() is not
     differentiated."""
     law, params, exact, names = _SHAPES[shape]
     model = _load(tmp_path, _net(law, params=params))
@@ -885,7 +887,7 @@ def test_kepler_crossing_columns_come_from_its_solve(tmp_path):
     """D11 (b): time() - e*sin(time()) > M crosses once, at Kepler's
     equation's root t*, solved before the run. Its columns move it by
     dt*/de = sin t*/(1 - e cos t*) and dt*/dM = 1/(1 - e cos t*), and
-    Z = k0·min(t, t*) + k1·(t - t*)+. Today's engine refuses every column."""
+    Z = k0·min(t, t*) + k1·(t - t*)+. The previous engine refuses every column."""
     model = _load(
         tmp_path,
         _net(
@@ -986,7 +988,7 @@ def test_two_switches_at_one_instant_whose_order_matters_have_one_sided_columns(
 def test_a_switch_time_at_a_tie_of_its_parameters_has_no_column_there(tmp_path, law, params):
     """D12: the onset max(c, e) is c on one side of c = e and e on the other,
     so at c = e it has no derivative in either, nor in c through a derived
-    d = c. Today's engine refuses these models' columns outright. Here those
+    d = c. The previous engine refuses these models' columns outright. Here those
     two are refused at the instant, by code, and k1's is owed. With e a
     double above c the onset is e, and its columns are one-sided and exact
     (D2 (a)): dZ/dc = 0, dZ/de = -k1 from e on."""
@@ -1149,7 +1151,7 @@ def test_a_switch_time_on_a_table_step(tmp_path, tau):
     0.5 before 3 and 1 from 3 (table_kink_switch_time, #1797). dY/dtau is
     -0.75·r·g(tau) from tau on: -0.375 below 3 and -0.75 above it. At tau = 3
     the two differ, and the column is the one for tau increasing (D12), where
-    today's engine returns -0.875. W' = r·g reads no tau: its column is 0
+    the previous engine returns -0.875. W' = r·g reads no tau: its column is 0
     throughout, on the step too (table_step_switch_time), and r's columns are
     owed."""
     model = _load(tmp_path, _TABLE.format(tau=tau))
@@ -1170,7 +1172,7 @@ def test_a_switch_time_on_a_table_step(tmp_path, tau):
 @pytest.mark.parametrize("law", ["k1*Xobs", "k1"], ids=["function", "constant"])
 def test_a_model_with_no_switch_gives_todays_columns_to_the_bit(tmp_path, law, ic):
     """With no instant and no stop the held engine's sensitivity run is
-    today's, step for step: every row, every column and the solver's counts,
+    the previous engine's, step for step: every row, every column and the solver's counts,
     a second run that carries the first's columns included."""
     runs = []
     for switches in ("live", "held"):
@@ -1207,7 +1209,7 @@ def test_a_model_with_no_switch_gives_todays_columns_to_the_bit(tmp_path, law, i
 def test_columns_carried_into_a_second_run_continue_the_first(tmp_path):
     """A run over (0, 2) left on the model, then one over (2, 4) with
     carry_sensitivities=True, give the columns of the run over (0, 4): the
-    first leaves its columns on the model as its dx/dθ, as today's engine
+    first leaves its columns on the model as its dx/dθ, as the previous engine
     does, and the second starts from them."""
     model = _load(tmp_path, _net("if(time()>c,k1,0)"))
     sim = _columns(model, ("c", "k1"))
@@ -1263,7 +1265,7 @@ end groups
 def test_a_switch_on_parameters_in_a_derived_parameter_keeps_its_column(tmp_path, kd):
     """kd = 3k by a switch on parameters alone (the second is the form
     BioNetGen writes for a local function): X = exp(-3k·t), and the k column
-    is dX/dk = -3t·exp(-3k·t), to the bit of today's. The held copy reads the
+    is dX/dk = -3t·exp(-3k·t), to the bit of the previous engine's. The held copy reads the
     switch through a branch slot, which must not leave kd pinned at its value,
     with no chain rule through k."""
     text = _SWITCHED_RATE.format(kd=kd)
@@ -1287,7 +1289,7 @@ def test_a_switch_on_parameters_in_a_derived_parameter_keeps_its_column(tmp_path
 def test_a_derived_parameter_set_to_the_value_its_other_branch_gives_stays_set(tmp_path):
     """kd = if(on > 0.5, 3k, k) = 0.3, set to 0.1: an override, since its
     expression gives 0.3 (issue #188), though 0.1 is what the branch not taken
-    gives. X = exp(-0.1·t), as on today's engine, and the k column is 0."""
+    gives. X = exp(-0.1·t), as on the previous engine, and the k column is 0."""
     text = _SWITCHED_RATE.format(kd="if(on>0.5,3*k,k)")
     runs = {}
     for switches in ("live", "held"):
@@ -1310,7 +1312,7 @@ def test_a_switch_on_a_parameter_set_since_reads_its_new_value(tmp_path):
     """on = on0 = 1, set to 0: an override (issue #188), and kd's switch on it
     takes kd = k: X = exp(-k·t) and dX/dk = -t·exp(-k·t). Written back to 1,
     on is derived again, and so is kd = 3k: dX/dk = -3t·exp(-3k·t). Each run
-    gives today's columns: the slot is read again once the parameters are
+    gives the previous engine's columns: the slot is read again once the parameters are
     carried, or kd is pinned at the value carried over it and its column is
     0."""
     text = _SWITCHED_RATE.format(kd="if(on>0.5,3*k,k)").replace(
@@ -1397,14 +1399,15 @@ def test_a_flip_whose_tau_is_not_finite_refuses_that_column(tmp_path, monkeypatc
     assert err.value.code == "sens.refused_for_parameters"
     assert (
         "at t = 1.5 for the column of c: the time a switch crosses there has no derivative "
-        "with respect to it. The other columns may be run without this one."
+        "with respect to it. Crossing there: switch 0, compare in function 'f'. The other "
+        "columns may be run without this one."
     ) in str(err.value)
 
 
 def test_the_kink_refusal_is_asked_of_the_model_given(tmp_path):
     """#1332: 10*abs(q) at q = 0 has no derivative in q. The held copy reads
     the abs through a branch slot, so the model given is asked, and the
-    column is refused as on today's engine."""
+    column is refused as on the previous engine."""
     model = _load(tmp_path, _net("10*abs(q)+if(time()>c,k1,0)", params="    4 q 0\n"))
     with pytest.raises(SensitivityUnsupportedError, match="sits on a kink"):
         _columns(model, ("q",)).run(**ROWS)
@@ -1414,7 +1417,7 @@ def test_a_held_sensitivity_plan_reads_no_sympy(tmp_path, monkeypatch):
     """The plan, its τ included, and the loop read no SymPy: τ comes from the
     schedule's derivative trees, evaluated in ExprTk. (The kink check before
     a sensitivity run reads the model given's rate laws with SymPy, as on
-    today's engine.)"""
+    the previous engine.)"""
     import bngsim._simulator as simulator_module
 
     model = _load(tmp_path, _net("if(time()>c,k1,0)+k1*floor(time())"))
@@ -1446,7 +1449,7 @@ def test_a_parameter_that_sets_an_initial_value_seeds_its_column_as_today(tmp_pa
     """X(0) = A0: the A0 column starts at dX/dA0 = 1 and decays with X,
     exp(-k2·t). Once save_concentrations() has made X = 5 the initial
     condition, after a reset, X(0) no longer follows A0, and a run from it starts the column
-    at 0, as on today's engine: the seed is read on the model given, where
+    at 0, as on the previous engine: the seed is read on the model given, where
     the baseline was saved."""
     text = _net("if(time()>c,k1,0)", params="    4 A0 2\n").replace("1 X() 1", "1 X() A0")
     runs = {}
@@ -1475,7 +1478,7 @@ def test_a_run_from_initial_seeds_the_initial_value_columns_wherever_the_model_s
 ):
     """X(0) = A0: a run with start="initial" starts the A0 column at 1 and it
     decays with X, exp(-k2·t), after a run has moved X on, or a
-    set_concentration has moved it off its initial value, as on today's
+    set_concentration has moved it off its initial value, as on the previous
     engine. start="initial" resets the held copy, and the seed must be read
     where the copy stands."""
     text = _net("if(time()>c,k1,0)", params="    4 A0 2\n").replace("1 X() 1", "1 X() A0")
@@ -1502,9 +1505,9 @@ def test_a_run_from_initial_seeds_the_initial_value_columns_wherever_the_model_s
 def test_a_baseline_saved_mid_trajectory_keeps_its_columns_as_today(tmp_path):
     """A run over (0, 2) with columns, its end saved as the baseline, a run on
     to 3, a reset, and a run with carry_sensitivities=True: the last starts
-    from the columns saved at 2, as on today's engine, so its columns are
+    from the columns saved at 2, as on the previous engine, so its columns are
     those of a run over (0, 4). A run from that baseline without carrying its
-    columns is refused, as on today's engine: the state is carried over."""
+    columns is refused, as on the previous engine: the state is carried over."""
     runs = {}
     refused = {}
     for switches in ("live", "held"):
@@ -1532,7 +1535,7 @@ def test_a_baseline_saved_mid_trajectory_keeps_its_columns_as_today(tmp_path):
 def test_a_baseline_saved_from_a_run_without_columns_is_refused_from_initial_as_today(tmp_path):
     """#1528: a state a run advanced without columns, saved as the baseline,
     has an unknown dx/dθ. A run with columns from it (start="initial", which
-    resets the held copy to that baseline) is refused as on today's engine,
+    resets the held copy to that baseline) is refused as on the previous engine,
     not started from a zero seed. The Simulator is built before the save, so
     the save reaches its held copy only as each run carries it in."""
     refused = {}
@@ -1554,7 +1557,7 @@ def test_a_species_set_off_its_initial_value_has_no_column_when_the_value_moves_
     tmp_path,
 ):
     """#2120: X(0) = A0, X set to 3, then A0 set to 3. X keeps the value set,
-    which A0 no longer reaches: dX/dA0 = 0 and X = 3·exp(-k2·t), as on today's
+    which A0 no longer reaches: dX/dA0 = 0 and X = 3·exp(-k2·t), as on the previous
     engine, though X now equals its initial value. The Simulator is built
     first, so the mark reaches its held copy only as the run carries it in."""
     text = _net("if(time()>c,k1,0)", params="    4 A0 2\n").replace("1 X() 1", "1 X() A0")

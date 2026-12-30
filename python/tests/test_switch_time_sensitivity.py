@@ -425,6 +425,7 @@ class TestDualRoleParameter:
         got = np.asarray(r.sensitivities)[-1, 1, 0]
         assert got == pytest.approx(fd, abs=1e-5)
 
+    @pytest.mark.previous_engine
     def test_run_on_the_difference_quotient_still_refuses(self, monkeypatch):
         """The refusal has to STAY where it is load-bearing. Forcing the
         Functional model back onto CVODES' difference quotient (the pre-#67
@@ -850,6 +851,7 @@ def _seir_lite(t0, t_delta, beta=2.0, lam=0.1, p0=0.9):
 class TestClockLandsOnItsThreshold:
     """Issue #82: the crossing must resume on the after-branch, not one ulp short."""
 
+    @pytest.mark.previous_engine("2.9", "3.7", "11.3", "17.9", "29.3", "32.904353", "47.7")
     @pytest.mark.parametrize("sigma", [2.9, 3.7, 11.3, 17.9, 23.7, 29.3, 32.904353, 47.7])
     def test_counter_reaches_the_threshold_at_the_crossing(self, sigma):
         """The recorded clock at t* is at or above the threshold it defines.

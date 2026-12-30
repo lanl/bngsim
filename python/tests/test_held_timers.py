@@ -3,7 +3,7 @@
 An event such as ``at (time - last >= period): last = time`` moves its own next
 crossing each time it fires. The run asked for its plan again at each such fire,
 which was 80% of a run of BIOMD0000000408: it ran five times slower held than on
-today's engine. The run now works out such a crossing itself
+the previous engine. The run now works out such a crossing itself
 (``bngsim._held_timers``) and asks for its plan only where the crossing is too close
 to another stop, or is not of that kind.
 
@@ -190,9 +190,9 @@ def test_a_timer_gives_the_rows_of_todays_engine(name):
     """Rows away from the fires, where a row at a double's distance is before one or after it."""
     times = np.linspace(0.0, 5.0, 38) + 0.0123
     held = _run(_MODELS[name][0], times=[0.0, *times])
-    live = bngsim.Simulator(bngsim.Model.from_antimony_string(_MODELS[name][0]), method="ode").run(
-        sample_times=[0.0, *times], rtol=1e-10, atol=1e-12
-    )
+    live = bngsim.Simulator(
+        bngsim.Model.from_antimony_string(_MODELS[name][0]), method="ode", switches="live"
+    ).run(sample_times=[0.0, *times], rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(held.species, live.species, rtol=1e-7, atol=1e-9)
 
 

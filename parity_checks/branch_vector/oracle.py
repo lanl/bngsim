@@ -93,8 +93,9 @@ class Compiled:
     def __init__(self, held: HeldModel, cache: Path):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            # A Simulator attaches the functional Jacobian the C is built from.
-            bngsim.Simulator(held.model, method="ode")
+            # A Simulator attaches the functional Jacobian the C is built from: one that runs
+            # the model it is given, where the default's runs its own held copy of it.
+            bngsim.Simulator(held.model, method="ode", switches="live")
             src, self.has_sens = cg.generate_combined_from_model(held.model)
         old = cg.CACHE_DIR
         cg.CACHE_DIR = cache
@@ -325,7 +326,7 @@ class _Case:
             "interpreter_jacobian": 0,
             "c_as_today": 0,
         }
-        #: The model as today's engine has it, this row and its C, for a state
+        #: The model as the previous engine has it, this row and its C, for a state
         #: where the held copy's C and interpreter differ (``_c``).
         self._plain = None
         self._plain_c: Compiled | None = None
@@ -419,7 +420,8 @@ class _Case:
             self.counts["today"] += 1
         else:
             self.add(
-                f"{label}: the held copy's flows {f.tolist()} are not today's {live.tolist()}"
+                f"{label}: the held copy's flows {f.tolist()} are not "
+                f"the previous engine's {live.tolist()}"
             )
         try:
             want = np.asarray(spec.flows(t, y[order], at, signs), dtype=float)
@@ -522,7 +524,7 @@ class _Case:
         if _same(fc, f):
             self.counts["c"] += 1
             return
-        # Today's engine, at the same state: a difference its own C and
+        # The previous engine, at the same state: a difference its own C and
         # interpreter show too, value for value, is in arithmetic no branch
         # reads (ExprTk and C divide 0.5*kx/(w*sqrt(pi)) an ulp apart).
         plain = self._plain

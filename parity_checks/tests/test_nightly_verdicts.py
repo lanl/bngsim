@@ -592,7 +592,7 @@ def test_compare_sh_hands_the_committed_baseline_to_the_night_to_night_diff(tmp_
     (here / "flaky.json").write_text("{}")
     V.dump_verdicts(COMMITTED, here / "baselines" / "rr_ssa.json")
     prev = tmp_path / "sunday.json"
-    V.dump_verdicts(SUNDAY, prev)
+    V.dump_verdicts({**SUNDAY, "source": {**SUNDAY["source"], "switches": "held"}}, prev)
 
     report = tmp_path / "report.json"
     rows = [
@@ -659,8 +659,10 @@ def test_compare_sh_hands_the_committed_baseline_to_the_night_to_night_diff(tmp_
 def test_compare_sh_compares_only_nights_that_ran_the_same_switches(
     tmp_path, tonight, then, compared
 ):
-    # Issue #2053: a manual run under switches: held is the held engine's
-    # verdicts. A live night is never compared to it, nor it to a live night.
+    # Issues #2053, #2060: a manual run under switches: live is the previous
+    # engine's verdicts, and a night from before #2060 is too. A night on the
+    # default, the held engine, is never compared to one of them, nor one of
+    # them to it.
     here = tmp_path / "nightly"
     (here / "baselines").mkdir(parents=True)
     for name in ("compare.sh", "verdicts.py"):

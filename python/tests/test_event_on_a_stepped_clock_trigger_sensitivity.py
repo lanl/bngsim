@@ -280,6 +280,7 @@ def _handed(sim, t_end):
     return opts
 
 
+@pytest.mark.previous_engine
 def test_the_stops_are_a_little_past_each_change():
     """In a plain run they are the changes themselves, as they were. In a run
     with columns they are past them by more than CVODE's root search leaves out
@@ -295,6 +296,7 @@ def test_the_stops_are_a_little_past_each_change():
     assert opts.restarts == [True] * len(opts.stops)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("rtol", [3e-2, 1e-2, 1e-4])
 def test_as_accurate_as_a_trigger_with_a_closed_form(rtol):
     """`(time % 24) >= 12` gives the same doses, on stops of its own. Going on
@@ -312,6 +314,7 @@ def test_as_accurate_as_a_trigger_with_a_closed_form(rtol):
     assert ours.solver_stats["n_steps"] <= theirs.solver_stats["n_steps"] + 32
 
 
+@pytest.mark.previous_engine
 def test_the_stops_of_two_events_whose_changes_alternate():
     """Each is held to half the way to the next change of either, in time."""
     text = _DOSE + "E2: at (ceil((time % 16)/4) >= 3): X = X + 2*D;\n"
@@ -324,6 +327,7 @@ def test_the_stops_of_two_events_whose_changes_alternate():
     assert [_state(r)[-1], *_columns(r)[-1]] == pytest.approx(want.tolist(), rel=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_a_trigger_with_a_closed_form_is_handed_what_it_was():
     """`time >= 12` and `(time % 24)/6 >= 2` are solved for exactly, and their
     stops stay on the crossing, with and without columns."""
@@ -346,6 +350,7 @@ def test_the_stop_stays_inside_the_window():
     assert place(30.0, [12.0, 30.0], 0.0, 30.0) == 30.0
 
 
+@pytest.mark.previous_engine
 def test_a_window_a_few_thousand_doubles_wide():
     """True for 4e-12 from 12, less than the stop would go past the change."""
     trigger = "floor((time % 24)/6) >= 2 && (time % 24)*(time % 24) < 144.0000000001"
@@ -379,5 +384,5 @@ def test_an_event_on_two_switches_is_refused_beside_such_a_trigger():
         E2: at (ceil((time % 24)/6) >= 4): Z = Z + 1;
     """
     sim = _sim("", ["tau"], text=text)
-    with pytest.raises(bngsim.SimulationError, match="that order depends on the parameter"):
+    with pytest.raises(bngsim.SimulationError, match="which crosses first changes the result"):
         sim.run(t_span=(0.0, 30.0), n_points=4, **_TIGHT)

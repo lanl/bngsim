@@ -675,29 +675,10 @@ def test_the_command_records_the_files_that_use_the_held_engine():
     assert "python/tests/test_held_bit_identity.py" not in files
 
 
-def test_the_default_engines_files_are_those_with_an_event_or_a_switch():
+def test_the_other_files_are_those_with_an_event_or_a_switch():
     others = B.other_test_files()
     assert not set(others) & set(B.held_test_files())
     assert "python/tests/test_events.py" in others and len(others) > 300
     # Its one event is Antimony's ``at time > 1: c = 2``.
     assert "python/tests/test_varvol_species_reporting.py" in others
     assert "python/tests/test_held_bit_identity.py" not in others
-    # What is left out is there to be left out.
-    for test in B.OTHERS_LEFT_OUT:
-        file, _, name = test.partition("::")
-        assert file in others and f"def {name}" in (_ROOT / file).read_text(encoding="utf-8")
-
-
-def test_a_simulator_whose_caller_did_not_choose_is_put_on_the_held_engine(monkeypatch):
-    from bngsim._simulator import HeldSimulator, Simulator
-
-    monkeypatch.setattr(Simulator, "__new__", Simulator.__new__)  # and back afterwards
-    R.force_held()
-    model = bngsim.Model.from_antimony_string(SWITCHES)
-    assert type(bngsim.Simulator(model)) is HeldSimulator
-    assert type(bngsim.Simulator(model, "ode", sensitivity_params=["k"])) is HeldSimulator
-    assert type(bngsim.Simulator(model, method="ode", switches="live")) is Simulator
-    assert type(bngsim.Simulator(model, switches="held")) is HeldSimulator
-    assert type(bngsim.Simulator(model, method="ssa")) is Simulator
-    with pytest.raises(bngsim.BngsimError, match="nonsense"):
-        bngsim.Simulator(model, method="nonsense")

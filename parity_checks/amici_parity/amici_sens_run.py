@@ -851,7 +851,7 @@ def _worker(spec: dict, q) -> None:
             [bn_by_id[i] for i in shared_ids],
             method,
             max_steps=max_steps,
-            switches=spec.get("switches", "live"),
+            switches=spec.get("switches", "held"),
         )
         bn_wall = time.perf_counter() - t0
         bn, bn_timing = out[:4], out[4]
@@ -1061,7 +1061,7 @@ def _bngsim_config_meta(args) -> dict:
         "param_cap": args.param_cap,
         "param_budget": args.param_budget,
         "max_steps": args.max_steps,
-        "switches": getattr(args, "switches", "live"),
+        "switches": getattr(args, "switches", "held"),
     }
 
 

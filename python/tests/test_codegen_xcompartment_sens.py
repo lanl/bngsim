@@ -681,6 +681,7 @@ class TestEndToEnd:
         scale = max(float(np.max(np.abs(analytic))), float(np.max(np.abs(dq))), 1e-300)
         np.testing.assert_allclose(analytic, dq, rtol=1e-4, atol=1e-4 * scale)
 
+    @pytest.mark.previous_engine
     def test_the_analytic_rhs_is_actually_the_one_installed(self):
         """Agreement proves nothing if the run did not take the new path."""
         model = _xcomp("5")

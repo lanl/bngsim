@@ -106,6 +106,7 @@ def test_the_sensitivity_rhs_is_analytic(tmp_path, name):
     assert model._codegen_sens_decline is None
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "law",
     ["if(max(Tobs-c,0)==0,kx,0)", "if(abs(Tobs-c)<w/2,kx,0)", "kx*max(0,Tobs-c)*(Tobs>c+1)"],

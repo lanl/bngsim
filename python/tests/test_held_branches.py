@@ -3,11 +3,11 @@
 Phase 3.4 of #1781. Each switch #1922's table lists in a function or a derived
 parameter reads a branch slot ``b[k]`` in the held copy, in the interpreter and
 in generated C alike, its analytic Jacobian and sensitivity right-hand side
-included. Today's engine keeps its own model and code; no engine sets ``b``
+included. The previous engine keeps its own model and code; no engine sets ``b``
 yet. What is checked here:
 
-* at the branches today's comparisons give, the held copy's right-hand side is
-  today's, bit for bit, for every construct the table lists, ties and NaN
+* at the branches the previous engine's comparisons give, the held copy's right-hand side is
+  the previous engine's, bit for bit, for every construct the table lists, ties and NaN
   included;
 * with a branch held past its surface, the held copy reads that branch, and
   its generated C reads it too, bit for bit;
@@ -88,7 +88,7 @@ def _same(a, b) -> bool:
     return bool(np.all(both_nan | (a.view(np.int64) == b.view(np.int64))))
 
 
-# ─── Today's branches give today's right-hand side ───────────────────────────
+# ─── The previous engine's branches give its right-hand side ─────────────────
 
 #: One function per construct the switch table lists, over X (the first
 #: species) and c = 1.5.
@@ -188,7 +188,7 @@ def test_a_branch_held_past_its_surface_is_read(tmp_path):
     assert held.rhs(0.0, [1.0, 1.0, 0.0])[2] == 2.0 * 1.0  # k1*X past the surface
     held.fill(0.0, [1.0, 1.0, 0.0])  # X < c: the second
     assert held.rhs(0.0, [3.0, 1.0, 0.0])[2] == 0.25  # k2 past it the other way
-    # Today's model reads its comparison.
+    # The previous engine's model reads its comparison.
     assert held._live._eval_rhs(0.0, [1.0, 1.0, 0.0])[2] == 0.25
 
 
@@ -324,7 +324,7 @@ def test_a_power_is_refused_only_where_it_is_not_finite_on_the_surface(tmp_path)
             held.rhs(0.0, [x, 1.0, 0.0])
         assert e.value.code == "solver.branch_not_finite"
         assert e.value.details["on_surface"] is False
-    # On its own side it is today's, whatever p is.
+    # On its own side it is the previous engine's, whatever p is.
     assert _same(held.rhs(0.0, [2.5, 1.0, 0.0]), held._live._eval_rhs(0.0, [2.5, 1.0, 0.0]))
 
 
@@ -351,7 +351,7 @@ def test_a_residual_that_reads_another_switch_is_clamped(tmp_path):
 
 def test_an_arm_not_read_on_its_surface_is_not_refused(tmp_path):
     """At X = 0, Xobs != 0 picks the other arm, so Yobs/Xobs is not read and
-    the value is today's 0; past the surface, held, it is refused."""
+    the value is the previous engine's 0; past the surface, held, it is refused."""
     model = _load(tmp_path, _net("if(Xobs >= 0 && Xobs != 0, Yobs/Xobs, 0)"))
     held = _held(model)
     assert any(r.on_surface for r in held.refusals)

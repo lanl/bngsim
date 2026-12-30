@@ -1,4 +1,4 @@
-"""The committed comparison of the held engine with the default engine (#2059): the
+"""The committed comparison of the held engine with the previous engine (#2059): the
 report is the one its data gives, and the data holds what the verdicts say."""
 
 from __future__ import annotations

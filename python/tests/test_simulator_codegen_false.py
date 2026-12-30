@@ -47,6 +47,7 @@ def _species(model, sim):
     return np.asarray(r.species)
 
 
+@pytest.mark.previous_engine
 @requires_cc
 @pytest.mark.parametrize("first_codegen", [None, True], ids=["after-auto", "after-codegen-true"])
 def test_codegen_false_ignores_the_models_so(net, first_codegen):
@@ -60,6 +61,7 @@ def test_codegen_false_ignores_the_models_so(net, first_codegen):
     np.testing.assert_allclose(_species(m, interp), _species(m, compiled), rtol=1e-7, atol=1e-12)
 
 
+@pytest.mark.previous_engine
 @requires_cc
 def test_codegen_false_ignores_the_so_a_clone_copied(net):
     m = bngsim.Model.from_net(net)
@@ -70,6 +72,7 @@ def test_codegen_false_ignores_the_so_a_clone_copied(net):
     assert bngsim.Simulator(c, method="ode", codegen=False).codegen_backend == "exprtk"
 
 
+@pytest.mark.previous_engine
 def test_codegen_false_ignores_the_models_jit_source(net, monkeypatch):
     # Building a Simulator under the JIT backend only generates C source; nothing
     # is compiled or run, so this holds on a build without MIR too.
@@ -81,6 +84,7 @@ def test_codegen_false_ignores_the_models_jit_source(net, monkeypatch):
     assert bngsim.Simulator(m, method="ode", codegen=False).codegen_backend == "exprtk"
 
 
+@pytest.mark.previous_engine
 @requires_cc
 def test_codegen_false_sensitivity_run_refuses_despite_the_models_artifact(net):
     m = bngsim.Model.from_net(net)

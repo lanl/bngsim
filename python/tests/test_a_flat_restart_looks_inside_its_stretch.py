@@ -141,6 +141,7 @@ def test_a_dose_small_against_the_tolerance_is_added_too(tmp_path, law, t0, t1, 
     assert x == pytest.approx(exact, rel=rel)
 
 
+@pytest.mark.previous_engine("0.125-100", "0.125-200")
 @pytest.mark.parametrize(
     "modulus, periods",
     [(0.125, 100), (0.125, 200), (0.25, 100), (0.5, 100)],
@@ -240,6 +241,7 @@ def test_events_beside_the_stops_see_every_period(event, t_end):
     np.testing.assert_allclose(run(), run(max_step=0.01), rtol=1e-4, atol=1e-3)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "offset, t0, span",
     [(3e9, 1e6, 1.0), (3e9, 1e6, 10.0), (2e9, 1e6, 1.0)],
@@ -378,6 +380,7 @@ def test_a_narrow_pulse_on_a_trend_is_left_to_cvode(tmp_path):
     assert x == pytest.approx(30 * a_period, rel=2e-4)
 
 
+@pytest.mark.previous_engine("1e-06-1e-12")
 @pytest.mark.parametrize(
     "rtol, atol",
     [(1e-8, 1e-10), (1e-8, 1e-12), (1e-6, 1e-12)],

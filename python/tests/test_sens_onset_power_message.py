@@ -79,6 +79,7 @@ def _failure(tmp_path, *, onset, a, rtol, atol, params=("k0", "on"), monkeypatch
     return " ".join(str(exc.value).split())
 
 
+@pytest.mark.previous_engine
 def test_the_onset_derivative_names_its_column_not_a_species(tmp_path, monkeypatch):
     """``on`` is the second column, so the name has to come from the column that
     went non-finite rather than from the first one."""
@@ -96,6 +97,7 @@ def test_the_onset_derivative_names_its_column_not_a_species(tmp_path, monkeypat
     assert "is the likelier half here, and is worth reporting" in msg, msg
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("a", "rtol", "atol"),
     [(1.1, 1e-8, 1e-12), (1.2, 1e-8, 1e-8)],

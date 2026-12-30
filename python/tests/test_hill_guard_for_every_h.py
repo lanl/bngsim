@@ -123,6 +123,7 @@ def _roots_handed_to_the_run(model, sim=None) -> list[str]:
     return [m for m in seen if m.startswith("State-switch roots for a plain run")]
 
 
+@pytest.mark.previous_engine("0.5-True")
 @pytest.mark.parametrize(("h", "rooted"), [(2.0, False), (1.0, False), (-1.0, False), (0.5, True)])
 def test_the_guard_is_rooted_only_where_h_is_in_the_open_interval(tmp_path, h, rooted):
     # The route, not only the answer: at h >= 1 or h <= 0 the guard is true
@@ -130,6 +131,7 @@ def test_the_guard_is_rooted_only_where_h_is_in_the_open_interval(tmp_path, h, r
     assert bool(_roots_handed_to_the_run(_model(tmp_path, h))) is rooted
 
 
+@pytest.mark.previous_engine
 def test_the_root_comes_back_when_h_moves_into_the_interval(tmp_path):
     # The roots kept for one set of decisions are not those of another: the
     # same Simulator at h = 2, then 0.5, then 2.
@@ -226,6 +228,7 @@ def jumped(monkeypatch):
     return handed
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(("h", "rooted"), [(2.0, False), (1.0, False), (0.5, True)])
 def test_a_sensitivity_run_roots_the_guard_only_inside_the_interval(tmp_path, jumped, h, rooted):
     # 300 Hill reactions at h = 2 with a column ran 162 ms with the guard's
@@ -238,6 +241,7 @@ def test_a_sensitivity_run_roots_the_guard_only_inside_the_interval(tmp_path, ju
     assert [bool(conditions) for conditions in jumped] == [rooted]
 
 
+@pytest.mark.previous_engine
 def test_each_row_of_a_sensitivity_batch_is_read_at_its_own_h(tmp_path, jumped):
     model = _steady(tmp_path, 2.0)
     model.set_concentration("S()", 1.0)
@@ -271,6 +275,7 @@ def marched(monkeypatch):
     return handed
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(("h", "rooted"), [(2.0, False), (1.0, False), (0.5, True)])
 def test_a_steady_state_roots_the_guard_only_inside_the_interval(tmp_path, marched, h, rooted):
     found = bngsim.Simulator(_steady(tmp_path, h), "ode").steady_state()
@@ -279,6 +284,7 @@ def test_a_steady_state_roots_the_guard_only_inside_the_interval(tmp_path, march
     assert marched and [bool(roots) for roots in marched] == [rooted] * len(marched)
 
 
+@pytest.mark.previous_engine
 def test_a_steady_state_sweep_reads_each_entry_at_its_own_h(tmp_path, marched):
     sim = bngsim.Simulator(_steady(tmp_path, 2.0), "ode")
     entries = sim.steady_state_batch(params=[{"h": 2.0}, {"h": 0.5}])
@@ -330,6 +336,7 @@ def budget(monkeypatch):
     sw._SCHEDULE_CACHE.clear()
 
 
+@pytest.mark.previous_engine
 def test_a_schedule_past_the_budget_beside_a_hill_law_at_h_2_is_alone(tmp_path, budget):
     # Nothing else switches at h = 2, so the step is bounded as it was on main,
     # where the guard's root made the run ask for a max_step. X is the on-time.
@@ -637,6 +644,7 @@ end reactions
 """
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(("p", "crossing"), [(2.0, False), (0.5, True)])
 def test_the_switch_time_scan_reads_a_decided_condition_as_its_branch(
     tmp_path, monkeypatch, p, crossing

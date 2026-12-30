@@ -1,46 +1,48 @@
-"""The held engine against today's (issue #2053, phase 3.6 of #1781).
+"""The held engine and the one before it (issues #2053 and #2060, of #1781).
 
-``Simulator(model, switches="held")`` runs a model on the held engine
-(``bngsim._held_engine``): each switch a branch slot the engine sets at the
-crossings it schedules ahead of the run, where today's engine finds them as
-it goes. It is one more path that should give today's answer, and these are
-its two rows in the harness (``_differential.CHECKS``):
+``Simulator(model)`` runs a model on the held engine (``bngsim._held_engine``):
+each switch a branch slot the engine sets at the crossings it schedules ahead
+of the run. The engine that was the default before #2060, ``switches="live"``,
+finds them as it goes. It is one more path that should give the base's answer,
+and these are its two rows in the harness (``_differential.CHECKS``). They go
+when that engine does (#2064).
 
 =====================  ========================================  =====================
 check                  path                                      reference
 =====================  ========================================  =====================
-``held_vs_live``       ``switches="held"``                       the base
-``held_sens_vs_live``  the held engine's sensitivity columns     today's columns, from
-                       (and its state, against the base)         a sensitivity run of
-                                                                 the same parameters
+``held_vs_live``       ``switches="live"``                       the base
+``held_sens_vs_live``  the previous engine's sensitivity         the default's columns,
+                       columns (and its state, against the       from a sensitivity run
+                       base)                                     of the same parameters
 =====================  ========================================  =====================
 
 Both are judged by the harness's rule at the run's tolerance (the module
 docstring of ``_differential``): the state species by species, by
 ``Base.compare``; each column series by series, by the same rule
 (``bngsim._check.path_margins``), as :meth:`bngsim.Result.check` judges a
-column. A run that gives today's answer to the bit says so in its row, and
-needs no reruns to be judged.
+column. A run that gives the reference's answer to the bit says so in its row,
+and needs no reruns to be judged.
 
-What the held engine refuses
-----------------------------
-A model, a call or a column the held engine does not take yet is refused by
-name (``docs/development/integrator-contract.md``, Refusals). Such a refusal
-is UNSUPPORTED, counted by its code (the row's ``extra["code"]``, and its
-subclass in the report), and is not a finding: the nightly's baseline makes a
-model the held engine ran and now refuses one. A refusal is:
+What either engine refuses
+--------------------------
+A model, a call or a column the held engine does not take is refused by name
+(``docs/development/integrator-contract.md``, Refusals). A model it refuses
+has no base, so none of the harness's rows. Columns it refuses are
+UNSUPPORTED in ``held_sens_vs_live``, counted by the refusal's code (the row's
+``extra["code"]``, and its subclass in the report), and are not a finding: the
+nightly's baseline makes a model whose columns ran and are now refused one. A
+refusal is:
 
-* a :class:`bngsim.NotSupportedError`: a model with events, or a switch on a
-  counter clock or on the state, or another construct the engine does not
-  take yet (``held.*``);
+* a :class:`bngsim.NotSupportedError` (``held.*``);
 * a :class:`bngsim.SensitivityUnsupportedError`, by type, as the harness
   takes one (``_differential._declined``);
 * a :class:`bngsim.SimulationError` with one of the codes the contract names
   for a refusal of a run that cannot go on (:data:`REFUSAL_CODES`).
 
-Any other failure of the held run where today's ran is EXCEPTION, a finding.
-A run past the model's cap is TIMEOUT, its own row only: the two checks run
-last, after ``stable``.
+Any other failure of the held engine's sensitivity run is EXCEPTION, a finding.
+Where the previous engine does not run what the held engine does, there is
+nothing to compare: SKIP, said why. A run past the model's cap is TIMEOUT, its
+own row only: the two checks run last, after ``stable``.
 
 Which columns
 -------------
@@ -51,32 +53,28 @@ model's first knobs) misses them: in ``close_time``'s pulse the times are set
 by ``on`` and ``D``, its fourth and fifth parameters. So the columns are the
 first :data:`MAX_CROSSING_PARAMS` parameters a crossing of the run's window
 moves (by the held engine's schedule, a nonzero ``∂t*/∂p``), then the
-harness's own, none twice. No initial-value columns: today's engine refuses
-them on a model whose rate laws switch (its sensitivity right-hand side is
-then CVODES' difference quotient, which has no parameter to move), and a run
-refused on today's engine has no reference.
-
-A run of today's engine that refuses those columns leaves the held engine's
-nothing to be judged against: SKIP, said why.
+harness's own, none twice. No initial-value columns: the previous engine
+refuses them on a model whose rate laws switch (its sensitivity right-hand
+side is then CVODES' difference quotient, which has no parameter to move).
 
 A row exactly on a crossing
 ---------------------------
 On a row exactly on a crossing of the run's window, the held engine reports
 the side after it (contract D1 (a)) for what it integrates: the species the
-integrator carries, and their columns (G6). So does today's engine at a time
-crossing. A species an assignment gives (``species_is_fixed``), which can read
-the switch, both engines report on the side the condition gives there (D1, as
-revised for #2056), so on a time crossing it is judged too: BIOMD0000000268's
-``b_ser`` on its run's last row, t = 10, where its switch ``daytime <= 10``
-crosses. On a clock's crossing the held engine reads the condition with the
-clock on the crossing (D7), today's engine with its integrated clock, a
-rounding off it (``C <= 5`` at C = 5 + 1 ulp), so there the two can both be
-right and differ: such a species is not judged on such a row, and the row's
-note counts the rows. Its columns are judged on every row: where its assignment
-reads a switch, neither engine gives it finite columns (no output sensitivity
-is derived through the switch), so the two agree there. Everything else is
-judged on every row: MODEL1708310001's crossings fall on every row of its
-grid, and its wrong tumour size is still a difference.
+integrator carries, and their columns (G6). So does the previous engine at a
+time crossing. A species an assignment gives (``species_is_fixed``), which can
+read the switch, both engines report on the side the condition gives there
+(D1, as revised for #2056), so on a time crossing it is judged too:
+BIOMD0000000268's ``b_ser`` on its run's last row, t = 10, where its switch
+``daytime <= 10`` crosses. On a clock's crossing the held engine reads the
+condition with the clock on the crossing (D7), the previous engine with its
+integrated clock, a rounding off it (``C <= 5`` at C = 5 + 1 ulp), so there
+the two can both be right and differ: such a species is not judged on such a
+row, and the row's note counts the rows. Its columns are judged on every row:
+where its assignment reads a switch, neither engine gives it finite columns (no
+output sensitivity is derived through the switch), so the two agree there.
+Everything else is judged on every row: MODEL1708310001's crossings fall on
+every row of its grid, and its wrong tumour size is still a difference.
 """
 
 from __future__ import annotations
@@ -118,7 +116,7 @@ def refusal_code(e: BaseException) -> str | None:
 
 
 def held_failed(e: Exception, extra: dict | None = None) -> D.Verdict:
-    """The row of a held run that raised: TIMEOUT past the model's cap,
+    """The row of a run of the held engine that raised: TIMEOUT past the model's cap,
     UNSUPPORTED for a refusal by name, else EXCEPTION. Each carries the code,
     where it has one, in ``extra["code"]``."""
     if D._timed_out(e):
@@ -132,6 +130,16 @@ def held_failed(e: Exception, extra: dict | None = None) -> D.Verdict:
     return D.Verdict("exception", None, f"{type(e).__name__}: {D._first_line(e)}", extra)
 
 
+def live_failed(e: Exception, extra: dict | None = None, what: str = "this model") -> D.Verdict:
+    """The row where the previous engine did not run what the held engine ran:
+    TIMEOUT past the model's cap, else SKIP, since there is nothing to compare."""
+    if D._timed_out(e):
+        return D._verdict_of(e)
+    code = getattr(e, "code", None) or type(e).__name__
+    note = f"the previous engine does not run {what} ({code}): {D._first_line(e)}"
+    return D.Verdict("skip", None, note, dict(extra or {}))
+
+
 def _same_bits(a, b) -> bool:
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
     return a.shape == b.shape and np.array_equal(a, b, equal_nan=True)
@@ -143,18 +151,18 @@ def _steps(result) -> int | None:
 
 
 def check_held(base: D.Base) -> D.Verdict:
-    """``held_vs_live``: the held engine's plain run against the base."""
+    """``held_vs_live``: the previous engine's plain run against the base."""
     try:
-        result, sim = D.run(base.job, switches="held")
-    except Exception as e:  # noqa: BLE001 - a refusal or a failure is the row
-        return held_failed(e)
+        result, _ = D.run(base.job, switches="live")
+    except Exception as e:  # noqa: BLE001 - nothing to compare
+        return live_failed(e)
     x = np.asarray(result.species, dtype=float)
     extra = {
-        "slots": len(sim._held.slots),
-        "steps": {"live": base.n_steps, "held": _steps(result)},
+        "slots": base.switch_slots,
+        "steps": {"live": _steps(result), "held": base.n_steps},
     }
     if _same_bits(x, base.x):
-        return D.Verdict("pass", 0.0, "today's run to the bit", {**extra, "bits": True})
+        return D.Verdict("pass", 0.0, "the base to the bit", {**extra, "bits": True})
     either = on_crossings(base.job, result)
     v = base.compare(_judged(x, base.x, either))
     v.extra = {**v.extra, **extra, "bits": False}
@@ -195,7 +203,7 @@ def on_crossings(job: D.Job, result) -> np.ndarray:
     )
     for c in ev.crossings:
         # On a time crossing both engines read the condition at the row's own
-        # time (D1); only a clock's can differ (the module docstring).
+        # time (D1); only on a clock's can they differ (the module docstring).
         if held.held.table[c.switch_id].reads != "time":
             either[times == float(c.time)] |= jumps
     return either
@@ -269,7 +277,7 @@ def columns_of(job: D.Job) -> tuple[list[str], list[str]]:
 def column_floors(result, atols: np.ndarray, rtol: float):
     """The floors each series of ``result``'s columns was held to, and the
     series the run gives as not finite by design: ``Result.check``'s own
-    (``bngsim._check_sensitivity._Columns``), from today's run."""
+    (``bngsim._check_sensitivity._Columns``), from the reference run."""
     from bngsim import _check_sensitivity
 
     ctx = types.SimpleNamespace(
@@ -349,9 +357,9 @@ def _block(result) -> np.ndarray:
     return _check_sensitivity._block(result)
 
 
-def live_sens(base: D.Base, params: list[str]):
-    """Today's sensitivity run of ``params``: the one ``sens_runs`` made
-    where it asked for the same columns, else a run of its own. Raises its
+def held_sens(base: D.Base, params: list[str]):
+    """The held engine's sensitivity run of ``params``: the one ``sens_runs``
+    made where it asked for the same columns, else a run of its own. Raises its
     failure."""
     got = base.sens_runs.get(tuple(params))
     if got is None:
@@ -368,8 +376,8 @@ def live_sens(base: D.Base, params: list[str]):
 
 
 def check_held_sens(base: D.Base) -> D.Verdict:
-    """``held_sens_vs_live``: the held engine's columns against today's, and
-    its sensitivity run's state against the base."""
+    """``held_sens_vs_live``: the previous engine's columns against the held
+    engine's, and its sensitivity run's state against the base."""
     job = base.job
     try:
         params, movers = columns_of(job)
@@ -379,30 +387,22 @@ def check_held_sens(base: D.Base) -> D.Verdict:
     if not params:
         return D.Verdict("skip", None, "no parameter to differentiate", extra)
     try:
-        live = live_sens(base, params)
-    except Exception as e:  # noqa: BLE001 - no reference
-        if D._timed_out(e):
-            return D._verdict_of(e)
-        code = getattr(e, "code", None) or type(e).__name__
-        return D.Verdict(
-            "skip",
-            None,
-            f"today's engine does not run these columns ({code}): {D._first_line(e)}",
-            extra,
-        )
-    try:
-        held, _ = D.run(job, switches="held", sensitivity_params=params)
+        held = held_sens(base, params)
     except Exception as e:  # noqa: BLE001 - a refusal or a failure is the row
         return held_failed(e, extra)
-    S_ref, S = _block(live), _block(held)
+    try:
+        live, _ = D.run(job, switches="live", sensitivity_params=params)
+    except Exception as e:  # noqa: BLE001 - nothing to compare
+        return live_failed(e, extra, "these columns")
+    S_ref, S = _block(held), _block(live)
     extra["steps"] = {"live": _steps(live), "held": _steps(held)}
-    if _same_bits(S, S_ref) and _same_bits(held.species, live.species):
-        return D.Verdict("pass", 0.0, "today's columns to the bit", {**extra, "bits": True})
+    if _same_bits(S, S_ref) and _same_bits(live.species, held.species):
+        return D.Verdict("pass", 0.0, "the default's columns to the bit", {**extra, "bits": True})
     extra["bits"] = False
-    either = on_crossings(job, held)
-    state = base.compare(_judged(held.species, base.x, either), "the state: ")
+    either = on_crossings(job, live)
+    state = base.compare(_judged(live.species, base.x, either), "the state: ")
     _say_rows(state, either)
-    floors, refused, label = column_floors(live, base.atols, job.rtol)
+    floors, refused, label = column_floors(held, base.atols, job.rtol)
     try:
         tight = D.run(
             D.Job(**{**job.__dict__, "rtol": job.rtol / 10.0, "atol": job.atol / 10.0}),
@@ -412,7 +412,7 @@ def check_held_sens(base: D.Base) -> D.Verdict:
         if D._timed_out(e):
             return D._verdict_of(e)
         note = (
-            f"the columns: no reference: today's at a tenfold tighter tolerance did not "
+            f"the columns: no reference: the default's at a tenfold tighter tolerance did not "
             f"complete ({type(e).__name__}: {D._first_line(e)[:150]}); {state.note}"
         )
         status = "diff" if state.status == "diff" else "skip"

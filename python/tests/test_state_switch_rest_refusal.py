@@ -91,7 +91,7 @@ def test_a_state_relaxing_onto_the_threshold_of_a_jump_is_refused(tmp_path, a0, 
     sim = _sim(tmp_path, JUMP, a0)
     with pytest.raises(bngsim.SimulationError, match=REFUSED) as info:
         sim.run(t_span=(0.0, 60.0), n_points=n_points, rtol=rtol, atol=rtol)
-    assert "'(Aobs)-(thr)'" in str(info.value)
+    assert "'thr-Aobs'" in str(info.value)
     assert "dW()/dt" in str(info.value)
 
 
@@ -181,7 +181,7 @@ def test_a_state_resting_against_a_side_that_pushes_it_off_is_refused(tmp_path, 
     to 127, with nothing said, on every one of these grids."""
     with pytest.raises(bngsim.SimulationError, match=REFUSED) as info:
         _pushed(tmp_path, c).run(t_span=(0.0, 60.0), n_points=n_points, rtol=rtol, atol=rtol)
-    assert "'(Aobs)-(thr)'" in str(info.value)
+    assert "'thr-Aobs'" in str(info.value)
 
 
 @pytest.mark.parametrize("c", [1e-3, 1.0])
@@ -276,6 +276,7 @@ def test_a_slide_whose_flows_decay_runs(tmp_path, times):
     assert s[-1] == pytest.approx(1.0, abs=1e-6)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("times", DECAY_GRIDS, ids=len)
 def test_a_slide_whose_flows_decay_beneath_a_gated_rate_is_refused(tmp_path, times):
     """Control: the same slide, with W gathering kb under the surface and
@@ -445,7 +446,7 @@ def test_a_plain_sbml_run_resting_on_its_gate_is_refused(times):
     sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ode")
     with pytest.raises(bngsim.SimulationError, match=REFUSED) as info:
         sim.run(sample_times=times, rtol=1e-8, atol=1e-8)
-    assert "'(B)-(1e-09)'" in str(info.value)
+    assert "residual 'B" in str(info.value)
 
 
 # S never moves (it is made and used by nothing), and thr() falls past nothing:

@@ -644,6 +644,7 @@ class TestSupersededICParamSens:
         _, sx = self._sens(_get_ic_direct_net(), pin_and_declare)
         assert sx[0] == pytest.approx(0.5, rel=1e-9)
 
+    @pytest.mark.previous_engine
     def test_legacy_cpp_identity_seeding_applies_the_same_rule(self):
         """The C++ fallback loop (no Python injection — sympy unavailable) has the
         same defect and the same fix; reproduce it by neutering the injection.

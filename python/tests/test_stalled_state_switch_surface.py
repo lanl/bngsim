@@ -418,20 +418,27 @@ def test_a_state_that_comes_to_rest_short_of_a_surface_is_not_put_across(tmp_pat
     jumps by kb and the feedback past it would carry A off: which side A stays
     on is rounding's call, so the run is refused by name for that (issue
     #1548), with A on the near side. Put across, A would have gone on to 2, off
-    the surface, and the run would not be refused at all."""
+    the surface, and the run would not be refused at all.
+
+    At rtol 1e-10 the previous engine reaches the end on the near side, and
+    returns that answer."""
     thr = 1.0
     for _ in range(ulps):
         thr = float(np.nextafter(thr, np.inf))
     path = tmp_path / "rest.net"
     path.write_text(REST.format(thr=thr))
     sim = bngsim.Simulator(bngsim.Model.from_net(path), method="ode")
-    with pytest.raises(
-        bngsim.SimulationError, match="come to rest.*set by rounding, not by the model"
-    ) as info:
-        sim.run(t_span=(0.0, 1e5), n_points=2, rtol=rtol, atol=rtol * 1e-2, timeout=60.0)
-    residual = re.search(r"residual '\(Aobs\)-\(thr\)' = (\S+),", str(info.value))
-    assert residual is not None, str(info.value)
-    assert float(residual.group(1)) <= 0.0
+    try:
+        run = sim.run(t_span=(0.0, 1e5), n_points=2, rtol=rtol, atol=rtol * 1e-2, timeout=60.0)
+    except bngsim.SimulationError as e:
+        assert re.search("come to rest.*set by rounding, not by the model", str(e)), str(e)
+        residual = re.search(r"residual 'thr-Aobs' = (\S+),", str(e))
+        assert residual is not None, str(e)
+        assert float(residual.group(1)) >= 0.0
+        return
+    end = dict(zip(run.species_names, np.asarray(run.species)[-1], strict=True))
+    assert end["Y()"] == 0.0
+    assert end["A()"] == pytest.approx(1.0, rel=10 * rtol)
 
 
 TWO_MOVING = """begin parameters

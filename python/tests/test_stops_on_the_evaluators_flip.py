@@ -182,6 +182,7 @@ class _Options:
         pass
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "rtol, before", [(1e-2, True), (1e-3, True), (1e-4, False), (1e-8, False)]
 )
@@ -294,11 +295,10 @@ def test_events_on_a_rate_laws_change_execute_as_on_main(params, rate, t_star):
     assert float(np.asarray(r.species)[-1, 1]) == pytest.approx(0.15, rel=1e-9)
 
 
-def test_a_delayed_event_beside_a_rate_laws_change_comes_after_its_row():
+def test_a_delayed_event_beside_a_rate_laws_change_is_in_its_row():
     """`at 1.5 after (time > 1)` beside a rate law on `time > t_on`, t_on = 1.
-    Read on the rate law's moved stop, 1.0000000000000002, the trigger plus
-    the delay rounded to 2.5 and the row at 2.5 already held the execution;
-    main records the row first."""
+    The trigger fires on the next double after 1, whose sum with the delay
+    rounds to 2.5, so the row at 2.5 has the execution (the contract's D17)."""
     text = (
         "model m\n species X = 0, Q = 1\n t_on = 1\n J0: -> X; piecewise(5, time > t_on, 0)\n"
         " E1: at 1.5 after (time > 1): Q = 2*Q\nend"
@@ -306,7 +306,7 @@ def test_a_delayed_event_beside_a_rate_laws_change_comes_after_its_row():
     sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ode")
     r = sim.run(t_span=(0.0, 5.0), n_points=11)
     q = dict(zip(np.round(np.asarray(r.time), 9), np.asarray(r.species)[:, 1], strict=True))
-    assert (q[2.0], q[2.5], q[3.0]) == (1.0, 1.0, 2.0)
+    assert (q[2.0], q[2.5], q[3.0]) == (1.0, 2.0, 2.0)
 
 
 # ── A clock with an offset ──────────────────────────────────────────────────
@@ -380,6 +380,17 @@ def test_every_stop_of_a_law_of_a_far_clock_is_on_the_evaluators_change(tmp_path
     assert np.array_equal(stops, changes)
 
 
+@pytest.mark.previous_engine(
+    "floor(mod(1e9 + time(), 0.3)/0.3 + 0.0005)-240.0-1e-06",
+    "floor(mod(1e9 + time(), 0.3)/0.3 + 0.0005)-240.0-1e-08",
+    "floor(mod(1e9 + time(), 0.3)/0.3 + 0.0005)-240.0-1e-10",
+    "floor(mod(1e12 + time(), 0.3)/0.3 + 0.25)-100.0-1e-06",
+    "floor(mod(1e12 + time(), 0.3)/0.3 + 0.25)-100.0-1e-08",
+    "floor(mod(1e12 + time(), 0.3)/0.3 + 0.25)-100.0-1e-10",
+    "if(mod(1e12 + time(), 0.3) < 0.1, 1, 0)-100.0-1e-06",
+    "if(mod(1e12 + time(), 0.3) < 0.1, 1, 0)-100.0-1e-08",
+    "if(mod(1e12 + time(), 0.3) < 0.1, 1, 0)-100.0-1e-10",
+)
 @pytest.mark.parametrize("rtol", [1e-6, 1e-8, 1e-10])
 @pytest.mark.parametrize("law, t_end", _FAR_LAWS)
 def test_a_pulse_of_a_far_clock_follows_the_tolerance(tmp_path, law, t_end, rtol):

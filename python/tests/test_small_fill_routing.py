@@ -262,6 +262,7 @@ class TestCodegenAgreesWithTheSolver:
     ``codegen_jacobian_plan()["routes_sparse"]``; a compiled dense Jacobian on a
     model the solver factors with KLU would never be called."""
 
+    @pytest.mark.previous_engine("nfkb.net-True")
     @pytest.mark.parametrize(("name", "sparse"), [(_MOVES, True), (_STAYS, False)])
     def test_the_plan_reports_the_route(self, name, sparse):
         sim = bngsim.Simulator(_model(name), method="ode", codegen=False)

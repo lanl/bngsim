@@ -246,6 +246,7 @@ FIXED_AND_MOVING = (
 )
 
 
+@pytest.mark.previous_engine
 def test_a_fixed_event_beside_one_whose_time_moves_is_refused():
     """E1 fires at t = 2 whatever T is, and E2 at T = 2. With T requested the
     batch comes apart under it, and one shift cannot serve both: E2's was
@@ -278,12 +279,12 @@ def test_the_same_pair_runs_when_nothing_requested_pulls_it_apart(T, params):
 # ── The same pair in two batches (issue #1277) ──────────────────────────────
 #
 # E0 fires at t = 2.5 whatever k is; E1 when q = k·t reaches its trigger, so at
-# trigger/k. With the trigger on 2.5 they cross on one instant but fire as two
-# batches, a root's slack apart, and the refusal above, asked of one batch,
-# saw neither with the other. S(3) is 3.75 with E0 first and 4.25 with E1
-# first, and k picks which: the run returned dS/dk = 1.25, one side's slope.
-# No row at 2.5: a row there gathers a fire just short of it into its own batch
-# (issue #1276), where the refusal above answers instead.
+# trigger/k. With the trigger on 2.5 they cross on one instant. The previous
+# engine fired them as two batches, a root's slack apart, and the refusal above,
+# asked of one batch, saw neither with the other: it returned dS/dk = 1.25, one
+# side's slope. S(3) is 3.75 with E0 first and 4.25 with E1 first, and k picks
+# which. The previous engine fires them as one batch, and each takes S from
+# before it: 5.5/2 and 5.5 + 1, of which E0's is set last, so S(3) = 7.
 
 TWO_BATCHES = (
     "species S; S = 3; q = 0; k = 1; a = 1\n"
@@ -301,18 +302,19 @@ def _two_batches(trigger, params, text=TWO_BATCHES):
     )
 
 
-@pytest.mark.parametrize("offset", [-1e-13, 0.0, 1e-13], ids=["E1 first", "on", "E0 first"])
-def test_a_fixed_fire_and_a_moving_one_in_two_batches_are_refused(offset):
-    """Either way round: the fire that moves comes first just below 2.5, and
-    last just above it."""
+def test_a_fixed_fire_and_a_moving_one_in_two_batches_are_refused():
+    """The fire that moves comes first with k above 1, and last below it."""
     with pytest.raises(
-        Exception, match=r"move differently.*Their order flips across the parameter"
-    ) as err:
-        _two_batches(2.5 + offset, ["k"])
-    assert "'E0' does not move and 'E1' does" in str(err.value)
+        Exception, match="which crosses first changes the result.*event 'E1'; event 'E0'"
+    ):
+        _two_batches(2.5, ["k"])
 
 
-@pytest.mark.parametrize("trigger", [2.5 - 1e-6, 2.5 + 1e-6], ids=["E1 first", "E0 first"])
+@pytest.mark.parametrize(
+    "trigger",
+    [2.5 - 1e-6, 2.5 - 1e-13, 2.5 + 1e-13, 2.5 + 1e-6],
+    ids=["E1 first", "E1 just first", "E0 just first", "E0 first"],
+)
 def test_the_pair_a_millionth_apart_runs(trigger):
     """Apart, the order holds across k and S(3) has a slope: t* = trigger/k,
     and S(3) = 5.5 - t*/2 or 5 - t*/2 by the order, so dS/dk = trigger/2."""
@@ -321,10 +323,10 @@ def test_the_pair_a_millionth_apart_runs(trigger):
 
 
 def test_the_pair_on_one_instant_runs_where_no_column_moves_either():
-    """Requested a, which moves neither fire: dS(3)/da = 2.5/2 + 0.5 in either
-    order, and the run gives it."""
+    """Requested a, which moves neither fire: S(3) = 3 + 2.5*a + 1 + 0.5*a, so
+    dS(3)/da = 3, and the run gives it."""
     s = np.asarray(_two_batches(2.5, ["a"]).sensitivities)[-1, 0, 0]
-    assert s == pytest.approx(1.75, rel=1e-6)
+    assert s == pytest.approx(3.0, rel=1e-6)
 
 
 # E0 on the clock at T, which moves it by dt/dT = 1. With T requested beside k
@@ -333,30 +335,25 @@ def test_the_pair_on_one_instant_runs_where_no_column_moves_either():
 MOVING_CLOCK = TWO_BATCHES.replace("a = 1", "a = 1; T = 2.5").replace("time >= 2.5", "time >= T")
 
 
-@pytest.mark.parametrize("offset", [-1e-13, 0.0, 1e-13], ids=["E1 first", "on", "E0 first"])
-def test_two_fires_that_move_apart_in_two_batches_are_refused(offset):
+def test_two_fires_that_move_apart_in_two_batches_are_refused():
     with pytest.raises(
-        Exception, match=r"move differently.*Their order flips across the parameter"
-    ) as err:
-        _two_batches(2.5 + offset, ["T", "k"], text=MOVING_CLOCK)
-    assert "'E0'" in str(err.value) and "'E1'" in str(err.value)
-    assert "both move, and not together" in str(err.value)
+        Exception, match="which crosses first changes the result.*event 'E1'; event 'E0'"
+    ):
+        _two_batches(2.5, ["T", "k"], text=MOVING_CLOCK)
 
 
 def test_the_fire_that_moves_is_named_when_it_came_first():
-    """With T alone, E0 at the clock moves and E1 after it does not."""
+    """With T alone, E0 at the clock moves and E1 beside it does not."""
     with pytest.raises(
-        Exception, match=r"move differently.*Their order flips across the parameter"
-    ) as err:
+        Exception, match="which crosses first changes the result.*event 'E1'; event 'E0'"
+    ):
         _two_batches(2.5, ["T"], text=MOVING_CLOCK)
-    assert "'E1' does not move and 'E0' does" in str(err.value)
 
 
 def test_two_fires_that_move_together_in_two_batches_run():
     """E1's q = t reaches T as the clock does, so both fires move by dt/dT = 1
-    and the order never flips. S(3) = 5 - T/2 with E0 first, which is the order
-    the run takes, and 5.5 - T/2 the other way: dS/dT = -1/2 either way. E1's
-    shift is a difference and E0's exact, so the two are one to a tolerance."""
+    and the order never flips. They fire as one batch, where E0's S + 1 is set
+    last: S(3) = 7 for every T, so dS/dT = 0."""
     text = (
         "species S; S = 3; q = 0; T = {trigger!r}\n"
         "q' = 1; S' = 1\n"
@@ -364,5 +361,5 @@ def test_two_fires_that_move_together_in_two_batches_run():
         "E1: at (q >= T): S = S/2\n"
     )
     run = _two_batches(2.5, ["T"], text=text)
-    assert np.asarray(run.species)[-1, 0] == pytest.approx(3.75, rel=1e-9)
-    assert np.asarray(run.sensitivities)[-1, 0, 0] == pytest.approx(-0.5, rel=1e-6)
+    assert np.asarray(run.species)[-1, 0] == pytest.approx(7.0, rel=1e-9)
+    assert np.asarray(run.sensitivities)[-1, 0, 0] == pytest.approx(0.0, abs=1e-8)

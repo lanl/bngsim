@@ -370,7 +370,7 @@ def test_state_gated_strict_trigger_fires_after_an_event_at_its_crossing_2375(
     """E5 fires at the crossing t*, a double before E1's strict slot turns,
     and the plan is worked out again there, with the integrated clock already
     a rounding past the threshold: the slot must still turn, a double later,
-    and E1 fire once, as it does on today's engine."""
+    and E1 fire once, as it does on the previous engine."""
     t_cross = (threshold - c0) / rate
     text = (
         f"species X, A, B, c; X = 20; A = 3; B = 0; c = {c0}; k = {rate}; p = {threshold}\n"

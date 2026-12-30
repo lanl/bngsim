@@ -6,13 +6,13 @@ times, each as a band ``[lo, hi]`` (a point reference has ``lo == hi``; a
 validated enclosure does not), the crossing times, and the reference's own
 accuracy floor.
 
-**Both sides of a crossing.** A sample taken exactly at a crossing time has
-two right answers: the columns jump there (and a species does at an event),
-so the value depends on which side is reported. Which side bngsim owes is
-for the contract to fix (#1916). Until then each solution gives both limits
-at such a time, ``*_left`` and the plain fields (the right-hand limit), and
-the judge accepts either and records which one bngsim gave. Away from a
-crossing the two are the same.
+**Both sides of a crossing.** At a crossing time the columns jump (and a
+species does at an event), so the value of a sample taken exactly there depends
+on which side is reported. Each solution gives both limits at such a time,
+``*_left`` and the plain fields (the right-hand limit). The contract (D1) owes
+the right-hand one where the crossing's instant is known to the bit, and
+accepts either where the run locates the crossing itself; the judge records
+which one bngsim gave. Away from a crossing the two are the same.
 
 **Independence.** No reference imports bngsim (a frame test checks this in
 a clean interpreter), and bngsim must never import one: the phase-3 engine's

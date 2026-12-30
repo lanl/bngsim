@@ -137,6 +137,7 @@ def test_the_recorded_function_values_read_the_index_live(tmp_path):
         np.testing.assert_allclose(result.expressions[name], 2.0 * CLOSED_FORM, rtol=1e-7)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "functions",
     [
@@ -215,6 +216,7 @@ end functions
 """
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "functions",
     [

@@ -898,7 +898,7 @@ def _worker(spec: dict, q) -> None:
                     seed=None,
                     poplevel=0.0,
                     codegen=spec.get("codegen", False),
-                    switches=spec.get("switches", "live"),
+                    switches=spec.get("switches", "held"),
                 )
                 bn_wall = time.perf_counter() - t0
                 bn = (
@@ -978,7 +978,7 @@ def _worker(spec: dict, q) -> None:
                     ode["rtol"],
                     ode["atol"],
                     codegen=spec.get("codegen", False),
-                    switches=spec.get("switches", "live"),
+                    switches=spec.get("switches", "held"),
                 )
                 bn_wall = time.perf_counter() - t0
                 bn = (t, v, n)

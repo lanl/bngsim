@@ -435,11 +435,11 @@ def test_a_run_backward_on_a_counter_clock_is_refused(tmp_path) -> None:
 
 def test_the_split_reads_the_crossing_schedule(tmp_path, monkeypatch) -> None:
     # #2050's one planner places every crossing of the run. The resolvers of
-    # today's engine, which it was split by, are not called.
+    # the previous engine, which it was split by, are not called.
     from bngsim import _switch_sensitivity
 
     def called(*args, **kwargs):
-        raise AssertionError("run_diffrax called a resolver of today's engine")
+        raise AssertionError("run_diffrax called a resolver of the previous engine")
 
     for name in ("crossings_with_periodic", "resolve_crossings_with_periodic"):
         if hasattr(_switch_sensitivity, name):

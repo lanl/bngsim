@@ -7,7 +7,7 @@ every column that moves ``c``, ``k`` or the clock's start. The schedule's
 ``∂t*/∂p`` holds the start fixed; the run adds ``∂t*/∂T(t_start)`` times the
 clock's row of the columns it starts with, which the plan reads and the run
 checks before it steps. A column that moves the edge of a power singular there
-is carried across it in a frame, ``V = S + c·f``, as today's engine carries it.
+is carried across it in a frame, ``V = S + c·f``, as the previous engine carries it.
 What is checked here:
 
 * a step on a clock: the columns of its threshold, its height, the clock's
@@ -18,13 +18,13 @@ What is checked here:
   the crossing itself and from after it, is the run from the start;
 * the columns at values the model has not had, one round trip at a time: a
   parameter set and set back, a reset, the clock set between runs and saved
-  as the start, each against the closed form and today's engine on one
+  as the start, each against the closed form and the previous engine on one
   Simulator, so a plan kept from one run is never read where the clock starts
   elsewhere; ``rerun()``; a plan whose start rows are not the run's is a bug
   the run names;
 * a pulse whose right-hand side is infinite at its start, ``s^(a-1)``, or at
   its end, ``(1 - s)^(a-1)``, on the time and on a clock: every column
-  against its exact value, and the rows at the edges against today's engine;
+  against its exact value, and the rows at the edges against the previous engine;
 * a window closing as a power written as a number, ``(1 - s)^0.2``, at an end
   that rounds short of the edge, on the time and on a clock, alone and with a
   step of its own on the same double: the columns against central
@@ -40,9 +40,9 @@ What is checked here:
   defined at the counter as integrated;
 * where the held copy reads a switch whose threshold is a parameter as a
   branch slot, the law is a plain window on each of the slot's sides, and the
-  column moving its edge has a frame today's engine has no case for: today
+  column moving its edge has a frame the previous engine has no case for: it
   refuses it, held gives it, against central differences on rows away from
-  every crossing; and a step on a closing edge, which today refuses for its
+  every crossing; and a step on a closing edge, which the previous engine refuses for its
   nudged probes, against the exact;
 * two windows closing on one instant as singular powers, each with parameters
   of its own: a column in either's frame is refused, since no one frame takes
@@ -51,7 +51,7 @@ What is checked here:
   a regular power, against central differences;
 * a law over nine branch slots (m15's ``U()·Lambda()·P()``) builds, which
   it did not, and gives its columns in closed form;
-* refused as today: a column that moves an edge with no case for it, and a
+* refused as on the previous engine: a column that moves an edge with no case for it, and a
   restart too close before such an edge.
 """
 
@@ -106,13 +106,13 @@ def _closed(t, *, t_s=0.0, T_s=0.5, c=10.0, k=2.0, k1=3.0, reads_T0=True) -> dic
 
 
 def _away(t, *, t_s=0.0, T_s=0.5, c=10.0, k=2.0, **_kw) -> np.ndarray:
-    """The rows off the crossing. Today's engine reports a row on a crossing
+    """The rows off the crossing. The previous engine reports a row on a crossing
     as the side before it, held as the side after it (contract D1 (a))."""
     return np.abs(np.asarray(t, dtype=float) - (t_s + (c - T_s) / k)) > 1e-9
 
 
 def _like_today(held, live, **kw) -> None:
-    """Today's columns are held's to its own tolerance, off the crossing."""
+    """The previous engine's columns are held's to its own tolerance, off the crossing."""
     away = _away(held.time, **kw)
     for name, got in _z_columns(live).items():
         np.testing.assert_allclose(
@@ -144,7 +144,7 @@ def _columns_sim(model, switches="held"):
 def test_a_step_on_a_clock_gives_its_columns_in_closed_form(tmp_path):
     """T = 0.5 + 2t crosses c = 10 at t = 4.75, a row. Z's column in c is
     -k1/k past it, in k_clock k1·(c - T0)/k², in T0 and in T's own initial
-    value k1/k; the clock's rows are those of 0.5 + 2t. Today's engine gives
+    value k1/k; the clock's rows are those of 0.5 + 2t. The previous engine gives
     the same to its own tolerance off the crossing, whose row it reports as
     the side before it."""
     runs = {
@@ -186,7 +186,7 @@ def test_a_run_continued_with_its_columns_carried_is_the_run_from_the_start(tmp_
 
 
 def _both(tmp_path, steps) -> tuple[list, list]:
-    """Each of ``steps`` on a held Simulator with columns and on today's, each
+    """Each of ``steps`` on a held Simulator with columns and on the previous engine's, each
     on a model of its own: a step is called with the model and the Simulator
     and returns a result, or None."""
     out: dict[str, list] = {}
@@ -198,7 +198,7 @@ def _both(tmp_path, steps) -> tuple[list, list]:
 
 
 def _agree(held, live, closed_kw) -> None:
-    """Each held run is its closed form, and today's is held's off the
+    """Each held run is its closed form, and the previous engine's is held's off the
     crossing."""
     assert len(held) == len(live) == len(closed_kw)
     for h, x, kw in zip(held, live, closed_kw, strict=True):
@@ -366,8 +366,8 @@ EDGE_TIMES = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0]
 def test_the_rows_at_a_pulses_edges_are_todays(tmp_path, clock, shape, a):
     """Rows on the start (3) and the end (7) of a pulse whose right-hand side
     is infinite there, where central differences are no reference: every
-    column, an initial value's included, against today's engine at rtol 1e-12,
-    and no further off at rtol 1e-8 than today's is."""
+    column, an initial value's included, against the previous engine at rtol 1e-12,
+    and no further off at rtol 1e-8 than the previous engine's is."""
     path = tmp_path / "edge.net"
     path.write_text(EDGE_NET.format(a=a, clock=clock, shape=EDGE_SHAPES[shape]))
 
@@ -431,9 +431,9 @@ end groups
 @pytest.mark.parametrize("clock", ["time()", "t"])
 def test_an_initial_values_column_infinite_where_a_frame_opens(tmp_path, clock):
     """Only a parameter's column enters a frame. An initial value's that is infinite at the
-    same instant is left to be told as such (#2502). Today's engine refuses the run, so against
-    the exact columns of ``Z' = g(Z)``: ``g(Z)/g(0)`` by Z's initial value, ``-g(Z)`` by the
-    onset."""
+    same instant is left to be told as such (#2502). The previous engine refuses the run, so
+    against the exact columns of ``Z' = g(Z)``: ``g(Z)/g(0)`` by Z's initial value, ``-g(Z)``
+    by the onset."""
     path = tmp_path / "edge_ic.net"
     path.write_text(EDGE_IC_NET.format(clock=clock))
     sim = _sim(
@@ -500,7 +500,7 @@ def test_a_singular_close_whose_end_rounds_short_gives_its_columns(tmp_path, clo
     the edge, about 1e-3, is in no step. The frame that carries the column
     across the edge has it, as ``c·(f⁻ - f⁺)``, and the column jumps by that
     there. Without it, both columns came back about 1e-3 off at every row after
-    the edge, with no error; today's engine gives them right."""
+    the edge, with no error; the previous engine gives them right."""
     _against_differences_short(tmp_path, clock, on, width, ["on", "D", "k1"])
 
 
@@ -508,7 +508,7 @@ def test_a_singular_close_whose_end_rounds_short_gives_its_columns(tmp_path, clo
 def test_a_step_on_the_double_a_singular_close_rounds_to(tmp_path, clock):
     """A step of its own threshold ``T2`` set to that same double flips at the
     same instant. The close's jump goes only to the columns in its frame, and
-    the step's only to the column of ``T2``. Today's engine refuses the columns
+    the step's only to the column of ``T2``. The previous engine refuses the columns
     of ``on`` and ``D`` for the shared instant."""
     _against_differences_short(tmp_path, clock, 0.3, 0.6, ["on", "D", "k1", "T2"], step=True)
 
@@ -523,7 +523,7 @@ def test_a_singular_close_whose_end_rounds_long_is_refused_by_name(tmp_path, sha
     ``1 - s = -2.2e-16``: NaN. The columns' jump there reads that branch, so
     the run is refused by name, naming the switch; it was a ValueError from
     the crossing record, with the power written as a number or as a parameter.
-    Today's engine fails there too."""
+    The previous engine fails there too."""
     model = _load(tmp_path, EDGE_NET.format(a=1.2, clock="time()", shape=shape), "long")
     _set(model, on=on, D=width)
     sim = _sim(model, sensitivity_params=["on", "D", "k1"])
@@ -866,7 +866,7 @@ def test_a_plan_whose_clocks_are_not_the_models_is_a_bug_the_run_names(
         _seasons_run(tmp_path, [], 1e-8, 701)
 
 
-# ── Frames the held copy has where today's engine has no case ─────────────
+# ── Frames the held copy has where the previous engine has no case ─────────────
 
 
 def _differences(make, start, times, h=1e-4):
@@ -874,7 +874,7 @@ def _differences(make, start, times, h=1e-4):
     and extrapolated."""
 
     def x(value):
-        run = bngsim.Simulator(make(value), method="ode").run(
+        run = bngsim.Simulator(make(value), method="ode", switches="live").run(
             sample_times=list(times), rtol=1e-12, atol=1e-14, timeout=120
         )
         return np.asarray(run.species)[:, 0]
@@ -950,7 +950,7 @@ HELD_FRAMES = {
 
 @pytest.mark.parametrize("case", list(HELD_FRAMES))
 def test_a_frame_the_held_copy_has_and_today_has_not(tmp_path, case):
-    """Today's engine refuses these columns by name: the edge's time is read
+    """The previous engine refuses these columns by name: the edge's time is read
     through a condition on a parameter (``t < tsw``, ``time < t0``), which no
     shift of its clock carries. The held copy reads that condition as a branch
     slot, fixed between its crossings, and on each side of it the law is a
@@ -981,7 +981,7 @@ def _step_on_the_close(tmp_path, shape, tj):
 @pytest.mark.parametrize("param", ["on", "D"])
 @pytest.mark.parametrize("shape", ["closing", "both"])
 def test_a_step_on_the_closing_edge_gives_the_exact_columns(tmp_path, shape, param):
-    """``if(t >= tj, 1.5, 0)`` with tj on the close. Today's engine tells two
+    """``if(t >= tj, 1.5, 0)`` with tj on the close. The previous engine tells two
     crossings on one instant apart by nudged probes that read the closing
     power a hair from its zero, and refuses the column (issue #949). Held
     places both from the schedule and reads no nudged probe (contract G5): the
@@ -1079,7 +1079,7 @@ def _two_edges_x(tmp_path, text, **values) -> np.ndarray:
     _set(model, **values)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = bngsim.Simulator(model, method="ode").run(
+        res = bngsim.Simulator(model, method="ode", switches="live").run(
             sample_times=TWO_EDGES_T, rtol=1e-12, atol=1e-14
         )
     return np.asarray(res.species)[:, 0]
@@ -1135,16 +1135,16 @@ def test_a_frame_that_would_keep_another_windows_power_is_refused(tmp_path, text
     """A column of one window's parameter is in that window's frame at t = 7,
     which takes its own power out of the column and leaves the other's in it,
     unbounded: dX/dD2 came back -0.04 for 0.38, with no error. It is refused
-    by name, ahead of the run. Today's engine refuses every column in a frame
+    by name, ahead of the run. The previous engine refuses every column in a frame
     at a closing edge that shares its instant with another switch. So is the
     column of the second window's onset where it opens on the first's close:
     its case is entered ahead of the opening, which moves at that case's rate,
-    and keeps the closing power (today's engine makes no progress there). And
+    and keeps the closing power (the previous engine makes no progress there). And
     so are the closing window's columns where the second window opens on its
     close through a singular power: their frame is entered again at t = 7, and
     runs on after it with the opening power in it. On a counter clock the
     generator cannot ask a power's base at the crossing, and takes the second
-    window's regular power to be at its edge there too; today's engine
+    window's regular power to be at its edge there too; the previous engine
     refuses that column as well. And so is the column of a window's onset
     whose frame, entered where it opens through a singular power, runs on to
     its regular close, which it moves at its rate, where the other window
@@ -1182,7 +1182,7 @@ def test_columns_in_no_frame_beside_two_singular_edges_are_given(tmp_path):
 def test_a_regular_opening_on_a_singular_close_keeps_the_frame(tmp_path):
     """Where the second window opens on the first's close, its power is
     regular there, and the first window's columns, in its frame across t = 7,
-    keep nothing unbounded: they are given, and right. Today's engine refuses
+    keep nothing unbounded: they are given, and right. The previous engine refuses
     them for the shared instant."""
     _against_central_differences(tmp_path, OPEN_ON_CLOSE, ["D", "on", "k1"])
 
@@ -1192,7 +1192,7 @@ def test_a_singular_opening_on_a_singular_close_gives_the_opening_columns(tmp_pa
     singular there, the column of its onset enters its frame at t = 7 and runs
     in it after the instant, where the first window's closing power is off:
     the frame keeps nothing unbounded, and the column is given, and right.
-    Today's engine fails it, with a right-hand side that is not finite at
+    The previous engine fails it, with a right-hand side that is not finite at
     t = 7."""
     _against_central_differences(tmp_path, SINGULAR_OPEN_ON_CLOSE, ["on2", "k1"])
 
@@ -1303,7 +1303,7 @@ def test_a_law_over_many_slots_builds_and_gives_its_columns_in_closed_form(tmp_p
     np.testing.assert_allclose(np.asarray(report["Z"]), exact, rtol=0, atol=1e-8)
 
 
-# ── Refused as today ───────────────────────────────────────────────────────
+# ── Refused as on the previous engine ─────────────────────────────────────────────────
 
 
 def test_a_column_that_moves_an_edge_with_no_case_is_refused_as_today(tmp_path):
@@ -1493,7 +1493,7 @@ def test_the_arm_of_a_copied_condition_is_read_on_its_surface_past_it():
 def test_a_plan_works_a_copied_condition_out_once(monkeypatch):
     """Eight laws read ``floor(time)`` and ``floor(floor(time)/24)``. BIOMD0000000412 has 54
     that do so, and a run to t = 10,000 worked out over a million crossings, 11 times as slow
-    as the default engine."""
+    as the previous engine."""
     laws = "".join(
         f"P{i} = 0; P{i}' = {i} + floor(time) - 24*floor(floor(time)/24);" for i in range(8)
     )
@@ -1567,7 +1567,7 @@ def test_a_singular_close_of_a_pulse_whose_onset_a_switch_picks(tmp_path, a):
     the time picks. The held copy's guard at that end compares the time with it,
     and was refused as a crossing nothing jumps at, so the columns went to a
     difference quotient: D2's came back 0.7186 for 0.8049 at a = 1.1, with only
-    a line in the log. Today's engine does not get through this run."""
+    a line in the log. The previous engine does not get through this run."""
     names = ["D2", "on2", "on2b", "D", "on", "a"]
     times = [0.0, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 10.0]
 
@@ -1575,7 +1575,9 @@ def test_a_singular_close_of_a_pulse_whose_onset_a_switch_picks(tmp_path, a):
         model = _picked_pulse(tmp_path, 5.3, a)
         for name, value in moved.items():
             model.set_param(name, value)
-        run = bngsim.Simulator(model).run(sample_times=times, rtol=1e-12, atol=1e-14)
+        run = bngsim.Simulator(model, switches="live").run(
+            sample_times=times, rtol=1e-12, atol=1e-14
+        )
         return np.asarray(run.species)[:, 0]
 
     model = _picked_pulse(tmp_path, 5.3, a)
@@ -1607,7 +1609,7 @@ def test_another_switch_just_after_a_pulses_singular_onset_2059(gap):
     own rate is infinite at ton. A frame takes that power out of the column. The
     window past a surface was opened for the column as well, and a restart inside
     it, at the other switch, left dZ/dton off by up to 3e-4 for the rest of the
-    run. The default engine had it right."""
+    run. The previous engine had it right."""
     ton, width = 0.45, 2.0
     model = bngsim.Model.from_antimony_string(
         f"species W, Z; W = 0; Z = 0; ton = {ton}; D = {width}\n"

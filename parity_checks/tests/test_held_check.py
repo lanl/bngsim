@@ -1,13 +1,11 @@
-"""The held engine against today's (issue #2053, ``differential/_held_check.py``).
+"""The previous engine against the held one (``differential/_held_check.py``).
 
-The check runs each model the differential harness runs on the held engine,
-plain and with sensitivity columns, and judges it against today's engine by
-the harness's rule. These test its judging on arrays whose answer is worked
-out by hand from the rule's formula, what it calls a refusal, its counts, and
-the check end to end on small pulse models: one both engines get right, one
-whose columns the held engine gets wrong (``close_time``, which the held
-engine's README names), one with a switch on the state it refuses, and right
-runs made wrong on purpose.
+The check runs each model the differential harness runs on the engine that was
+the default before issue #2060, plain and with sensitivity columns, and judges
+it against the held engine by the harness's rule. These test its judging on
+arrays whose answer is worked out by hand from the rule's formula, what it
+calls a refusal, its counts, and the check end to end on small pulse models:
+ones both engines get right, and right runs made wrong on purpose.
 """
 
 from __future__ import annotations
@@ -39,11 +37,9 @@ from bngsim._exceptions import (  # noqa: E402
 
 # A pulse ``k1·s·(1-s)^(a-1)`` for ``on <= t <= on + D``, ``s = (t - on)/D``:
 # BNG 2.9.3's network of the held engine corpus's close_time model, its
-# exponent a parameter. With a = 2 the pulse is continuous and both engines'
-# columns are right; with a = 1.1 the right-hand side of the columns of ``on``
-# and ``D`` is infinite at the pulse's end: today's engine gives the columns
-# within its tolerance, and the held engine's are about 13% off from the
-# pulse's end on (parity_checks/held_engine/README.md).
+# exponent a parameter. With a = 2 the pulse is continuous; with a = 1.1 the
+# right-hand side of the columns of ``on`` and ``D`` is infinite at the pulse's
+# end. Both engines' columns are right on both.
 PULSE_NET = """\
 begin parameters
     1 k0         0.1
@@ -73,12 +69,12 @@ begin groups
 end groups
 """
 
-# The same model with no switch: the held engine runs it as today's does.
+# The same model with no switch: the two engines run it alike.
 SMOOTH_NET = PULSE_NET.replace(
     "k0+if((time()>=on),if((time()<=(on+D)),((k1*s())*((1-s())^(a-1))),0),0)", "k0+k1*a"
 )
 
-# The same production switched on the state: the held engine refuses it.
+# The same production switched on the state.
 STATE_NET = PULSE_NET.replace("if((time()>=on),", "if((Xo>=on),").replace("(1-s())^(a-1)", "1")
 
 
@@ -166,9 +162,9 @@ def test_a_small_series_is_not_judged_by_a_large_ones_scale():
     assert ratio[0, 0] > 100
 
 
-def test_todays_own_drift_widens_the_allowance():
+def test_the_references_own_drift_widens_the_allowance():
     # Series (0, 1), peak 2: its allowance is 1e3·(atol + rtol·peak), about
-    # 2e-3, until today's own column moves 1e-3 at rtol/10 (5e-4 of its peak:
+    # 2e-3, until the reference's own column moves 1e-3 at rtol/10 (5e-4 of its peak:
     # converged), which widens it to DRIFT_FACTOR·1e-3.
     ref = _ramp()
     d = 5e-3
@@ -198,7 +194,7 @@ def test_the_looser_run_widens_the_drift_by_half_its_move():
     assert capped[0, 1] == pytest.approx(d / _allowance(2.0 + d, ATOL, cap))
 
 
-def test_a_series_today_does_not_converge_is_held_to_the_columns_whole_scale():
+def test_a_series_not_converged_is_held_to_the_columns_whole_scale():
     # Series (0, 0) moves 1e-2 of its peak at rtol/10, past TOLERANCE_MOVE: it
     # is not held to its own allowance but to that of the largest series, so a
     # difference 100 times its own allowance is within it ...
@@ -219,7 +215,7 @@ def test_a_series_today_does_not_converge_is_held_to_the_columns_whole_scale():
     assert ratio[0, 0] == pytest.approx(3.0)
 
 
-def test_a_series_today_does_not_converge_gets_no_drift_of_its_own():
+def test_a_series_not_converged_gets_no_drift_of_its_own():
     # Series (1, 0), peak 1e3, moves 1% of its peak at rtol/10: not converged,
     # so its move does not widen its allowance (DRIFT_FACTOR·10 would be 100);
     # it is held to the largest of the column's own allowances, about 1.
@@ -264,7 +260,7 @@ def test_a_series_not_judged_is_left_out():
     assert ratio[1, 1] == 0.0 and rel[1, 1] == 0.0
 
 
-def test_a_value_not_finite_where_todays_is_finite_is_a_finding():
+def test_a_value_not_finite_where_the_references_is_finite_is_a_finding():
     ref = _ramp()
     S = ref.copy()
     S[2, 0, 1] = np.nan
@@ -308,9 +304,26 @@ def test_a_refusal_by_name_is_unsupported_and_any_other_failure_a_finding(error,
     assert (H.refusal_code(error) is not None) is (status == "unsupported")
 
 
-def test_a_held_run_past_the_cap_is_a_timeout():
-    v = H.held_failed(SimulationTimeout("over", timeout=1.0, elapsed=2.0))
+@pytest.mark.parametrize("failed", [H.held_failed, H.live_failed])
+def test_a_run_past_the_cap_is_a_timeout(failed):
+    v = failed(SimulationTimeout("over", timeout=1.0, elapsed=2.0))
     assert v.status == "timeout"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        NotSupportedError("not taken", code="held.not_supported"),
+        SimulationError("stalled", code="solver.stalled"),
+        RuntimeError("a bug"),
+    ],
+)
+def test_what_only_the_previous_engine_cannot_run_is_a_skip_that_says_why(error):
+    """That engine is to be removed (#2064): its failure is no finding."""
+    v = H.live_failed(error, {"params": ["k"]}, "these columns")
+    code = getattr(error, "code", "RuntimeError")
+    assert (v.status, v.extra) == ("skip", {"params": ["k"]})
+    assert v.note.startswith(f"the previous engine does not run these columns ({code}): ")
 
 
 # --------------------------------------------------------------------------- #
@@ -416,12 +429,11 @@ def test_a_pulse_both_engines_get_right_agrees(tmp_path):
     assert 0.0 <= sens.extra["margin"] <= 1.0
 
 
-def test_a_singular_close_s_held_columns_agree(tmp_path):
+def test_a_singular_close_s_columns_agree(tmp_path):
     """The pulse closes as (1 - s)^0.1, whose columns are unbounded just
-    before the close. The held engine carries them across it in a frame that
-    moves with the close, as today's engine does, and agrees with it. Before
-    #2054 it gave them wrong, 0.13 off, and this was a test that the check
-    said so; the check's findings are tested on moved columns below."""
+    before the close. Both engines carry them across it in a frame that
+    moves with the close, and agree. The check's findings are tested on moved
+    columns below."""
     base = D.Base(_job(tmp_path, PULSE_NET.format(a="1.1"), "close_time"))
     assert H.check_held(base).status == "pass"
     sens = H.check_held_sens(base)
@@ -439,7 +451,7 @@ def test_a_switch_on_the_state_passes_plain_and_sens(tmp_path):
 
 
 class _Off:
-    """A held run's Result with its species or its columns moved by ``share``
+    """A run's Result with its species or its columns moved by ``share``
     of each series' peak, at its last row."""
 
     def __init__(self, result, share: float, what: str):
@@ -457,8 +469,9 @@ class _Off:
 
 
 @pytest.fixture
-def held_off(monkeypatch):
-    """Move the held engine's runs, never today's, by ``share`` of a peak."""
+def live_off(monkeypatch):
+    """Move the previous engine's runs, never the held engine's, by ``share`` of a
+    peak."""
 
     def arm(share: float, what: str, *, sens: bool | None = None):
         """``sens``: move the sensitivity run (default: for the columns only)."""
@@ -467,7 +480,7 @@ def held_off(monkeypatch):
 
         def run(job, nudge=0.0, **kw):
             result, sim = real(job, nudge, **kw)
-            if kw.get("switches") == "held" and sens == ("sensitivity_params" in kw):
+            if kw.get("switches") == "live" and sens == ("sensitivity_params" in kw):
                 result = _Off(result, share, what)
             return result, sim
 
@@ -477,18 +490,18 @@ def held_off(monkeypatch):
 
 
 @pytest.mark.parametrize(("share", "status"), [(1e-7, "pass"), (1e-2, "diff")])
-def test_a_held_plain_run_moved_past_the_rule_differs(tmp_path, held_off, share, status):
+def test_a_plain_run_moved_past_the_rule_differs(tmp_path, live_off, share, status):
     base = D.Base(_job(tmp_path, PULSE_NET.format(a="2.0")))
-    held_off(share, "state")
+    live_off(share, "state")
     v = H.check_held(base)
     assert v.status == status, v.note
     assert v.extra["bits"] is False
 
 
 @pytest.mark.parametrize(("share", "status"), [(1e-7, "pass"), (1e-2, "diff")])
-def test_held_columns_moved_past_the_rule_differ(tmp_path, held_off, share, status):
+def test_columns_moved_past_the_rule_differ(tmp_path, live_off, share, status):
     base = D.Base(_job(tmp_path, PULSE_NET.format(a="2.0")))
-    held_off(share, "columns")
+    live_off(share, "columns")
     v = H.check_held_sens(base)
     assert v.status == status, v.note
     assert v.extra["bits"] is False
@@ -521,11 +534,11 @@ def runs(monkeypatch):
 
 
 def _held_sens(kw) -> bool:
-    return kw.get("switches") == "held" and "sensitivity_params" in kw
+    return kw.get("switches") != "live" and "sensitivity_params" in kw
 
 
 def test_the_columns_reference_runs_at_a_tenfold_tighter_and_a_twofold_looser_tolerance(
-    pulse, runs, held_off, monkeypatch
+    pulse, runs, live_off, monkeypatch
 ):
     seen, _ = runs
     got = {}
@@ -538,7 +551,7 @@ def test_the_columns_reference_runs_at_a_tenfold_tighter_and_a_twofold_looser_to
     floors_of = H.column_floors
 
     def floors(*a):
-        # A series today's run gives as not finite by design is not judged.
+        # A series the held engine gives as not finite by design is not judged.
         atol, refused, label = floors_of(*a)
         refused = refused.copy()
         refused.flat[0] = True
@@ -547,14 +560,10 @@ def test_the_columns_reference_runs_at_a_tenfold_tighter_and_a_twofold_looser_to
 
     monkeypatch.setattr(H, "column_margins", margins)
     monkeypatch.setattr(H, "column_floors", floors)
-    held_off(1e-7, "columns")  # off today's bits, so the columns are judged
+    live_off(1e-7, "columns")  # off the reference's bits, so the columns are judged
     v = H.check_held_sens(pulse)
     assert v.status == "pass", v.note
-    tols = sorted(
-        (j.rtol, j.atol)
-        for j, kw in seen
-        if "sensitivity_params" in kw and kw.get("switches") != "held"
-    )
+    tols = sorted((j.rtol, j.atol) for j, kw in seen if _held_sens(kw))
     job = pulse.job
     assert tols == [
         (job.rtol / 10, job.atol / 10),
@@ -572,7 +581,7 @@ def test_a_model_with_no_column_to_ask_for_is_a_skip(pulse, monkeypatch):
 
 
 @pytest.mark.parametrize(("margin", "status"), [(0.5, "pass"), (2.0, "diff")])
-def test_a_column_past_its_allowance_differs(pulse, held_off, monkeypatch, margin, status):
+def test_a_column_past_its_allowance_differs(pulse, live_off, monkeypatch, margin, status):
     real = H.column_margins
 
     def margins(*a):
@@ -581,13 +590,13 @@ def test_a_column_past_its_allowance_differs(pulse, held_off, monkeypatch, margi
         return ratio, rel, no_ref
 
     monkeypatch.setattr(H, "column_margins", margins)
-    held_off(1e-9, "columns")
+    live_off(1e-9, "columns")
     v = H.check_held_sens(pulse)
     assert v.status == status, v.note
     assert v.extra["margin"] == margin
 
 
-def test_columns_with_no_reference_are_a_skip(pulse, held_off, monkeypatch):
+def test_columns_with_no_reference_are_a_skip(pulse, live_off, monkeypatch):
     real = H.column_margins
 
     def margins(*a):
@@ -595,37 +604,56 @@ def test_columns_with_no_reference_are_a_skip(pulse, held_off, monkeypatch):
         return np.zeros_like(ratio), np.zeros_like(rel), np.ones_like(no_ref)
 
     monkeypatch.setattr(H, "column_margins", margins)
-    held_off(1e-9, "columns")
+    live_off(1e-9, "columns")
     v = H.check_held_sens(pulse)
     assert v.status == "skip", v.note
     assert v.extra["n_columns_unjudged"] == len(v.extra["params"])
 
 
-def test_today_s_columns_with_a_held_state_past_the_rule_differ(tmp_path, held_off):
-    # With no switch the held sensitivity run's columns are today's to the
-    # bit; its state, moved, is not.
+def test_the_same_columns_with_a_state_past_the_rule_differ(tmp_path, live_off):
+    # With no switch the two sensitivity runs' columns are the same to the bit;
+    # the state, moved, is not.
     base = D.Base(_job(tmp_path, SMOOTH_NET.format(a="2.0")))
-    assert H.check_held_sens(base).note == "today's columns to the bit"
-    held_off(1e-2, "state", sens=True)
+    assert H.check_held_sens(base).note == "the default's columns to the bit"
+    live_off(1e-2, "state", sens=True)
     v = H.check_held_sens(base)
     assert v.status == "diff", v.note
     assert v.extra["bits"] is False and v.extra["margin"] == 0.0
 
 
-def test_columns_today_s_engine_refuses_are_a_skip(pulse, runs):
+def test_a_model_the_previous_engine_does_not_run_is_a_skip(pulse, runs):
+    _, fail = runs
+    fail[:] = [
+        SimulationError("stalled", code="solver.stalled"),
+        lambda job, kw: kw.get("switches") == "live",
+    ]
+    v = H.check_held(pulse)
+    assert v.status == "skip", v.note
+    assert "the previous engine does not run this model (solver.stalled)" in v.note
+
+
+def test_columns_the_previous_engine_refuses_are_a_skip(pulse, runs):
     _, fail = runs
     fail[:] = [
         SimulationError("not finite", code="sens.not_finite"),
-        lambda job, kw: "sensitivity_params" in kw and kw.get("switches") != "held",
+        lambda job, kw: "sensitivity_params" in kw and kw.get("switches") == "live",
     ]
     v = H.check_held_sens(pulse)
     assert v.status == "skip", v.note
-    assert "today's engine does not run these columns (sens.not_finite)" in v.note
+    assert "the previous engine does not run these columns (sens.not_finite)" in v.note
 
 
-def test_columns_with_no_tighter_reference_are_a_skip(pulse, runs, held_off):
+def test_columns_the_held_engine_refuses_are_counted_by_their_code(pulse, runs):
     _, fail = runs
-    held_off(1e-9, "columns")
+    refusal = SensitivityRefusedForParametersError("x", code="sens.refused_for_parameters")
+    fail[:] = [refusal, lambda job, kw: _held_sens(kw)]
+    v = H.check_held_sens(pulse)
+    assert (v.status, v.extra["code"]) == ("unsupported", "sens.refused_for_parameters"), v.note
+
+
+def test_columns_with_no_tighter_reference_are_a_skip(pulse, runs, live_off):
+    _, fail = runs
+    live_off(1e-9, "columns")
     fail[:] = [
         SimulationError("stalled", code="solver.stalled"),
         lambda job, kw: "sensitivity_params" in kw and job.rtol < pulse.job.rtol,
@@ -648,10 +676,10 @@ def test_a_held_sensitivity_run_that_fails_is_a_finding(pulse, runs):
 # --------------------------------------------------------------------------- #
 # A species an assignment gives, Y = 2 while t <= on and 0 after, feeding X.
 # On the row at t = on both engines read the condition there (Y = 2), and the
-# row is judged; the held engine read the side after it (Y = 0) before #2056.
-# CLOCK_SIDE_SBML switches on a clock C, C' = 1, instead: the held engine reads
-# C <= on at the crossing itself (D7), today's engine at its integrated C, a
-# rounding off, so the two can differ there and Y is not judged on that row.
+# row is judged. CLOCK_SIDE_SBML switches on a clock C, C' = 1, instead: the held
+# engine reads C <= on at the crossing itself (D7), the previous one at its
+# integrated C, a rounding off, so the two can differ there and Y is not judged on
+# that row.
 SIDE_SBML = """\
 <?xml version="1.0" encoding="UTF-8"?>
 <sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
@@ -737,7 +765,7 @@ def side_clock(tmp_path):
 
 
 class _Cell:
-    """A held run's Result with one cell moved by ``share`` of its series'
+    """A run's Result with one cell moved by ``share`` of its series'
     peak: a species at ``row``, or with ``col``, that column of it."""
 
     def __init__(self, result, share: float, row: int, species: str, col: str | None = None):
@@ -762,7 +790,7 @@ def _move_cell(monkeypatch, *, sens: bool, **cell):
 
     def run(job, nudge=0.0, **kw):
         result, sim = real(job, nudge, **kw)
-        if kw.get("switches") == "held" and sens == ("sensitivity_params" in kw):
+        if kw.get("switches") == "live" and sens == ("sensitivity_params" in kw):
             result = _Cell(result, **cell)
         return result, sim
 
@@ -770,9 +798,9 @@ def _move_cell(monkeypatch, *, sens: bool, **cell):
 
 
 def test_a_row_on_a_time_crossing_is_judged_in_a_species_an_assignment_gives(side):
-    held, _ = D.run(side.job, switches="held")
+    live, _ = D.run(side.job, switches="live")
     y = side.species_names.index("Y")
-    assert (side.x[ON_ROW, y], np.asarray(held.species)[ON_ROW, y]) == (2.0, 2.0)
+    assert (side.x[ON_ROW, y], np.asarray(live.species)[ON_ROW, y]) == (2.0, 2.0)
     v = H.check_held(side)
     assert v.status == "pass", v.note
     assert "rows_on_crossings" not in v.extra and "on a crossing" not in v.note
@@ -788,12 +816,12 @@ def test_a_row_on_a_time_crossing_is_judged_in_a_species_an_assignment_gives(sid
 def test_a_row_on_a_clock_crossing_reports_either_side_in_a_species_an_assignment_gives(
     side_clock,
 ):
-    held, _ = D.run(side_clock.job, switches="held")
+    live, _ = D.run(side_clock.job, switches="live")
     y = side_clock.species_names.index("Y")
-    # The held engine reads C <= on with C on the crossing; today's engine at
+    # The held engine reads C <= on with C on the crossing; the previous one at
     # its integrated C, 5 or a rounding past it.
-    assert np.asarray(held.species)[ON_ROW, y] == 2.0
-    assert side_clock.x[ON_ROW, y] in (0.0, 2.0)
+    assert side_clock.x[ON_ROW, y] == 2.0
+    assert np.asarray(live.species)[ON_ROW, y] in (0.0, 2.0)
     v = H.check_held(side_clock)
     assert v.status == "pass", v.note
     assert v.extra["rows_on_crossings"] == 1
@@ -857,8 +885,8 @@ def test_on_a_time_crossing_s_row_a_species_an_assignment_gives_is_judged(side, 
 def test_on_a_crossing_s_row_each_column_of_a_species_the_integrator_carries_is_judged(
     pulse, monkeypatch, col, row
 ):
-    # Today's engine reports the side after a time crossing in these columns
-    # too (contract G6), so a held engine that lost the jump there differs.
+    # Both engines report the side after a time crossing in these columns
+    # (contract G6), so an engine that lost the jump there differs.
     _move_cell(monkeypatch, sens=True, share=1e-2, row=row, species="X()", col=col)
     v = H.check_held_sens(pulse)
     assert v.status == "diff", v.note

@@ -1,5 +1,5 @@
-"""Event cases: #1913's filed bugs in #1781's area, each a strict expected
-failure until its fix lands, and #1915's events that set or move the state.
+"""Event cases: #1913's filed bugs in #1781's area, and #1915's events that set
+or move the state.
 
 Every model here is Antimony, so its events are SBML's. #1913's cases have no
 spec (a touch surface is never seen on both of its sides); #1915's do, with
@@ -12,7 +12,7 @@ written right.
 from __future__ import annotations
 
 from _branchwise import Reset, Spec, Surface
-from _case import Axes, Case, Judge, Known, Sampled, Switch, Uniform, point
+from _case import Axes, Case, Judge, Sampled, Switch, Uniform, point
 from _closed_forms import (
     clock_reset,
     cross_switch,
@@ -25,7 +25,6 @@ from _closed_forms import (
 )
 
 from _cases import _families as F
-from _cases.pulse import MOVED_ROW, _known
 from _cases.step import STATE_GRIDS
 
 #: The window peak's reason for a crossing on the state (as ``step_state``'s).
@@ -40,25 +39,10 @@ RESET_JUDGE = Judge(
     converge=False,
     why=_LOCATED.format(what="each firing")
     + ". The convergence rows are off: a plain run's own global error at rtol 1e-12 is 35 times "
-    "rtol before any firing (X(5) 1.3e-10 off), so its convergence rows fail the rule on every one "
-    "of 240 runs whose atol differed in its last digits on 15 groups, and on 1 to 141 of them on 5 "
-    "more. Every point passes on every one of 480 runs, under 338 times its tolerance, 3 times "
-    "under k",
+    "rtol before any firing (X(5) 1.3e-10 off), so its convergence rows fail the rule on some step "
+    "sequences and not on others",
 )
-CROSS_JUDGE = Judge(
-    peak="window",
-    converge=False,
-    why=_LOCATED.format(what="X falling through th")
-    + ". The convergence rows are off: its plain points reach 148 to 203 times their tolerance at "
-    "rtol 1e-10 and 1e-12 on aligned rows, and its convergence rows fail the rule on 1 to 148 of "
-    "240 runs whose atol differed in its last digits. Every point passes on every one of 480 "
-    "runs, under 362 times its tolerance, 2.8 times under k",
-)
-RESIDUE = (
-    AssertionError,
-    "#1997: past the pulse dX/dw keeps a residue that does not fall with rtol, 1.3e-7 to 2.2e-7 "
-    "where it is 0",
-)
+CROSS_JUDGE = Judge(peak="window", why=_LOCATED.format(what="X falling through th"))
 
 # ── #1618: a touch on the same instant as an event whose time moves ─────────
 
@@ -68,15 +52,6 @@ J0: X -> ; k*X
 E1: at (time > tau): X = X + 1
 E2: at (sin(2*3.141592653589793*time/10) >= 1): X = 2*X
 """
-
-TIE_KEYS = {
-    f"event_touch_tie[tau=2.5]|rtol={r},grid=sampled4,sens=tau": Known(
-        1618,
-        AssertionError,
-        "a touch event on the instant of an event whose time moves escapes the same-instant refusal",
-    )
-    for r in ("1e-08", "1e-10")
-}
 
 # ── #1626: a rate law on a species an event sets to a value not listed ──────
 #
@@ -106,7 +81,7 @@ model m
 end
 """
 
-# ── #1799: a sensitivity run records a row from up to 1e-12 short of it ─────
+# ── #1799: a row up to 1e-12 past an event ──────────────────────────────────
 
 ROW_SHORT = """\
 species X, Y; X = 1; Y = 0; k = 1e11
@@ -147,7 +122,6 @@ CASES = (
             point(1e-8, Sampled(4), ("tau",), tau=2.6),
         ),
         judge=Judge(),
-        known=TIE_KEYS,
         note=(
             "#1618: E1 adds 1 to X at tau, E2 doubles it at 2.5, where sin(2πt/10) touches "
             "1. At tau = 2.5 the order decides X(6), so dX/dtau has no value and the run owes "
@@ -171,15 +145,6 @@ CASES = (
             point(1e-10, Uniform(101)),
         ),
         judge=Judge(),
-        known={
-            f"event_unlisted_value|rtol={r},grid=u2,sens=none": Known(
-                1626,
-                AssertionError,
-                "a condition on a species an event sets to a value not listed before the run "
-                "is stepped over",
-            )
-            for r in ("1e-06", "1e-08", "1e-10")
-        },
         note=(
             "#1626: a window on time - y*floor(time/y), with y set by an event to x + 3, a "
             "value read from the state. A grid of 2 rows steps over every window after 1.5; "
@@ -213,13 +178,6 @@ CASES = (
             point(1e-6, Uniform(101), k=4.0, j=4.0),
         ),
         judge=Judge(),
-        known={
-            f"event_double_apart|rtol={r},grid={g},sens=none": Known(
-                1627, AssertionError, "two event stops a double apart are merged into one"
-            )
-            for r in ("1e-06", "1e-08")
-            for g in ("u2", "u101")
-        },
         note=(
             "#1627: equalities on 0.3 and on 0.1*3 = 0.30000000000000004, a switch on "
             "time >= 0.3 and an instant a double after it. Each must fire on its own double, "
@@ -245,17 +203,11 @@ CASES = (
         ),
         atol_ratio=1e-4,
         judge=Judge(),
-        known={
-            f"event_row_short|rtol={r},grid=sampled11,sens=k": Known(
-                1799, AssertionError, "a sensitivity run records the row at 3e-11 from 2.95e-11"
-            )
-            for r in ("1e-08", "1e-10")
-        },
         note=(
             "#1799, on #765's model: rows every 1e-11 and an event at 2.95e-11. The row asked "
-            "for at 3e-11 must come back at 3e-11. Plain runs do; sensitivity runs record it "
-            "from the event's time. A Uniform grid would not show it (its interior rows are "
-            "judged where the run put them), so the grid is Sampled."
+            "for at 3e-11 must come back at 3e-11; the previous engine's sensitivity runs "
+            "recorded it from the event's time. A Uniform grid would not show it (its interior "
+            "rows are judged where the run put them), so the grid is Sampled."
         ),
     ),
     Case(
@@ -326,18 +278,10 @@ CLOCK_RESET_COLS = ("kx", "kc", "c", "w", "tau")
 #: counter. Its numbers are this case's own (see ``why``).
 CLOCK_RESET_JUDGE = Judge(
     peak="window",
-    converge=False,
     why=(
         "a clock pulse 0.05 wide in time: inside it the c and w columns run 1e2 to 1e3 times "
         "their end values, which are 0, and CVODES holds them to rtol of that running size, so "
-        "each column is scaled by its peak over the window, as #1914's narrow pulses are. Past "
-        "the pulse those columns keep a residue that does not fall with rtol (dX/dc 9.2e-10 and "
-        "dX/dw 1.8e-7 at rtol 1e-10 and 1e-12, the same in the .net spelling: #1997, marked at "
-        "1e-12), so the convergence rows are off. Over 240 runs whose atol differed in its last "
-        "digits, and 240 more at random, every point outside the marks and _flips stays under "
-        "404 times its tolerance, 2.5 times under k, and the lowest mark is 2.7e3, 2.7 times "
-        "over it. A review's 320 further draws found three more points between 578 and 589 "
-        "times their tolerance, which _flips leaves out too"
+        "each column is scaled by its peak over the window, as #1914's narrow pulses are"
     ),
 )
 
@@ -439,6 +383,7 @@ CASES = (
             point(1e-12, F.Uniform(4), (), tau=25.37),
         ),
         judge=CROSS_JUDGE,
+        exact=lambda p: (p["tau"],),
         note=(
             "X decays at piecewise(k1, X > th, k2), and an event at tau sets X = xr: the event "
             "moves the state across the switch's surface with no root, so the branch it lands on "
@@ -497,30 +442,11 @@ CASES = (
             point(1e-12, F.Uniform(4), (), kc=8.0, c=120.0),
         ),
         judge=CLOCK_RESET_JUDGE,
+        exact=True,
         note=(
             "A counter T at kc, X -> Y at kx/w while c < T < c + w, and an event at tau that sets "
             "T back to 0: the reset moves the crossings the clock carries, from c/kc to "
             "tau + c/kc, and inside the pulse it cuts the pulse short."
         ),
     ),
-)
-
-_CLOCK_MARKS = {
-    (1997, RESIDUE): [
-        *(
-            (row, CLOCK_RESET_COLS, ("1e-12",), F.ALL_GRIDS)
-            for row in ({}, {"tau": 10.37}, {"kc": 8.0, "c": 120.0})
-        ),
-        *(
-            (row, CLOCK_RESET_COLS, ("1e-12",), ("u4", "u31", "offset31"))
-            for row in ({"tau": 20.0}, {"c": 18.0, "tau": 16.0})
-        ),
-    ],
-    (1799, MOVED_ROW): [
-        (row, CLOCK_RESET_COLS, ("1e-06", "1e-08", "1e-10", "1e-12"), F.ALIGNED)
-        for row in ({"tau": 20.0}, {"c": 18.0, "tau": 16.0})
-    ],
-}
-CASES = tuple(
-    F.with_marks(c, _known(c, _CLOCK_MARKS)) if c.name == "event_clock_reset" else c for c in CASES
 )

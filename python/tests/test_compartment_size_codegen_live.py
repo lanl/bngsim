@@ -345,6 +345,7 @@ def test_a_model_with_no_writable_compartment_size_reads_no_parameter():
         assert not any("p[" in ln for ln in _codegen._emit_observable_lines(obs, {}, {}))
 
 
+@pytest.mark.previous_engine
 def test_the_analytical_jacobian_is_still_complete_with_a_symbolic_volume():
     """The per-species derivative now carries the compartment as a symbol; if that
     symbol did not resolve, the whole model would silently drop to the

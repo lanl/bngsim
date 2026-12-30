@@ -1,10 +1,10 @@
-"""The held copy against today's right-hand side, model by model (issue #2051).
+"""The held copy against the previous engine's right-hand side, model by model (issue #2051).
 
 ``python corpus.py --net DIR --sbml DIR --out runs/branch_vector.jsonl`` loads
 every ``.net`` and SBML ``.xml`` under the directories, builds each model's held
 copy, and at ten states (the model's start and nine drawn from it, some species
-at 0) fills the branch vector from today's comparisons and compares the held
-copy's right-hand side with today's, bit for bit. One row per model, written as
+at 0) fills the branch vector from the previous engine's comparisons and compares the held
+copy's right-hand side with the previous engine's, bit for bit. One row per model, written as
 it finishes; ``--summary FILE`` reads a saved report again. Each model runs in a
 process of its own, so one that fails to load or crashes is a row, not the end.
 ``--suite`` adds the discontinuity suite's cases, spec or not, each read along a
@@ -92,15 +92,15 @@ def check_one(path: str) -> dict:
 
 
 def _compare(row: dict, model, held, states) -> None:
-    """At each state, the branch vector filled from today's comparisons, the
-    held copy's right-hand side against today's, bit for bit; counts added to
+    """At each state, the branch vector filled from the previous engine's comparisons, the
+    held copy's right-hand side against the previous engine's, bit for bit; counts added to
     ``row``."""
     core = model._core
     compared, branches, mismatch = 0, set(), []
     for t, y in states:
         try:
             live = core._eval_rhs(t, y)
-        except Exception:  # noqa: BLE001 - a state today's model refuses
+        except Exception:  # noqa: BLE001 - a state the previous engine's model refuses
             continue
         branches.add(tuple(held.fill(t, y)))
         try:
@@ -164,7 +164,7 @@ def check_case(name: str) -> dict:
         try:
             with contextlib.redirect_stderr(io.StringIO()), warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = bngsim.Simulator(model, method="ode").run(
+                res = bngsim.Simulator(model, method="ode", switches="live").run(
                     t_span=case.window(values),
                     n_points=SUITE_POINTS,
                     rtol=SUITE_RTOL,
@@ -216,7 +216,7 @@ def summarize(rows: list[dict]) -> tuple[str, int]:
         f"{len(held)} models hold switches ({sum(r['slots'] for r in held)} slots); "
         f"{len(held_errors)} held copies were not built",
         f"{sum(r['compared'] for r in held)} states compared; "
-        f"{len(mismatched)} models differ from today",
+        f"{len(mismatched)} models differ from the previous engine",
         f"{sum(1 for r in held if r['refusals'])} models hold a branch D8 refuses or clamps",
         "models by construct: " + ", ".join(f"{k} {v}" for k, v in constructs.most_common()),
     ]

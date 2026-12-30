@@ -320,6 +320,7 @@ def test_a_parameter_the_time_or_a_difference_takes_the_sign_test(operand):
     assert "ceil" in text and "floor" in text and "if(" in text, text
 
 
+@pytest.mark.previous_engine
 def test_a_far_line_quotient_of_the_time_is_refused():
     """quotient(1e10 + time, 0.01) is floor(1e12 + 100t) on its treads from 0,
     which main integrated exactly to 1e12 + 49.5 over (0, 1). It reads the time,
@@ -341,6 +342,7 @@ def test_a_far_line_quotient_of_the_time_is_refused():
         sim.run(t_span=(0, 1), n_points=2, rtol=1e-8, atol=1e-10)
 
 
+@pytest.mark.previous_engine
 def test_a_far_line_remainder_by_a_parameter_is_refused():
     """rem(1.1e12 + time, P), P = 0.0048828125, integrates to 0.2317905426 tread
     by tread. Main ran it to 0.2317929216, 1e-5 off at rtol 1e-8 with no error:

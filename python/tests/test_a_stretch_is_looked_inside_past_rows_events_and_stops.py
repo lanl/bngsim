@@ -166,6 +166,7 @@ class _Options:
         pass
 
 
+@pytest.mark.previous_engine
 def test_the_stretch_after_a_stop_that_restarts_nothing(tmp_path):
     """The late pulse plus 1e-30 of a linear table of a sine sampled 0.3 into
     each period: the table's small bends are stops the run ends a step on and

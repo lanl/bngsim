@@ -94,9 +94,11 @@ def test_an_event_a_switch_fires_moves_with_it(model, name):
     np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
 
 
-def test_the_default_engine_agrees():
+def test_the_previous_engine_agrees():
     text = _BASE + _MODELS["switch in another flow"]
-    live = bngsim.Simulator(bngsim.Model.from_antimony_string(text), sensitivity_params=["T", "k"])
+    live = bngsim.Simulator(
+        bngsim.Model.from_antimony_string(text), sensitivity_params=["T", "k"], switches="live"
+    )
     want = live.run(sample_times=[0.0, 3.7], **_TIGHT).sensitivities[-1]
     assert abs(want[0, 0]) > 0.05
     got = _run(text, ["T", "k"]).sensitivities[-1]

@@ -118,6 +118,21 @@ def _shapes() -> dict[str, D.Job]:
         10.0,
         21,
     )
+    # X rises to lv and is held there: a slide.
+    jobs["slide"] = D.Job(
+        "slide",
+        _net(
+            "slide",
+            " 1 up 0.5\n 2 dn 1.0\n 3 lv 1.0\n 4 ky 1.0",
+            " 1 X() 0\n 2 Y() 0",
+            " 1 fX() if(Xobs<lv,up,-dn)\n 2 fY() ky*Xobs",
+            " 1 0 1 fX\n 2 0 2 fY",
+            " 1 Xobs 1",
+        ),
+        0.0,
+        10.0,
+        21,
+    )
     jobs["derived-log10"] = D.Job(
         "derived-log10",
         _net(
@@ -171,8 +186,11 @@ SHAPES = _shapes()
 # (shape, check) -> what is expected instead of a pass: a declared refusal is
 # one by name; an open bug is a strict xfail on its issue.
 REFUSED = {
-    # #1240: refused by name, the state on the equality's surface
-    ("equality-dwell", "sens_runs"): "unsupported",
+    # The columns of a slide: refused by name (the integrator contract's D4)
+    ("slide", "sens_runs"): "unsupported",
+    ("slide", "held_sens_vs_live"): "unsupported",
+    # and so is its rest by Newton's method, which solves on one side at a time (D9)
+    ("slide", "newton_vs_run"): "exception",
     # #710: steady_state() refuses a model with an event or one that reads the time
     **{
         (shape, check): "unsupported"
@@ -185,10 +203,6 @@ REFUSED = {
         for check in D.STEADY_METHODS
     },
 }
-# The held engine takes time switches (#2052), counter clocks (#2054), state
-# switches (#2055), and events (#2056) plain and with forward-sensitivity columns.
-HELD_REFUSED: dict[tuple[str, str], str] = {}
-REFUSED.update(dict.fromkeys(HELD_REFUSED, "unsupported"))
 # Empty since #1254 was fixed (KLU's colored difference quotient steps on the
 # error weights); a newly found bug goes here.
 OPEN: dict[tuple[str, str], str] = {}
@@ -221,8 +235,6 @@ def test_each_path_gives_the_same_answer(shape, check):
     expected = REFUSED.get((shape, check))
     if expected is not None:
         assert v.status == expected, v
-        if check in D.HELD_CHECKS:
-            assert v.extra["code"] == HELD_REFUSED[shape, check], v
     else:
         assert v.status in ("pass", "skip"), f"{v.status}: {v.note}"
 
@@ -861,8 +873,8 @@ def test_a_backend_other_than_the_one_asked_is_a_finding(monkeypatch):
 
 
 def test_a_sensitivity_run_refused_is_unsupported_not_a_pass():
-    v = _verdicts("equality-dwell")["sens_runs"]
-    # The solver refuses partway (#1279): a SensitivityUnsupportedError, named
+    v = _verdicts("slide")["sens_runs"]
+    # The solver refuses partway: a SensitivityUnsupportedError, named
     # by its own type, SensitivityRefusedDuringRunError.
     assert v.status == "unsupported" and "SensitivityRefusedDuringRunError" in v.note
 

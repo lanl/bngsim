@@ -156,6 +156,7 @@ class TestTheVerdictIsPublished:
         assert sim.has_analytic_sens_rhs is True
         assert sim.sens_rhs_decline_reason is None
 
+    @pytest.mark.previous_engine
     def test_an_underivable_rate_law_is_not(self, tmp_path, isolated_cache):
         sim = _sim(tmp_path, UNDERIVABLE)
         assert sim.has_analytic_sens_rhs is False
@@ -193,6 +194,7 @@ class TestTheReasonSurvivesTheCache:
     **nothing logged**. Same model, same fallback, and the second says nothing.
     """
 
+    @pytest.mark.previous_engine
     @under_jit_no_cc_artifact
     def test_the_second_construction_gives_the_same_reason(self, tmp_path, isolated_cache):
         first = _sim(tmp_path, UNDERIVABLE)
@@ -205,6 +207,7 @@ class TestTheReasonSurvivesTheCache:
         assert second.has_analytic_sens_rhs is False
         assert second.sens_rhs_decline_reason == reason
 
+    @pytest.mark.previous_engine
     def test_the_warm_build_reports_the_decline_on_the_logger_too(
         self, tmp_path, isolated_cache, caplog
     ):
@@ -222,6 +225,7 @@ class TestTheReasonSurvivesTheCache:
         assert len(cold) == 1
         assert warm == cold
 
+    @pytest.mark.previous_engine
     @under_jit_no_cc_artifact
     def test_without_the_note_the_warm_build_has_no_opinion(self, tmp_path, isolated_cache):
         """The control for the two tests above: it is the note doing the work.
@@ -268,6 +272,7 @@ class TestTheReasonSurvivesTheCache:
         _sim(tmp_path, DIFFERENTIABLE)
         assert _notes(isolated_cache) == []
 
+    @pytest.mark.previous_engine
     def test_an_unwritable_cache_still_builds(self, tmp_path, isolated_cache, monkeypatch):
         """Recording the reason is best effort. A read-only artifact directory — a
         pre-warmed one on a cluster (GH #203) — must cost the reason on a later
@@ -307,6 +312,7 @@ class TestTheModelPathAsWell:
             sensitivity_params=["k"],
         )
 
+    @pytest.mark.previous_engine
     @under_jit_no_cc_artifact
     def test_the_warm_construction_still_says_why(self, isolated_cache, caplog):
         cold = self._sim()
@@ -335,6 +341,7 @@ class TestTheFallbackIsNotAlwaysCorrect:
     ``(f⁻−f⁺)·dt*/dθ``, so every column is wrong at and after the crossing.
     """
 
+    @pytest.mark.previous_engine
     @under_jit_no_cc_artifact
     def test_the_reason_class_round_trips_through_the_note(self, tmp_path, isolated_cache):
         from bngsim._switch_sensitivity import UncompensatedCrossingReason
@@ -356,6 +363,7 @@ class TestTheFallbackIsNotAlwaysCorrect:
         warm = _sim(tmp_path, UNDERIVABLE, name="again.net")
         assert not isinstance(warm.sens_rhs_decline_reason, UncompensatedCrossingReason)
 
+    @pytest.mark.previous_engine
     def test_the_replayed_warning_still_says_the_fallback_is_wrong(
         self, tmp_path, isolated_cache, caplog
     ):

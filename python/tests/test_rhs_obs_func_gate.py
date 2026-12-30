@@ -26,6 +26,7 @@ import pytest
 from bngsim import Model, Simulator
 
 
+@pytest.mark.previous_engine
 def test_mass_action_skips_rhs_obs_func_eval(simple_decay_net: Path) -> None:
     """A pure mass-action model must never run the observable/function passes."""
     model = Model.from_net(simple_decay_net)
@@ -47,6 +48,7 @@ def test_mass_action_skips_rhs_obs_func_eval(simple_decay_net: Path) -> None:
         assert result.species[i, 0] == pytest.approx(100.0 * math.exp(-0.1 * t), abs=1e-4)
 
 
+@pytest.mark.previous_engine
 def test_functional_model_runs_rhs_obs_func_eval(time_func_net: Path) -> None:
     """A model with functions must run both passes on every RHS evaluation."""
     model = Model.from_net(time_func_net)
@@ -61,6 +63,7 @@ def test_functional_model_runs_rhs_obs_func_eval(time_func_net: Path) -> None:
     assert model._core.rhs_observable_eval_count == model._core.rhs_eval_count
 
 
+@pytest.mark.previous_engine
 def test_reset_rhs_counters(simple_decay_net: Path) -> None:
     """reset_rhs_counters() zeroes both counters."""
     model = Model.from_net(simple_decay_net)

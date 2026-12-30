@@ -196,6 +196,7 @@ def test_a_steady_state_run_and_a_step_bound(net_path: Path) -> None:
     _same(r, r.rerun())
 
 
+@pytest.mark.previous_engine
 def test_a_run_made_without_the_models_own_step_bound_is_made_without_it() -> None:
     """A periodic schedule gives the model a step bound (GH #88) that a run
     takes unless it passes ``max_step <= 0``. The record says ``None`` for no

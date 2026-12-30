@@ -134,6 +134,7 @@ def solves(monkeypatch):
     return made
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("sim_kw", [{}, {"codegen": False}], ids=["compiled", "interpreted"])
 def test_the_default_converges_where_its_first_solve_fails(method, sim_kw, solves):
@@ -157,6 +158,7 @@ def test_the_default_converges_where_its_first_solve_fails(method, sim_kw, solve
     assert abs(x["x9"]) <= 1e-8
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("method", METHODS)
 def test_the_first_solve_alone_does_not_converge(method, solves):
     """The control: the default's own vector, given, which is not retried."""
@@ -167,6 +169,7 @@ def test_the_first_solve_alone_does_not_converge(method, solves):
     assert [s[:3] for s in solves] == [(False, True, ss.n_steps)]
 
 
+@pytest.mark.previous_engine
 def test_a_scalar_given_is_retried_as_the_default_is(solves):
     ss = _solve(STALLS, atol=1e-9)
     assert ss.converged and ss.atol_retried and len(solves) == 2
@@ -218,12 +221,14 @@ def test_a_tolerance_that_is_the_callers_own_has_no_second_solve(atol):
     assert sim._steady_state_retry_atol(own, state) is None
 
 
+@pytest.mark.previous_engine
 def test_a_vector_given_is_solved_once(solves):
     """One that fails as the default's first solve does."""
     assert not _solve(STALLS, atol=_first_atol(STALLS)).atol_retried
     assert len(solves) == 1 and solves[0][1]
 
 
+@pytest.mark.previous_engine
 def test_the_residual_criterion_has_no_second_solve(solves):
     sim = _sim(STALLS)
     state = sim.model.get_state()
@@ -308,6 +313,7 @@ def test_a_batch_entry_is_retried_as_a_single_solve_is(n_workers):
         assert ss.n_steps == single.n_steps
 
 
+@pytest.mark.previous_engine
 def test_a_second_solve_that_raises_leaves_the_first_ones_result(monkeypatch):
     alone = _solve(STALLS, atol=_first_atol(STALLS))
     find = core.find_steady_state
@@ -325,6 +331,7 @@ def test_a_second_solve_that_raises_leaves_the_first_ones_result(monkeypatch):
     np.testing.assert_array_equal(ss.concentrations, alone.concentrations)
 
 
+@pytest.mark.previous_engine
 def test_a_second_solve_that_does_not_converge_returns_the_first_and_counts_both(solves):
     """With difference quotients asked for, BIOMD0000000696's second solve
     does not converge either."""
@@ -345,6 +352,7 @@ def _with_w(s: float, k: float, more: str = "") -> str:
     return STALLS + f"species W = 0\nRW: -> W; {k}*(W + {1e-3 * s})*(1 - W/{s})\n" + more
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize(("s", "k"), [(5e-12, 1e-6), (1e-9, 1e-7)])
 def test_a_second_answer_the_system_leaves_is_not_returned(method, s, k, solves):
@@ -362,6 +370,7 @@ def test_a_second_answer_the_system_leaves_is_not_returned(method, s, k, solves)
     assert ss.n_steps == first[2] + second[2]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize(("s", "k"), [(5e-12, 1e-4), (1e-9, 1e-5)])
 def test_a_second_answer_is_returned_only_where_w_rests(method, s, k, solves):
@@ -381,6 +390,7 @@ def test_a_second_answer_is_returned_only_where_w_rests(method, s, k, solves):
     assert ss.n_steps == first[2] + second[2]
 
 
+@pytest.mark.previous_engine
 def test_a_species_switched_on_by_one_under_the_floor_is_not_returned_off(solves):
     """V rests at 1000 once W passes s/2; the second solve had it at 0. W is
     slow, as above, so that the second solve converges whatever the rounding."""
@@ -447,6 +457,7 @@ def test_no_second_solve_where_no_species_starts_at_zero():
     assert sim._steady_state_retry_atol(first, state) is None
 
 
+@pytest.mark.previous_engine
 def test_a_solve_that_converged_through_a_failure_is_not_made_again(monkeypatch):
     """A march can fail and its polish still converge: that is an answer."""
     from types import SimpleNamespace

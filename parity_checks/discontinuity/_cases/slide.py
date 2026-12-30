@@ -10,7 +10,7 @@ spec integrated branch by branch with Filippov's rule (``Branchwise(slides=True)
 A quantity that reads the switch's branch on a slide reads Filippov's weight.
 
 A sensitivity run of a slide may refuse its columns by name, which #1781 lets an
-engine do (``Permitted``); it is refused today. Where it answers, it is judged.
+engine do (``Permitted``). Where it answers, it is judged.
 
 Two slides at once (``slide_pair``) leave each weight fixed by its own slide
 here, so their species have a closed form too; it is swept as plain runs only,
@@ -32,11 +32,10 @@ from _closed_forms import slide_constant, slide_curved, slide_exit, slide_line, 
 from _reference import Invariant, NoReference, Permitted
 
 from _cases import _families as F
-from _cases.pulse import _known
 from _cases.residual import _net
 from _cases.step import STATE_GRIDS
 
-#: The refusal a sensitivity run of a slide gives today: bngsim's, for a state
+#: The refusal a sensitivity run of a slide may give: bngsim's, for a state
 #: held on a switch's surface with the flows on both sides into it.
 SLIDE_REFUSAL = "SensitivityRefusedDuringRunError"
 
@@ -69,17 +68,6 @@ def _sliding(cf, t_end: float = 30.0):
     return dataclasses.replace(cf, permits=permits)
 
 
-#: The run budget of a case none of whose plain runs slides today: they chatter
-#: for millions of steps (#2021, #2023, #1634) and would hold a nightly worker
-#: for minutes; at rtol 1e-6 a few reach a right answer in 3 to 5 s on an M4
-#: Max. The cases whose slides bngsim takes keep 20 s: such a run takes under
-#: 0.01 s at most step sequences, but 3 to 6 s where its analytical-Jacobian
-#: attempt fails first (#2026), and up to 1.8 s where it chatters (#2030). The
-#: budget covers the run, not the compile.
-CHATTER_TIMEOUT = 1.0
-#: The grids of a case none of whose plain runs slides today.
-CHATTER_GRIDS = (F.Uniform(4), F.Uniform(31))
-
 #: Each case's spec, for the branch-by-branch check (``Branchwise(slides=True)``)
 #: in the suite's tests. The cases carry none themselves: the spec check reads
 #: the states a plain run passes through, and on a slide the state sits on the
@@ -103,7 +91,6 @@ def _case(
     note,
     grids=STATE_GRIDS,
     judge=SLIDE_JUDGE,
-    timeout=20.0,
 ):
     if spec is not None:
         SPECS[name] = spec
@@ -120,27 +107,12 @@ def _case(
         axes=Axes(params=rows, grids=grids, sens=((), cols) if cols else ((),)),
         slice=slice_,
         judge=judge,
-        timeout=timeout,
         note=note,
     )
 
 
-def _chatter_slice(cols, *rows):
-    """A chattering case's slice: its refusals at three tolerances, and one
-    plain run, marked, that spends the whole budget."""
-    a, b, c = rows
-    return (
-        point(1e-12, F.Uniform(31), cols, **a),
-        point(1e-10, F.Uniform(4), cols, **b),
-        point(1e-8, F.Uniform(31), cols, **c),
-        point(1e-6, F.Uniform(4), ()),
-    )
-
-
 def _slice(cols, *rows):
-    """Five points over every rtol, grid and column set. The plain run is on the
-    second row at rtol 1e-10: at 1e-12 a single slide's plain run gives out on
-    rare step sequences (#2022, and once in 2,500 on slide_exit)."""
+    """Five points over every rtol, grid and column set."""
     a, b, c = rows
     pts = [
         point(1e-12, F.Aligned(31), cols, **a),
@@ -406,12 +378,8 @@ CASES = (
         ),
         LINE_ROWS,
         LINE_COLS,
-        _chatter_slice(LINE_COLS, {"c": -0.1, "k": 0.04}, {"b": 8.0}, {"x0": 4.9}),
-        "slide_species in Antimony: #1331 found the SBML loader reads such a threshold as a "
-        "discontinuity trigger, not a state switch, so a plain run takes another path. Swept on "
-        "two grids while every plain run chatters (#2023): the others add only refusals.",
-        grids=CHATTER_GRIDS,
-        timeout=CHATTER_TIMEOUT,
+        _slice(LINE_COLS, {"c": -0.1, "k": 0.04}, {"b": 8.0}, {"x0": 4.9}),
+        "slide_species in Antimony, whose plain runs chattered on the previous engine (#2023).",
     ),
     _case(
         "slide_time",
@@ -453,12 +421,9 @@ CASES = (
         CURVED_SPEC,
         CURVED_ROWS,
         CURVED_COLS,
-        _chatter_slice(CURVED_COLS, {"b": 3.0}, {"q": 8.0}, {"cY": 0.4}),
+        _slice(CURVED_COLS, {"b": 3.0}, {"q": 8.0}, {"cY": 0.4}),
         "#1331: X slides on the curve Y^2/q, whose gradient reads Y, until b no longer "
-        "outruns its slope. Swept on two grids while every plain run chatters (#2021): the "
-        "others add only refusals.",
-        grids=CHATTER_GRIDS,
-        timeout=CHATTER_TIMEOUT,
+        "outruns its slope. Its plain runs chattered on the previous engine (#2021).",
     ),
     _case(
         "slide_pair",
@@ -474,13 +439,12 @@ CASES = (
         (
             point(1e-10, F.Uniform(31), ()),
             point(1e-6, F.Uniform(4), (), k12=0.25),
-            point(1e-8, F.Uniform(31), (), dn1=2.0),
-            point(1e-12, F.Uniform(4), (), up2=2.0, dn2=1.5),
+            point(1e-8, F.Aligned(31), (), dn1=2.0),
+            point(1e-12, F.Aligned(2), (), up2=2.0, dn2=1.5),
+            point(1e-12, STATE_GRIDS[-1], ()),
         ),
         "#1634: S1 slides at 1 and its switch moves S2's rate, which then slides at 2. Each "
         "weight is fixed by its own slide, as each flow is a sum of terms in one branch alone.",
-        grids=CHATTER_GRIDS,
-        timeout=CHATTER_TIMEOUT,
         judge=Judge(),
     ),
     _case(
@@ -515,49 +479,7 @@ CASES = (
         ),
         "slide_pair with Y2 read through the joint branch S1 < 1 && S2 < 2, which Filippov's rule "
         "leaves open: a run is owed a refusal by name (contract D5).",
-        grids=CHATTER_GRIDS,
-        timeout=CHATTER_TIMEOUT,
+        grids=(F.Uniform(4), F.Uniform(31)),  # no reference, so no crossing to align to
         judge=Judge(),
     ),
 )
-
-#: What each mark fails with.
-SBML_CHATTER = (
-    "SimulationTimeout",
-    "#2023: an SBML threshold over state never slides in a plain run; the run chatters past "
-    "the case's 1 s budget (at rtol 1e-6 some rows finish right in 3 to 5 s on an M4 Max)",
-)
-CURVED_CHATTER = (
-    "SimulationTimeout",
-    "#2021: a slide along a curved surface chatters instead of sliding, past the case's 1 s "
-    "budget (at rtol 1e-6 some rows finish right in 3 to 5 s on an M4 Max)",
-)
-PAIR_CHATTER = (
-    "SimulationTimeout",
-    "#1634: two slides that act on each other chatter, past the case's 1 s budget",
-)
-ALL = tuple(F.RTOL_LABELS)
-_MARKS = {
-    "slide_species_sbml": {
-        (2023, SBML_CHATTER): [
-            (row, (), ALL, ("u4", "u31"))
-            for row in (
-                {},
-                {"b": 8.0},
-                {"c": -0.1, "k": 0.04},
-                {"c": -0.05, "k": 0.02},
-                {"x0": 4.9},
-            )
-        ],
-    },
-    "slide_curved": {
-        (2021, CURVED_CHATTER): [
-            (row, (), ("1e-06", "1e-08", "1e-10"), ("u4", "u31")) for row in CURVED_ROWS
-        ],
-    },
-    "slide_pair": {(1634, PAIR_CHATTER): [(row, (), ALL, ("u4", "u31")) for row in PAIR_ROWS]},
-    "slide_pair_joint": {
-        (1634, PAIR_CHATTER): [(row, (), ALL, ("u4", "u31")) for row in PAIR_ROWS]
-    },
-}
-CASES = tuple(F.with_marks(c, _known(c, _MARKS[c.name])) if c.name in _MARKS else c for c in CASES)

@@ -320,8 +320,8 @@ def _clock_model(trigger: str) -> bngsim.Model:
 def test_a_counter_clock_true_at_one_instant_is_moved_by_its_start():
     # T >= tau && T <= 10 with T0 = tau = 10 is true where the run starts and
     # at no other time. T0 lowered by 1e-6 puts that instant just after the
-    # start, and the event fires; raised, T is past it. tau's column is a
-    # right 0: lowered, the trigger starts true; raised, it is never true.
+    # start, and the event fires; raised, T is past it. tau moves the crossing at
+    # the start as T0 does, and its column is refused with T0's.
     trigger = "T >= tau && T <= 10"
 
     def end(t0_value):
@@ -333,10 +333,10 @@ def test_a_counter_clock_true_at_one_instant_is_moved_by_its_start():
 
     assert end(10.0 - 1e-6) == pytest.approx((0.5 + G * TAU) * math.e, rel=1e-5)
     assert end(10.0 + 1e-6) == pytest.approx(math.e, rel=1e-7)
-    with pytest.raises(SensitivityRefusedForParametersError) as info:
-        _run(_clock_model(trigger), ["T0"])
-    assert info.value.details["parameters"] == ["T0"]
-    assert _run(_clock_model(trigger), ["tau"]).sensitivities[-1, 0, 0] == 0.0
+    for param in ("T0", "tau"):
+        with pytest.raises(SensitivityRefusedForParametersError) as info:
+            _run(_clock_model(trigger), [param])
+        assert info.value.details["parameters"] == [param]
     # With a strict bound it is true at no time on either side of either.
     for param in ("T0", "tau"):
         r = _run(_clock_model("T > tau && T < 10"), [param])

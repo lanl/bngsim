@@ -323,7 +323,8 @@ def test_a_slot_read_where_it_is_under_a_corner_at_0_is_refused_or_right(method)
     t = 10, with no error. Refused now, or, if it ever runs, right."""
     kind, payload = _sens(CORNER, "n", method)
     if kind == "raised":
-        assert "S " + WHY in payload
+        assert "column for n is not finite at t = 0" in payload
+        assert "no finite derivative at this state" in payload
         return
     S = np.asarray(payload.sensitivities)[:, :, 0]
     t = np.asarray(payload.time)

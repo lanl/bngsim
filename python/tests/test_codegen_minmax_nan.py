@@ -43,6 +43,7 @@ def _run(tmp_path, body: str, codegen: bool):
 
 
 # ln(A - 10) is NaN for the whole run (A starts at 5 and decays).
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("body", ["k*max(ln(A-10),1)", "k*min(ln(A-10),1)"])
 def test_nan_first_argument_is_refused_by_both_engines(tmp_path, body):
     with pytest.raises(bngsim.SimulationError):
@@ -52,6 +53,7 @@ def test_nan_first_argument_is_refused_by_both_engines(tmp_path, body):
         _run(tmp_path, body, codegen=True)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("body", ["k*max(1,ln(A-10))", "k*min(1,ln(A-10))"])
 def test_nan_second_argument_agrees_across_engines(tmp_path, body):
     interp = _run(tmp_path, body, codegen=False)
@@ -109,6 +111,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine("4-max", "4-min", "6-max", "6-min")
 @pytest.mark.parametrize("name", ["max", "min"])
 @pytest.mark.parametrize("arity", [3, 4, 5, 6])
 def test_a_nan_in_any_later_position_agrees_with_exprtk(tmp_path, name, arity):

@@ -22,9 +22,9 @@ check                    path                                      reference
 ``steady_vs_run``        ``steady_state()``                        a run to equilibrium
                                                                    from the same state
 ``newton_vs_run``        ``steady_state(method="newton")``         the same run
-``held_vs_live``         ``switches="held"``                       the base (today's engine)
-``held_sens_vs_live``    the sensitivity columns under             today's engine's columns
-                         ``switches="held"``
+``held_vs_live``         ``switches="live"``                       the base (the held engine)
+``held_sens_vs_live``    the sensitivity columns under             the held engine's columns
+                         ``switches="live"``
 =======================  ========================================  ========================
 
 and three rules for bugs whose answers are right, which no comparison of
@@ -41,18 +41,18 @@ answers sees:
   ``codegen=True`` compiled code (#1213: ``codegen=False`` was ignored on MIR
   builds; same answers either way).
 
-The last two run the model again on the held engine (#1781's phase 3, issue
-#2053, ``_held_check``). ``held_vs_live`` judges its plain run against the
-base, and ``held_sens_vs_live`` its sensitivity columns against today's
+The last two run the model again on the engine that was the default before
+issue #2060 (``_held_check``). ``held_vs_live`` judges its plain run against
+the base, and ``held_sens_vs_live`` its sensitivity columns against the held
 engine's, each column of each species on its own scale (the floors
-``Result.check_sensitivities`` uses), past how far today's columns move
-themselves at a tenfold tighter tolerance. The columns are those of the
+``Result.check_sensitivities`` uses), past how far the held engine's columns
+move themselves at a tenfold tighter tolerance. The columns are those of the
 parameters a crossing of the model's switches moves, where the two engines
-work differently, then the sensitivity checks' own. A refusal of what the held
-engine does not take yet, by name, is UNSUPPORTED, and its code is the row's
-subclass: a ``NotSupportedError``, a sensitivity refusal, or a branch the
-integrator contract lets it refuse. Any other failure where today's engine
-ran is an exception, a finding.
+work differently, then the sensitivity checks' own. Columns the held engine
+refuses by name are UNSUPPORTED, and the refusal's code is the row's subclass:
+a ``NotSupportedError``, a sensitivity refusal, or a branch the integrator
+contract lets it refuse. Any other failure of the held engine is an exception,
+a finding; what only the previous engine cannot run is a skip.
 
 Each returns a :class:`Verdict`: ``pass``, ``diff`` (a finding, with its size),
 ``unsupported`` (the path declined by type: not a wrong answer), ``skip`` (the
@@ -149,8 +149,8 @@ COMMA_LOCALES = ("de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8", "fr_FR.utf
 #: by, which :func:`check_all` sets: None outside it, or with no cap.
 _DEADLINE: float | None = None
 
-#: The held engine against today's (#2053, ``_held_check``), plain and with
-#: columns: last of every model's checks.
+#: The previous engine against the held one (#2053, #2060, ``_held_check``),
+#: plain and with columns: last of every model's checks.
 HELD_CHECKS = ("held_vs_live", "held_sens_vs_live")
 
 CHECKS = (
@@ -183,7 +183,7 @@ CHECKS = (
     "batch",
     # #1309: the base's answer under a jittered grid and tolerance.
     "stable",
-    # #2053: the held engine against today's (_held_check), last.
+    # #2053: the previous engine against the held one (_held_check), last.
     *HELD_CHECKS,
 )
 
@@ -416,7 +416,10 @@ class Base:
         self.linear_solver = int(result.solver_stats.get("linear_solver", 0))
         self.backend = sim.codegen_backend
         self.n_steps = result.solver_stats.get("n_steps")
-        # Today's sensitivity runs of this model, by their columns: a Result,
+        # How many switches the held engine holds a branch of (held_vs_live's).
+        held = getattr(sim, "_held", None)
+        self.switch_slots = None if held is None else len(held.slots)
+        # The sensitivity runs of this model, by their columns: a Result,
         # or the failure that refused them (check_sens's, held_sens_vs_live's).
         self.sens_runs: dict[tuple[str, ...], object] = {}
         # Each species' atol as the run applied it: a scalar is a ceiling, each
@@ -2754,8 +2757,8 @@ def _check_all(job: Job, locale_name: str | None, checks, on_verdict) -> dict[st
     if "stable" in checks:
         out["stable"] = spent() or check_stable(base)
     # After every check main runs (#2053), in what is left of the model's cap:
-    # the held engine against today's, so that past the cap only its own rows
-    # are TIMEOUT.
+    # the previous engine against the held one, so that past the cap only their
+    # own rows are TIMEOUT.
     if set(checks) & set(HELD_CHECKS):
         import _held_check as H
 

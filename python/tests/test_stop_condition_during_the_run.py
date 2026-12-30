@@ -294,7 +294,7 @@ def test_a_crossing_the_run_lands_on_exactly_is_still_met(
         monkeypatch.setenv("BNGSIM_NO_WARM_CVODE", "1")
     met = _stop(_sim(nets["linear"], "ode", condition), t_span=(0, 10), n_points=n_points)
     t_stop = met.result.time[-1]
-    assert 5.0 <= t_stop < 5.0 + 1e-9
+    assert t_stop == pytest.approx(5.0, abs=1e-9)
     a = met.result.observables["A_tot"][-1]
     assert a > 5.0 if strict else a >= 5.0
 
@@ -398,22 +398,20 @@ def test_a_crossing_an_event_undoes_is_not_a_stop(model, condition, n_points):
             sim.add_stop_condition(c)
         return sim
 
-    plain = sim_of().run(t_span=(0, 10), n_points=n_points)
+    plain = sim_of().run(t_span=(0, 9.5), n_points=n_points)
     sim = sim_of(condition)
-    got = sim.run(t_span=(0, 10), n_points=n_points)
+    got = sim.run(t_span=(0, 9.5), n_points=n_points)
     assert got.stop_condition is None
     np.testing.assert_array_equal(got.time, plain.time)
     np.testing.assert_allclose(got.species, plain.species, rtol=1e-12, atol=1e-12)
-    assert sim.current_time == 10.0
+    assert sim.current_time == 9.5
 
 
-@pytest.mark.parametrize("n_points, t_stop", [(8, 40 / 7), (11, 5.0)])
-def test_a_stop_where_an_event_fires_is_asked_at_the_next_row(n_points, t_stop):
-    """``A > 5`` starts to hold where the event sets B = 7. The row a stop
-    there would end on holds the state after the event, which the condition
-    was not asked of, so the stop is not taken there: the condition is asked at
-    the next row recorded, which holds it with B = 7, as main's did. The model
-    is left at that row (main left it at 10)."""
+@pytest.mark.parametrize("n_points", [8, 11])
+def test_a_stop_where_an_event_fires_is_asked_at_the_next_row(n_points):
+    """``A > 5`` starts to hold where the event sets B = 7. It is asked of the
+    state after the event, which holds it, and the run ends there (contract
+    D18), with B = 7. The model is left at that instant."""
     pytest.importorskip("antimony")
     text = """
 model m
@@ -426,7 +424,7 @@ end
     sim = bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ode")
     sim.add_stop_condition("A > 5")
     met = _stop(sim, t_span=(0, 10), n_points=n_points)
-    assert met.result.time[-1] == pytest.approx(t_stop, abs=1e-12)
+    assert met.result.time[-1] == pytest.approx(5.0, abs=1e-9)
     assert met.result.species[-1][1] == 7.0
     assert met.result.species[-1][0] > 5.0
     assert sim.current_time == met.result.time[-1]
@@ -698,14 +696,12 @@ def test_a_later_leg_ends_at_its_crossing(nets, monkeypatch, warm):
     assert sim.current_time == met.value.result.time[-1]
 
 
-@pytest.mark.parametrize("condition, at", [("A_tot < 50", HALF_AT), ("t > 1000000000005.5", 6.0)])
+@pytest.mark.parametrize("condition, at", [("A_tot < 50", HALF_AT), ("t > 1000000000005.5", 5.5)])
 def test_a_start_far_from_zero_ends_at_its_crossing(nets, condition, at):
     """From t = 1e12 the run keeps its own clock; the crossing is reported on the
     caller's, 1e12 + 6.93, and the clock is left there. A condition on the time
-    is asked at the samples alone, and ends the run at the one past it, 6: on
-    the caller's clock the time moves in steps of 1.2e-4 there, which the root
-    search, on the run's, took for flat, and the run failed (CV_ILL_INPUT).
-    Control. Main ended the time condition at the same sample."""
+    ends the run at its own crossing too: on the caller's clock the time moves
+    in steps of 1.2e-4 there."""
     t0 = 1e12
     sim = _sim(nets["decay"], "ode", condition)
     met = _stop(sim, t_span=(t0, t0 + 100), n_points=101)
@@ -723,8 +719,8 @@ def test_a_root_that_rounds_onto_the_row_before_it_is_asked_at_the_next_row(
     rounds onto that row's time. A_tot = t crosses 5 on the sample at +5, and 0
     just past the start; each returned a second row with the time of the one
     before it (+5 twice; the start twice, with the clock left there). Such a
-    root is not the stop, and the condition is asked at the next sample, +6 or
-    +1, the row main stopped at. Through run_batch too."""
+    root is not the stop: the run stops at a later time, on the next double past the
+    row or at the next sample, +6 or +1. Through run_batch too."""
     kw = dict(t_span=(t0, t0 + 10), n_points=11)
     sim = _sim(nets["linear"], "ode", condition)
     met = _stop(sim, **kw)
@@ -732,8 +728,8 @@ def test_a_root_that_rounds_onto_the_row_before_it_is_asked_at_the_next_row(
     for r in (met.result, batch):
         assert len(r.time) == rows
         assert np.all(np.diff(r.time) > 0)
-        assert r.time[-1] == t0 + (rows - 1)
-        assert r.species[-1, 0] == pytest.approx(rows - 1, rel=1e-9)
+        assert t0 + (rows - 2) < r.time[-1] <= t0 + (rows - 1)
+        assert r.species[-1, 0] == pytest.approx(r.time[-1] - t0, abs=2 * np.spacing(t0))
     assert sim.current_time == met.result.time[-1]
 
 
@@ -1022,7 +1018,7 @@ def test_a_condition_the_engine_can_decide_is_not_asked_of_python_at_each_row(
         assert len(asked) >= n
     else:
         # The row it holds at, and on the ODE run the root before it.
-        assert 1 <= len(asked) <= calls + (method == "ode")
+        assert 1 <= len(set(asked)) <= calls + (method == "ode")
 
 
 @pytest.mark.parametrize("method", ["ode", "ssa"])

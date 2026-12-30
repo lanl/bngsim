@@ -64,6 +64,7 @@ J2: S -> ; 0.2*S*C;
 """
 
 
+@pytest.mark.previous_engine
 @pytest.mark.filterwarnings("ignore")
 def test_the_refusal_names_the_declined_rate_law(tmp_path):
     with pytest.raises(
@@ -73,6 +74,7 @@ def test_the_refusal_names_the_declined_rate_law(tmp_path):
         bngsim.Simulator(_declined(tmp_path), method="ode", sensitivity_ic=["A()"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.filterwarnings("ignore")
 def test_a_parameter_column_still_runs_on_the_difference_quotient(tmp_path):
     sim = bngsim.Simulator(_declined(tmp_path), method="ode", sensitivity_params=["a"])

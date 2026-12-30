@@ -122,6 +122,7 @@ _REFUSED = [
 ]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("dose, c, law, run", _REFUSED)
 def test_a_law_the_scan_refused_is_read_tread_by_tread(tmp_path, dose, c, law, run):
     """Refused, with every row: 0.25 for 0.25, 0.1171875 for 0.12, the three
@@ -132,6 +133,7 @@ def test_a_law_the_scan_refused_is_read_tread_by_tread(tmp_path, dose, c, law, r
     assert _gain(tmp_path, dose, *run) == pytest.approx(exact, rel=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_sawtooth_beyond_2_48_says_what_it_resolves(tmp_path, caplog):
     dose = f"100*mod(1000000000000.0 + time(), {12 * _U12!r})"
     _fresh()
@@ -149,6 +151,7 @@ def _coarse(x):
     return 100 * np.fmod(x, 0.0048828125)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("n_points", [2, 3])
 @pytest.mark.parametrize("x0", [0.0, 1e4])
 def test_a_sawtooth_the_resolver_left_alone_adds_every_leg(tmp_path, x0, n_points):
@@ -165,6 +168,7 @@ def test_a_sawtooth_the_resolver_left_alone_adds_every_leg(tmp_path, x0, n_point
         assert gain == pytest.approx(exact, rel=1e-4, abs=1e-8 * x0 * (leg + 1))
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("scale, x0", [(100.0, 1e4), (1.0, 0.0)])
 def test_a_sawtooth_the_resolver_left_alone_follows_the_tolerance(tmp_path, scale, x0):
     """With no stop, 5.5% over from X(0) = 1e4, and 1.3% over at a scale of
@@ -174,6 +178,7 @@ def test_a_sawtooth_the_resolver_left_alone_follows_the_tolerance(tmp_path, scal
     assert _gain(tmp_path, dose, 0.0, 20.2, x0=x0) == pytest.approx(exact, rel=2e-5)
 
 
+@pytest.mark.previous_engine
 def test_each_stop_is_the_last_double_before_a_change(tmp_path):
     model = _model(tmp_path, _COARSE)
     opts = _Options()
@@ -189,6 +194,7 @@ def test_each_stop_is_the_last_double_before_a_change(tmp_path):
     assert np.all(on == before)
 
 
+@pytest.mark.previous_engine
 def test_a_sawtooth_whose_line_skips_doubles_is_read_by_the_sum_inside(tmp_path):
     """`(1.1e12 + time())/0.0048828125` steps 0.05 at a time among doubles
     0.03125 apart: no tread to a double of it. The sum inside it has one."""
@@ -230,6 +236,7 @@ def test_a_fine_sawtooth_is_integrated_as_on_main(tmp_path):
     assert _gain(tmp_path, "100*frac(1e6 + time())", 3.0, 10.0) == pytest.approx(350.0, rel=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_a_coarse_sawtooth_past_the_stop_budget_is_left_as_main_and_said(tmp_path, caplog):
     """1,024,000 changes over 250: no stops, as on main, and a warning with a
     leg that fits, rounded down (244.14 to 244)."""
@@ -255,6 +262,7 @@ def test_the_suggested_leg_is_rounded_down():
     assert _switch_sensitivity._three_places_down(123456.0) == "1.23e+05"
 
 
+@pytest.mark.previous_engine
 def test_a_law_beside_a_schedule_that_takes_the_budget_is_left_as_main(tmp_path, caplog):
     """990,099 stops of a schedule and 20,480 changes of the sawtooth are more
     than a run's budget. The sawtooth's are the ones left out, as main leaves
@@ -286,6 +294,7 @@ def test_changes_closer_than_cvode_stops_apart_are_left_as_main(tmp_path, t0):
     assert opts.stops == []
 
 
+@pytest.mark.previous_engine
 def test_a_sawtooth_beyond_2_48_that_no_resolver_stops_is_read(tmp_path, caplog):
     """`100*mod(3e9 + time(), 12u)`: a resolver's "no change", no stop and no
     word on main, 11% low. (At a scale of 1e8, for an X the tolerance reads.)"""
@@ -317,6 +326,7 @@ def test_a_sawtooth_beyond_2_48_that_cannot_be_read_is_left_as_main(tmp_path):
     sim.run(t_span=(1e6, 1e6 + 1e-4), n_points=2)
 
 
+@pytest.mark.previous_engine
 def test_a_sawtooth_beyond_2_48_past_the_budget_is_left_as_main(tmp_path, caplog):
     """`100*mod(1.1e12 + time(), 12u)` over 300, a resolver's "no change" on
     main: 1.2 million changes. Main runs it without stops, 2.7 local
@@ -335,6 +345,7 @@ def test_a_sawtooth_beyond_2_48_past_the_budget_is_left_as_main(tmp_path, caplog
     assert len(said) == 1 and "legs of 244 " in said[0] and "2^48" not in said[0]
 
 
+@pytest.mark.previous_engine
 def test_a_sawtooth_beyond_2_48_beside_a_step_main_places_leaves_it_its_stops(tmp_path, caplog):
     """`floor(time()/0.00005)` has its 899,999 stops, as on main, and the
     sawtooth's 184,320 are what is left out: counted first, they put the floor
@@ -365,6 +376,7 @@ def test_a_line_inside_a_step_whose_argument_is_no_line_is_read(tmp_path, dose):
     assert _gain(tmp_path, dose, 0.0, 1.0) == pytest.approx(exact, rel=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_law_that_reads_the_far_line_outside_the_condition_too_is_refused_as_on_main(tmp_path):
     """`rem(1.1e12 + time, P)` written out as `x - P*floor(x/P)`: a stop on
     each change of the `floor` is not a stop on each step of `x`, and the run
@@ -400,6 +412,7 @@ def test_whether_a_reading_clears_cvodes_stops_is_not_where_the_run_ends():
         assert read.changes == 4001  # 4,000 boundaries before the change, and it
 
 
+@pytest.mark.previous_engine
 def test_the_leg_offered_fits_where_the_treads_double(tmp_path):
     """`(2^40 - 150) + time()` crosses 2^40 at 150, where its doubles double:
     the leg offered for a run of 300, the run times the budget over the count,
@@ -417,6 +430,7 @@ def test_the_leg_offered_fits_where_the_treads_double(tmp_path):
     assert 0 < len(opts.stops) <= 1_000_000
 
 
+@pytest.mark.previous_engine
 def test_the_leg_offered_past_the_reads_fits_the_stops_too(tmp_path, caplog):
     """4.5 million treads over 1,100: past the reads. The leg was the run times
     the reads over the treads, 1,020, which held 4 million changes."""
@@ -429,6 +443,7 @@ def test_the_leg_offered_past_the_reads_fits_the_stops_too(tmp_path, caplog):
     assert len(said) == 1 and "legs of 244 " in said[0]
 
 
+@pytest.mark.previous_engine
 def test_a_refusal_for_the_budget_is_not_told_of_a_staircase(tmp_path, caplog):
     """The 2^48 warning, that the run is made as a staircase with a stop on
     each step, was said before the run was refused for the budget."""
@@ -458,6 +473,7 @@ def test_a_law_no_rate_law_reads_is_not_read(tmp_path):
     assert opts.stops == []
 
 
+@pytest.mark.previous_engine
 def test_what_was_read_for_an_output_is_not_the_answer_for_a_rate_law(tmp_path):
     """A reading is remembered by the condition and the window, and which model
     asked is no part of that: read for an output and remembered as no stops,
@@ -480,6 +496,7 @@ def test_what_was_read_for_an_output_is_not_the_answer_for_a_rate_law(tmp_path):
     assert len(opts.stops) == math.ceil(0.2 / float(np.spacing(1.1e12)) - 0.5)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "dose, c",
     [
@@ -534,6 +551,7 @@ def test_a_law_on_a_counter_clock_is_read_as_before(tmp_path):
     assert answers[0] == answers[1]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("max_step", [0.0, 1e-5])
 def test_a_law_the_scan_refused_past_the_stop_budget_is_refused_by_name(tmp_path, max_step):
     """1,310,720 changes over 160. A step bound of half a tread in place of
@@ -554,6 +572,7 @@ def test_a_law_the_scan_refused_past_the_stop_budget_is_refused_by_name(tmp_path
     assert "changes 1310720 times" in str(refused.value)
 
 
+@pytest.mark.previous_engine
 def test_a_law_the_scan_refused_past_the_stop_budget_beside_another_is_refused(tmp_path):
     dose = f"100*mod(1000000000000.0 + time(), {12 * _U12!r}) + if(time() > 5, 1, 0)"
     sim = bngsim.Simulator(_model(tmp_path, dose), method="ode")
@@ -561,6 +580,7 @@ def test_a_law_the_scan_refused_past_the_stop_budget_beside_another_is_refused(t
         sim.run(t_span=(0.0, 160.0), n_points=2)
 
 
+@pytest.mark.previous_engine
 def test_a_run_with_sensitivity_columns_is_refused_as_before(tmp_path):
     """Its stops are its switch times, and those stay the resolvers' own."""
     path = tmp_path / "s.net"
@@ -621,6 +641,7 @@ def test_the_parts_of_a_line_that_hold_the_clock():
 
 
 # ── Round 3: where it is read with another such law, or beside one past the budget ──
+@pytest.mark.previous_engine
 def test_two_laws_read_so_in_one_run_are_as_on_main(tmp_path):
     """`1e12 + time()` and `1e12 + 3*time()` end treads on the same instants:
     two stops a double or two apart, which a run merges onto the later, on the
@@ -672,6 +693,7 @@ def test_an_ordinary_schedule_does_not_read_the_rate_laws_each_leg(tmp_path, mon
     assert not _switch_sensitivity._a_whole_sawtooth_call("mod(time(), 2) + mod(time(), 3)")
 
 
+@pytest.mark.previous_engine
 def test_what_a_reading_found_is_not_said_of_a_run_another_condition_refuses(tmp_path, caplog):
     """Said as `floor(time()/1e-7)` refused the run, the 2^48 warning was
     spent, and the legs run next had none."""
