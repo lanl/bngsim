@@ -1843,6 +1843,7 @@ class Simulator:
                 refuse_context_tags,
                 refuse_lost_tables,
                 refuse_rulemonkey_compartments,
+                refuse_rulemonkey_filtered_rates,
                 rulemonkey_clock,
             )
             from bngsim._network_free_params import xml_parameter_names, xml_seed_species
@@ -1854,6 +1855,7 @@ class Simulator:
             )
 
             refuse_rulemonkey_compartments(xml_path)
+            refuse_rulemonkey_filtered_rates(xml_path)
             refuse_context_tags(xml_path, "rulemonkey")
             refuse_lost_tables(xml_path, "rulemonkey")
             # Elapsed time, which keeps event times small at a large t_start. A

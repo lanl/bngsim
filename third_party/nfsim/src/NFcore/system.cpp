@@ -752,9 +752,9 @@ void System::prepareForSimulation()
 	for(unsigned int f=0; f<n_cfuncs; f++)
   		compositeFunctions.at(f)->prepareForSimulation(this);
 
-	// bngsim: the molecule types whose type-II functions include one read with
-	// complex scope. Reading the XML set that scope, and each local function
-	// registered the types it counts when it was made.
+	// The molecule types whose type-II functions include one read with complex
+	// scope. Reading the XML set that scope, and each local function registered
+	// the types it counts when it was made.
 	// The molecule types that carry the value of such a function (its type-I
 	// molecule types, a composite rate law's included) are flagged by type ID.
 	complexScopedTypeIIMoleculeTypes.clear();
@@ -916,7 +916,7 @@ void System::prepareForSimulation()
 
 	this->evaluateAllLocalFunctions();
 	this->resetGlobalLocalFunctionRefresh();  // bngsim
-	this->refusePendingNegativeRateFactors();  // bngsim
+	this->refusePendingNegativeRateFactors();
 
 	// Collect reactions whose propensity depends on per-complex reactant counts
 	// so distant complex splits/joins can refresh them (#116 part 1).
@@ -1050,7 +1050,6 @@ void System::dropDeferredFiringPropensityUpdates()
 	heldFiringReactions.clear();
 }
 
-// bngsim: see NFcore.hh. A molecule type's ID is its index in allMoleculeTypes.
 bool System::holdsComplexScopedFunctionCarrier(const list<Molecule *> &members) const
 {
 	for (list<Molecule *>::const_iterator m = members.begin(); m != members.end(); ++m) {
@@ -1206,6 +1205,7 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 	//Do this once at the beginning, so that we start on the right page
 	refreshDirtyGlobalLocalFunctions();
 	recompute_A_tot();
+	checkFiniteAtot();
 
 	double delta_t = 0; unsigned long long iteration = 0, stepIteration = 0;
 	double end_time = current_time+duration;
@@ -1243,6 +1243,7 @@ double System::sim(double duration, long int sampleTimes, bool verbose)
 			// Any positive total can fire; a fixed threshold would be a rate in
 			// the model's time unit (issue #123).
 			a_tot = selector->getCheckedAtot();
+			checkFiniteAtot();
 			if(a_tot>0) delta_t = -log(rng_.random_open()) / a_tot;
 			else { delta_t=0; current_time=end_time; }
 			fires = delta_t!=0;
@@ -1722,6 +1723,10 @@ bool System::advanceTimeTables(double tStop)
 	return false;
 }
 
+// bngsim: a total that is not finite is not refused here, or in the
+// integration of a time table above, as sim() refuses it: stepTo() returns and
+// leaves the total for the host, which checks it after every step and says
+// which rules made it so (carry-exact-total-propensity).
 double System::stepTo(double stoppingTime)
 {
 	refreshDirtyGlobalLocalFunctions();
@@ -2692,12 +2697,10 @@ void System::refreshDirtyGlobalLocalFunctions() {
 		}
 	}
 	globalLocalFunctionEvaluatedSinceRefresh = false;
-	refusePendingNegativeRateFactors();  // bngsim
+	refusePendingNegativeRateFactors();
 }
 
 
-// bngsim: see NFcore.hh. Every rule's list is cleared before the first
-// refusal is thrown.
 void System::refusePendingNegativeRateFactors() {
 	if (pendingNegativeRateRxns.empty()) return;
 	vector <ReactionClass *> rxns;
@@ -2708,6 +2711,24 @@ void System::refusePendingNegativeRateFactors() {
 		if (refusal.empty()) refusal = why;
 	}
 	if (!refusal.empty()) throw std::runtime_error(refusal);
+}
+
+void System::checkFiniteAtot() const {
+	if (std::isfinite(a_tot)) return;
+	for (unsigned int r = 0; r < allReactions.size(); ++r) {
+		double ra = allReactions.at(r)->get_a();
+		if (!std::isfinite(ra)) {
+			std::ostringstream msg;
+			msg << "ReactionRule " << allReactions.at(r)->getName()
+			    << " has non-finite propensity (" << ra
+			    << ") at time " << current_time << ".";
+			throw std::runtime_error(msg.str());
+		}
+	}
+	std::ostringstream msg;
+	msg << "System has non-finite total propensity (" << a_tot
+	    << ") at time " << current_time << ".";
+	throw std::runtime_error(msg.str());
 }
 
 
@@ -3053,8 +3074,8 @@ void System::updateSystemWithNewParameters() {
 
 	//Update Atot (the total propensity of the system)
 	this->recompute_A_tot();
-	// bngsim: the counts are settled, so a parameter that makes a local
-	// function's rate negative is refused here, at the write that made it.
+	// The counts are settled, so a parameter that makes a local function's rate
+	// negative is refused here, at the write that made it.
 	this->refusePendingNegativeRateFactors();
 
 }

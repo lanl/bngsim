@@ -9,10 +9,9 @@ for the matches the firing may have changed only within the traversal limit
 less one bonds of the molecules it changed, so a split or merge farther than
 that from an R left act's rate at the old count until act next fired
 (RuleWorld/nfsim#116). NFsim v2.0.2 refreshes such rules after every split or
-merge. bngsim carries a change that stops counts made after a refresh from
-sorting the whole list again until a merge involves the matched molecule type
-(``scripts/vendor_nfsim.py``); the merge case is the one that change must not
-miss.
+merge, and since v2.0.3 a count made after a refresh does not sort the whole
+list again until a merge involves the matched molecule type; the merge case is
+the one that must not be missed.
 
 ``complex_count_split_beyond_limit`` is one chain of ten P with an R at each
 end, which splits in the middle at rate 100, five bonds from either R: act runs

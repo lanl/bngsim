@@ -7,20 +7,20 @@ again only on the complexes a reaction produced, so on every other molecule the
 (RuleWorld/nfsim#104): on ``tests/data/nfsim/local_function_outside_observable``
 AB at t = 10 was 50.1 against 55.6 for the network under SSA, with no error, and
 bngsim refused such a read on NFsim. Upstream's fix, which the refresh to
-1c45c85 brought in (GH #519), left two shapes stale, and
-bngsim/carry-local-function-refresh covers them:
+1c45c85 brought in (GH #519), left two shapes stale. bngsim carried a fix for
+them, which is in NFsim v2.0.3:
 
 * a function tagged on a type its observables do not count
   (``local_function_tag_type_not_observed``: C1 at t = 50 was 38.9 against 49.5);
 * a composite rate law whose global function or table counter reads an
   observable (``fB(x)*g()``, ``fB(x)*tfun(..., MAB)``, ``fB(x)*tf()``).
 
-Since v2.0.2 NFsim reads a function that calls another, and
-bngsim/carry-nested-function-refresh follows the calls: ``fB(x)*c()`` with
-``c() = 2*g()``, and ``h(x)*g()`` with ``h(x) = 2*fB(x)``, kept stale values too.
+Since v2.0.2 NFsim reads a function that calls another, and in v2.0.2
+``fB(x)*c()`` with ``c() = 2*g()``, and ``h(x)*g()`` with ``h(x) = 2*fB(x)``,
+kept stale values too. v2.0.3 follows the calls.
 
-bngsim/carry-local-function-refresh-trigger walks the values again only when a
-count they read has moved, as upstream's walk at every firing cost minutes. It
+NFsim walks the values again only when a count they read has moved, as a walk
+at every firing cost minutes (bngsim's fix too, upstream since v2.0.3). It
 walks too where a value was taken at a count that then went back: a firing puts
 its products back into their reactions before it tops a fixed species back up
 (``local_function_fixed_species_rate``: C1 at t = 100 was 68.9 against 17.9),
@@ -90,14 +90,13 @@ AGREE = [
     ("rate_law_named_table_counter", "rate_law_table_function_counter_global", 10, "AB"),
     # Since v2.0.2 NFsim reads a function that calls another. fB(x)*c() reads
     # MAB through c() = 2*g(), and h(x)*g() reaches its local function through
-    # h(x) = 2*fB(x): both were 49.8 against 55.5 at t = 10 before
-    # bngsim/carry-nested-function-refresh. h(x) = fB(x)*g() as the whole rate
-    # law marks its own local function.
+    # h(x) = 2*fB(x): both were 49.8 against 55.5 at t = 10 in v2.0.2.
+    # h(x) = fB(x)*g() as the whole rate law marks its own local function.
     ("rate_law_local_times_nested_global", "rate_law_local_times_nested_global", 10, "AB"),
     ("rate_law_nested_local_times_global", "rate_law_nested_local_times_global", 10, "AB"),
     ("rate_law_nested_local_reads_global", "rate_law_nested_local_reads_global", 10, "AB"),
     # Tagged on C, which no observable of fC counts and which never meets an A
-    # or a B: C1 was 38.9 against 49.5 at t = 50 before the carry.
+    # or a B: C1 was 38.9 against 49.5 at t = 50 before the fix.
     ("local_function_tag_type_not_observed", "local_function_tag_type_not_observed", 50, "C1"),
     (
         "local_function_tag_type_not_observed_molecule",
@@ -342,8 +341,8 @@ def test_nfsim_refuses_a_tagged_rate_law_that_reads_no_local_function(xml):
     # again only when a local function it reads is evaluated there, so the
     # rate kept the value of g() at the molecule's last reaction: AB at t = 10
     # was 49.8 against 55.5, and a set_param of k to 0 left the rule firing.
-    # The NFsim before v2.0.2 refused such a rate law at load, and
-    # bngsim/carry-nested-function-refresh refuses it again. A function called
+    # The NFsim before v2.0.2 refused such a rate law at load, and so does
+    # v2.0.3. A function called
     # with no arguments counts as reading none, even when a hand-written file
     # lists a local function among its references (the third file).
     with (

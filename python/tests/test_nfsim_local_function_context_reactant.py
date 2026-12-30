@@ -22,8 +22,8 @@ standard errors below.
 NFsim v2.0.2 counted the reactant beside the function once per complex in the
 rule's rate, but once per match when it drew the reactant the function is read
 on, so the rule ran at the right total rate on the wrong molecules where the
-function differs between them. bngsim carries a fix, and
-``..._varying.bngl`` holds that case to the network.
+function differs between them. v2.0.3 fixes that, and ``..._varying.bngl``
+holds the case to the network.
 """
 
 from __future__ import annotations

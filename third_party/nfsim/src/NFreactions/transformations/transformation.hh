@@ -278,6 +278,7 @@ namespace NFcore
 			// AS2023 - alternative call sig to store a log of the transform
 			virtual void apply(Mapping *m, MappingSet **ms, string & logstr);
 			virtual int getComponentIndex() const {return cIndex;};
+			int getFinalStateValue() const {return newValue;};
 			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
 		protected:
 			int cIndex;
@@ -389,7 +390,7 @@ namespace NFcore
 			bool isPopulationType() const;
 			// get pointer to population molecule
 			Molecule * get_population_pointer() const;
-			/*! bngsim: the creator, for the compartment it places the molecule in. */
+			/*! the creator, for the compartment it places the molecule in. */
 			MoleculeCreator * getMoleculeCreator() const { return mc; };
 			virtual TemplateMolecule * getTemplateMolecule() const {return this->tm;};
 

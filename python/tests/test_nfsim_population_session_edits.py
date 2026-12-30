@@ -12,8 +12,7 @@ change its count. ``NfsimSession`` treated it as a particle:
   and ``set_species_count(..., 0)`` took the molecule out, after which the rule
   that makes the species added to a molecule no observable counted;
 - ``restore_concentrations()`` left every population where the run had taken
-  it, since NFsim's snapshot did not record the count
-  (bngsim/carry-population-snapshot in ``scripts/vendor_nfsim.py``).
+  it, since NFsim's snapshot did not record the count (it does since v2.0.3).
 
 In ``tests/data/nfsim/population_type_without_a_seed_species.bngl`` each unit
 of PN turns into QN at rate kf nE and back at kb nE on its own, so the count of

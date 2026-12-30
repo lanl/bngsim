@@ -196,7 +196,7 @@ namespace NFcore
 			//JJT: checks if there's an existing mapping set in *m equal to *ms that maps to this reaction
 
 			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex);
-			virtual string takePendingNegativeRateFactors();  // bngsim
+			virtual string takePendingNegativeRateFactors();
 			virtual int getReactantCount(unsigned int reactantIndex) const;
 			virtual int getCorrectedReactantCount(unsigned int reactantIndex) const;
 			virtual ReactantContainer *getReactantContainer(unsigned int r) const {
@@ -228,8 +228,6 @@ namespace NFcore
 
 		protected:
 			virtual double evaluateLocalFunctions(MappingSet *ms);
-			// bngsim: a reactant was given a negative rate factor since the
-			// counts were last settled (System::notePendingNegativeRateFactor)
 			bool negativeRateFactorPending = false;
 			void notePendingNegativeRateFactor();
 
@@ -340,6 +338,8 @@ namespace NFcore
 		protected:
 			virtual bool tryToAdd(Molecule *m, unsigned int reactantPos);
 			virtual double evaluateLocalFunctions(MappingSet *ms);
+			bool negativeRateFactorPending = false;
+			void notePendingNegativeRateFactor();
 			virtual void pickRuleMonkeyMappingSets(double randNumber) const;
 			virtual double exactRuleMonkey_a();
 
@@ -423,6 +423,7 @@ namespace NFcore
 			virtual int getDORreactantPosition2() const { return DORreactantIndex2; };
 
 			virtual void notifyRateFactorChange(Molecule * m, int reactantIndex, int rxnListIndex);
+			virtual string takePendingNegativeRateFactors();
 			virtual int getReactantCount(unsigned int reactantIndex) const;
 			virtual int getCorrectedReactantCount(unsigned int reactantIndex) const;
 			virtual ReactantContainer *getReactantContainer(unsigned int r) const {
@@ -457,12 +458,8 @@ namespace NFcore
 		protected:
 			virtual double evaluateLocalFunctions1(MappingSet *ms);
 			virtual double evaluateLocalFunctions2(MappingSet *ms);
-			// bngsim: as DORRxnClass's
 			bool negativeRateFactorPending = false;
 			void notePendingNegativeRateFactor();
-		public:
-			virtual string takePendingNegativeRateFactors();
-		protected:
 
 			virtual void pickMappingSets(double randNumber) const;
 

@@ -12,29 +12,26 @@ sample times, and a parameter written mid-run must agree with the network given
 the same write.
 
 Checking v2.0.2 against those networks and 19 probe models found three faults,
-and a review's 60 more probes four more, each now a carry, and each with a
-model here:
+and a review's 60 more probes four more. NFsim v2.0.3 has a fix for each but
+group_two_coop's, which is still a carry, and each has a model here:
 
 * strong_coop: a reactant tree kept its total as a running sum, so after the
   cooperative B (factor e^30) had bound, the 100 lone B (factor 1) were lost in
-  the rounding and never bound; at G_coop = -50 or -70 the process crashed
-  (bngsim/carry-reactant-tree-resum).
+  the rounding and never bound; at G_coop = -50 or -70 the process crashed.
 * refused/unjoined_pattern*: an energy pattern whose molecules are joined only
   by '.', such as B().C(), was left out of a binding rule's energy change,
-  with no error (z = 44). NFsim now refuses it at load
-  (bngsim/carry-refuse-unjoined-energy-pattern).
+  with no error (z = 44). NFsim now refuses it at load.
 * group_two_coop: the compact partner-pool coefficient sums drifted, putting up
   to 54% into the total propensity for a few steps
   (bngsim/carry-compact-coefficient-resum). No observable here moves without
   that carry; the model is a control for the grouped sparse selector, which no
   other model reaches.
 * state_center_bound: a state-change rule on a bound site counted a pattern
-  that needs the site free (z = 115); the expansion now keeps that condition
-  (bngsim/carry-state-change-unbound-condition).
+  that needs the site free (z = 115); the expansion now keeps that condition.
 * refused/homodimer_context, homodimer_twin_site*, neighbor_state_unbound,
   spectator_state_unbound, twin_site_free, twin_site_wildcard: four shapes the
   expansion counted wrong with no error (z = 52 to 125). NFsim now refuses
-  each at load with its reason (bngsim/carry-refuse-miscounted-energy-shapes);
+  each at load with its reason;
   neighbor_state_any_bond and spectator_state_any_bond write that shape as
   y~P!?, which still runs. state_only_site writes it on sites no rule binds,
   where "free" always holds; NFsim drops it there and runs the model.

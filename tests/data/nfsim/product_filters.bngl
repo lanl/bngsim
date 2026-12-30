@@ -1,0 +1,73 @@
+# include_products and exclude_products, one independent group of molecules for
+# each kind of rule. In every group the filter lets one half of the molecules
+# react, each on its own at rate k = 0.3, and stops the other half for good, so
+# the counts of test_nfsim_selectors.py are closed forms:
+#
+#   A  a state change, on another component of the molecule
+#   B  a state change, on the state the rule itself makes: none may fire
+#   C  a bond broken, on the second product
+#   D  a bond made inside a complex, on that bond and a state beyond it
+#   E  a molecule deleted, on what is left
+#   F  a state change, on a partner joined through a bond the rule leaves
+#   G  a molecule made, on the molecule beside it
+#
+# XML: BNG2.pl product_filters.bngl (BioNetGen 2.9.7)
+begin model
+begin parameters
+  k 0.3
+end parameters
+begin molecule types
+  A(p~U~P,q~0~1)
+  B(p~U~P)
+  C(d)
+  D(c,q~0~1)
+  E(x,y)
+  F(y,z,q~0~1)
+  G(h)
+  H(g,q~0~1)
+  J(m,p~U~P)
+  K(j,q~0~1)
+  M(q~0~1)
+  N()
+end molecule types
+begin seed species
+  A(p~U,q~0) 30
+  A(p~U,q~1) 30
+  B(p~U) 30
+  C(d!1).D(c!1,q~0) 30
+  C(d!1).D(c!1,q~1) 30
+  E(x,y!1).F(y!1,z,q~0) 30
+  E(x,y!1).F(y!1,z,q~1) 30
+  G(h!1).H(g!1,q~0) 30
+  G(h!1).H(g!1,q~1) 30
+  J(m!1,p~U).K(j!1,q~0) 30
+  J(m!1,p~U).K(j!1,q~1) 30
+  M(q~0) 10
+  M(q~1) 10
+end seed species
+begin observables
+  Molecules A0 A(p~P,q~0)
+  Molecules A1 A(p~P,q~1)
+  Molecules B0 B(p~P)
+  Molecules C0 D(c,q~0)
+  Molecules C1 D(c,q~1)
+  Molecules D0 E(x!1).F(z!1,q~0)
+  Molecules D1 E(x!1).F(z!1,q~1)
+  Molecules E0 H(g,q~0)
+  Molecules E1 H(g,q~1)
+  Molecules F0 J(m!1,p~P).K(j!1,q~0)
+  Molecules F1 J(m!1,p~P).K(j!1,q~1)
+  Molecules G1 N()
+end observables
+begin reaction rules
+  A(p~U) -> A(p~P) k include_products(1,A(q~1))
+  B(p~U) -> B(p~P) k exclude_products(1,B(p~P))
+  C(d!1).D(c!1) -> C(d) + D(c) k include_products(2,D(c,q~1))
+  E(x,y!1).F(y!1,z) -> E(x!2,y!1).F(y!1,z!2) k include_products(1,E(x!1).F(z!1,q~1))
+  G(h!1).H(g!1) -> H(g) k DeleteMolecules exclude_products(1,H(q~0))
+  J(p~U) -> J(p~P) k include_products(1,J(m!1).K(j!1,q~1))
+  M() -> M() + N() k exclude_products(1,M(q~0))
+end reaction rules
+end model
+generate_network({overwrite=>1})
+writeXML()

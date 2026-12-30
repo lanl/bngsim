@@ -7,9 +7,9 @@ two agree until a pick can be rejected at fire time: the pick lands on the
 other reactant's own complex, or fails an include_reactants or
 exclude_reactants filter. Then a complex holding more matches is picked, and
 rejected, more often than its count allows, and the rule runs at the wrong
-rate. bngsim carries a fix (bngsim/carry-pick-as-the-rate-counts in
-``scripts/vendor_nfsim.py``) that picks once per complex in the default
-reaction classes, as NFsim's RuleMonkey-compatible path already did.
+rate. NFsim v2.0.3 picks once per complex in the default reaction classes, as
+its RuleMonkey-compatible path already did, with the fix bngsim carried before
+it.
 
 ``tests/data/nfsim/context_reactant_pick_once_per_complex.bngl`` holds each case
 twice, under a local function (``*Fn``) and an elementary rate (``*Ele``);
