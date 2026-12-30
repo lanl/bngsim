@@ -96,6 +96,12 @@ def prunable(
     return out
 
 
+def _lines(path: Path) -> list[str]:
+    """Its lines, cut at a newline only: str.splitlines cuts at U+0085 too, which
+    ``gh`` leaves as it is inside a JSON string, and any key may hold one."""
+    return [x for x in path.read_text("utf-8").split("\n") if x.strip()]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("caches", type=Path, help="one cache's JSON object a line")
@@ -104,9 +110,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--grace", type=float, default=30.0, help="minutes (default: 30)")
     args = parser.parse_args(argv)
     try:
-        caches = [json.loads(x) for x in args.caches.read_text("utf-8").splitlines() if x.strip()]
+        caches = [json.loads(x) for x in _lines(args.caches)]
         open_prs = {int(x) for x in args.open_prs.read_text("utf-8").split()}
-        branches = set(args.branches.read_text("utf-8").splitlines())
+        branches = set(_lines(args.branches))
         if not branches:
             # A repository has a branch, so this is a listing that failed, and
             # every branch would look deleted.

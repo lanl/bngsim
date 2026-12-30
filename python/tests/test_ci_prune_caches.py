@@ -154,6 +154,15 @@ def test_the_command_prints_a_line_for_each(lists, capsys):
     assert capsys.readouterr().out == f"1\t10\ta newer entry is restored\t{MAIN}\t{key}\n"
 
 
+def test_an_odd_character_in_a_key_does_not_stop_the_rest(lists, capsys):
+    """U+0085 ends a line for str.splitlines, and ``gh`` prints it unescaped."""
+    odd = {**json.loads((lists / "c").read_text().splitlines()[0]), "id": 9, "key": "a\x85b"}
+    with (lists / "c").open("a", encoding="utf-8") as out:
+        out.write(json.dumps(odd, ensure_ascii=False) + "\n")
+    assert _main(lists) == 0
+    assert [line.split("\t")[0] for line in capsys.readouterr().out.splitlines()] == ["1"]
+
+
 @pytest.mark.parametrize("name, text", [("b", ""), ("p", "not a number"), ("c", "{}\n")])
 def test_a_list_that_cannot_be_read_deletes_nothing(lists, capsys, name, text):
     """With no branch listed, every branch's entries would look abandoned."""
