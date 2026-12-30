@@ -345,14 +345,14 @@ BNG2.pl writes `third 1/3` into the XML as 0.33333333, eight digits.
 
 Under NFsim these stay on the XML's number:
 
-- A parameter whose `expr=` does not give its `value=` back to eight digits, such as
-  the `if(x,c,7)` above: the `value=` is BNG2.pl's reading of it, not a rounding.
 - A parameter with no `expr=` (an XML written by hand or by another tool).
-- Every parameter of a model where such a kept number fills all eight digits, as with
-  `b if(x,1/3,7)` and `x 0.0`. BNG2.pl's `b` is 1/3, written 0.33333333, and bngsim
-  cannot work out its full value. A full `a 1/3` beside it would make `a == b` false
-  where the file has it true, so NFsim reads the whole file as written.
-- Every parameter of an XML with an expression bngsim cannot evaluate.
+- Every parameter of a model that has one whose `expr=` does not give its `value=`
+  back to eight digits, such as the `if(x,c,7)` above. That `value=` is BNG2.pl's
+  reading of it, and bngsim cannot work out its full value. With `a 1/3` and
+  `b if(x,1/3,7)`, both are 0.33333333 in the file and `a == b` there; a full `a`
+  beside that `b` would make it false. So NFsim reads the whole file as written,
+  when it is loaded with no parameter set.
+- Every parameter of an XML with an expression bngsim cannot compile.
 
 A compartment's size is a number of its own in the XML, and NFsim reads it as
 written there.

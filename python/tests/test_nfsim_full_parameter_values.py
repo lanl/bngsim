@@ -18,6 +18,7 @@ too.
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 
 import bngsim
@@ -78,13 +79,23 @@ def test_a_rule_that_the_full_value_turns_on_fires(name, runner):
 
 
 @pytest.mark.parametrize("runner", list(RUNNERS))
-def test_a_parameter_bng2_reads_another_way_keeps_bng2s_number(runner):
+def test_a_parameter_bng2_reads_another_way_leaves_the_file_as_written(runner):
     """``p if(x,c,7)`` with ``x 0.0`` is 5 to BNG2.pl, which counts a zero
-    written 0.0 as true, and 7 to an evaluator: the XML's 5 is not a rounding
-    of 7, and NFsim stays on it. The rate is p*0.02: 0.1, not 0.14."""
-    counts = [RUNNERS[runner]("xml_digits_two_ways", seed) for seed in SEEDS]
-    assert abs(_z(counts, 0.1)) < Z_MAX, np.mean(counts)
-    assert abs(_z(counts, 0.14)) > 3 * Z_MAX, np.mean(counts)
+    written 0.0 as true, and 7 to an evaluator: the XML's 5 is BNG2.pl's number
+    and stays. What its full value is, where it has more digits than the file,
+    is not known here, so no parameter of such a model is worked out: the
+    file's ``third`` is 0.33333333 and the rule is off, as it was."""
+    assert RUNNERS[runner]("xml_digits_two_ways", 1) == N0
+
+
+def test_a_model_left_as_written_holds_the_files_numbers():
+    session = bngsim.NfsimSession(str(DATA / "xml_digits_two_ways.xml"))
+    try:
+        session.initialize(seed=1)
+        assert session.get_parameter("p") == 5.0
+        assert session.get_parameter("third") == 0.33333333
+    finally:
+        session.destroy()
 
 
 def test_a_session_holds_the_full_value():
@@ -114,18 +125,17 @@ def test_another_parameters_change_leaves_the_full_values():
     assert abs(_z(counts, 0.2)) < Z_MAX, np.mean(counts)
 
 
-@pytest.mark.parametrize("when", ["before", "after"])
-def test_a_change_taken_back_is_the_run_with_none(when):
-    """clear_param_overrides() puts a session on the values it would have loaded
-    with: seed for seed the run nobody touched. It loaded the eight digits and
-    cleared to the full values."""
+def test_a_change_taken_back_is_the_run_with_none():
+    """clear_param_overrides() puts a live session on the values it would have
+    loaded with: seed for seed the run nobody touched. It loaded the eight
+    digits and cleared to the full values."""
 
     def touch(session):
         session.set_param("k", 0.2)
         session.clear_param_overrides()
 
     for seed in (1, 2, 3):
-        assert _session("xml_digits", seed, **{when: touch}) == _session("xml_digits", seed)
+        assert _session("xml_digits", seed, after=touch) == _session("xml_digits", seed)
 
 
 @pytest.mark.parametrize(
@@ -157,8 +167,26 @@ def test_a_parameter_with_no_expression_keeps_its_value(tmp_path, runner):
     assert RUNNERS[runner]("xml_digits", 1, xml=xml) == N0
 
 
+def test_only_the_parameter_with_no_expression_keeps_its_value(tmp_path):
+    """``kv = 1/(NA*V)`` of model_parameters.xml is written to eight digits.
+    With ``NA`` given as a number alone, kv is still worked out, from that NA."""
+    text = (DATA / "model_parameters.xml").read_text()
+    old = 'value="6.0221408e+23" expr="6.02214076e23"'
+    assert text.count(old) == 1
+    xml = tmp_path / "model_parameters.xml"
+    xml.write_text(text.replace(old, 'value="6.0221408e+23"'))
+    session = bngsim.NfsimSession(str(xml))
+    try:
+        session.initialize(seed=1)
+        avogadro, volume = session.get_parameter("NA"), session.get_parameter("V")
+        assert avogadro == 6.0221408e23
+        assert session.get_parameter("kv") == 1 / (avogadro * volume)
+    finally:
+        session.destroy()
+
+
 @pytest.mark.parametrize("runner", list(RUNNERS))
-def test_a_kept_number_that_may_be_a_rounding_leaves_the_file_as_written(runner):
+def test_a_kept_number_beside_full_ones_is_not_a_mix(runner):
     """``a 1/3`` beside ``b if(x,1/3,7)`` with ``x 0.0``: BNG2.pl writes both
     as 0.33333333, and ``a == b`` there. b's expression gives 7 here, so its
     full value is not known, and a full ``a`` beside the eight digits of ``b``
@@ -166,6 +194,22 @@ def test_a_kept_number_that_may_be_a_rounding_leaves_the_file_as_written(runner)
     counts = [RUNNERS[runner]("xml_digits_mix", seed) for seed in SEEDS]
     assert max(counts) < N0, "the rule never fired in some run"
     assert abs(_z(counts, 0.1)) < Z_MAX, np.mean(counts)
+
+
+@pytest.mark.parametrize("runner", list(RUNNERS))
+def test_a_short_kept_number_is_not_taken_for_exact(tmp_path, runner):
+    """``0.1*3`` is written 0.3 and is 0.30000000000000004: a kept number of
+    one digit can be a rounding too."""
+    text = (DATA / "xml_digits_mix.xml").read_text()
+    for old, new in (
+        ('value="0.33333333" expr="1/3"', 'value="0.3" expr="0.1*3"'),
+        ('value="0.33333333" expr="if(x,(1/3),7)"', 'value="0.3" expr="if(x,(0.1*3),7)"'),
+    ):
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    xml = tmp_path / "xml_digits_mix.xml"
+    xml.write_text(text)
+    assert RUNNERS[runner]("xml_digits_mix", 1, xml=xml) < N0
 
 
 def _with_rate(tmp_path: Path, rate: str) -> Path:
@@ -189,6 +233,39 @@ def test_an_xml_written_again_is_read_again_by_a_simulator(tmp_path):
     _with_rate(tmp_path, "5")
     second = sim.run(t_span=(0, T_END), n_points=2, seed=1, start="initial")
     assert second.observables["Au"][-1] == 0
+
+
+def test_an_xml_written_again_at_the_same_size_and_time_is_read_again(tmp_path):
+    """By its bytes: k = 0.1, then 0.9 in a file of the same length with its
+    time put back."""
+    xml = _with_rate(tmp_path, "0.1")
+    stamp = xml.stat()
+    session = bngsim.NfsimSession(str(xml))
+    try:
+        session.initialize(seed=1)
+        assert session.get_parameter("k") == 0.1
+        _with_rate(tmp_path, "0.9")
+        os.utime(xml, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        assert xml.stat().st_size == stamp.st_size
+        session.initialize(seed=1)
+        assert session.get_parameter("k") == 0.9
+    finally:
+        session.destroy()
+
+
+def test_an_xml_written_again_after_an_evaluate_is_read_again(tmp_path):
+    """evaluate() reads the parameters before any load; the load after it is
+    of the file as it then is, parameters and seed amounts alike."""
+    xml = _with_rate(tmp_path, "0.1")
+    session = bngsim.NfsimSession(str(xml))
+    try:
+        assert session.evaluate("k") == 0.1
+        _with_rate(tmp_path, "5")
+        session.initialize(seed=1)
+        assert session.get_parameter("k") == 5.0
+        assert session.get_parameter("third") == 1 / 3
+    finally:
+        session.destroy()
 
 
 def test_an_xml_written_again_is_read_again_by_a_session(tmp_path):

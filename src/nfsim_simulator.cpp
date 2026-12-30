@@ -1213,12 +1213,12 @@ struct NfsimSimulator::Impl {
     //
     // A parameter whose expression does not give its `value=` back keeps the
     // `value=` (evaluate_param_table_with_overrides): that is BNG2.pl's reading
-    // of it, not a rounding. Where that number is short, such as the 5 of
-    // `if(x,5,7)` with `x 0.0`, it is all of BNG2.pl's number. Where it fills
-    // the eight digits it may be a rounding too, of a value bngsim cannot work
-    // out, and beside the others' full values it would be the one number off:
-    // with `a 1/3` and `b if(x,1/3,7)`, `a == b` holds in the file and not in
-    // the mix. Such a model is loaded with the file as written, as it was.
+    // of it, such as a zero written `0.0` counted as true, and its full value
+    // is not known here. Beside the others' full values it would be the one
+    // number off: with `a 1/3` and `b if(x,1/3,7)`, `x 0.0`, both are
+    // 0.33333333 in the file and `a == b` there, and not in the mix. A short
+    // number is no safer: `0.1*3` is written 0.3 and is not 0.3. So a model
+    // with any such parameter is loaded with the file as written, as it was.
     //
     // So is one whose table bngsim cannot work out at all (a name ExprTk keeps
     // for itself, a function it does not have): no reason to refuse a model
@@ -1234,12 +1234,7 @@ struct NfsimSimulator::Impl {
                 param_table.load(xml_path);
                 std::vector<std::string> kept;
                 auto all = evaluate_param_table_with_overrides(param_table, {}, &kept);
-                const bool a_rounding_kept =
-                    std::any_of(kept.begin(), kept.end(), [&](const std::string &name) {
-                        const auto &p = param_table.params[param_table.index.at(name)];
-                        return p.has_value && !fits_seven_digits(p.xml_value);
-                    });
-                if (!a_rounding_kept && differs_from_the_xml(all)) {
+                if (kept.empty() && differs_from_the_xml(all)) {
                     full_values = std::move(all);
                 }
             } catch (const std::exception &) {
@@ -1250,18 +1245,6 @@ struct NfsimSimulator::Impl {
     }
     bool full_values_asked = false;
     std::optional<std::unordered_map<std::string, double>> full_values;
-
-    // Whether `v` is written in full by seven digits: a number BNG2.pl's eight
-    // did not round.
-    static bool fits_seven_digits(double v) {
-        if (!std::isfinite(v)) {
-            return true;
-        }
-        char text[64];
-        bngsim::c_snprintf(text, sizeof(text), "%.7g", v);
-        double back = 0.0;
-        return bngsim::paramxml::parse_xml_number(text, back) && back == v;
-    }
 
     // Drops what is kept of the XML (its parameter table, the values worked
     // out from it, the copy with them written in) where the file is not the
@@ -1276,14 +1259,14 @@ struct NfsimSimulator::Impl {
         if (xml_read && size == xml_size && hash == xml_hash) {
             return;
         }
-        if (xml_read) {
-            param_table = XmlParamTable{};
-            resolved_values.reset();
-            resolved_for.clear();
-            full_values_asked = false;
-            full_values.reset();
-            full_values_xml.reset();
-        }
+        // At the first load too: evaluate() reads the table before any load,
+        // and the file may have been written again since.
+        param_table = XmlParamTable{};
+        resolved_values.reset();
+        resolved_for.clear();
+        full_values_asked = false;
+        full_values.reset();
+        full_values_xml.reset();
         xml_read = true;
         xml_size = size;
         xml_hash = hash;
