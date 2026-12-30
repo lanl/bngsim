@@ -11665,7 +11665,7 @@ def switch_gate_cache_digest(core, ctx=None) -> tuple:
     Returns ``()`` for the condition-free majority, which pays only the pre-gate
     text scan.
     """
-    from bngsim._jacobian import _inline_functions, has_condition_construct
+    from bngsim._jacobian import TimeTables, _inline_functions, has_condition_construct
 
     if core.n_functions == 0:
         return ()
@@ -11686,9 +11686,13 @@ def switch_gate_cache_digest(core, ctx=None) -> tuple:
         # that decline reads no value, so there is nothing to carry.
         logger.debug("switch-gate digest: scope unavailable (%s)", exc)
         return ()
+    # The gate reads a long table on the time by its name, and none of its conditions.
+    tables = TimeTables(func_map)
     rows = set()
     for text in conditional:
-        flat = _inline_functions(text, func_map) or text
+        if text in tables.names.values():
+            continue
+        flat = _inline_functions(text, tables.func_map) or text
         for atom in _iter_condition_atoms(flat):
             rows.add(
                 (

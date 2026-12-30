@@ -46,6 +46,7 @@ import re
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Container
 from pathlib import Path
 
@@ -861,6 +862,62 @@ def _inlined_length(expr: str, func_map: dict[str, str]) -> int | None:
         return of(expr)
     except RecursionError:
         return None
+
+
+# A table on the time of this many pieces or more is a constant to a derivation, and not
+# text for SymPy to read, which for one of a thousand points is most of a Simulator's
+# set-up.
+_LONG_TABLE_PIECES = 100
+# How long the interpreted Jacobian's derivatives may be with those tables written in,
+# over all the reactions. Each is compiled: a million characters take 0.1 s and 5 MB, and
+# 1 s where a table has 5,000 points. One of up to _INLINE_TEXT_LIMIT is not counted, as
+# one that long is derived from a table's text too, however many the reactions are.
+_WRITTEN_TABLES_LIMIT = 20_000_000
+
+
+class TimeTables:
+    """The functions of a held copy (:mod:`bngsim._held`) that are a long table on the
+    time: their text reads the time and the copy's slots, which hold still between two
+    crossings, and nothing else.
+
+    No species or parameter moves one, so a derivation that writes a model's functions
+    out leaves these as names, constants to it. A table on ``switches="live"`` is one
+    already, as ``tfun_<name>``. ``names`` has their texts and ``func_map`` the other
+    functions. A shorter table, and one that reads anything else, is text as before.
+    """
+
+    def __init__(self, func_map: dict[str, str]):
+        from ._held import SLOT_PREFIX
+
+        test = re.compile(rf"\b({SLOT_PREFIX}\w*)\s*[<>]")
+        # The time as it is called, and a name, which the exponent of 2e-05 is not.
+        name_read = re.compile(r"\btime\s*\(\s*\)|(?<![\w.])([A-Za-z_]\w*)")
+
+        def is_one(body: str) -> bool:
+            if SLOT_PREFIX not in body or "^" in body:
+                return False
+            tests = Counter(test.findall(body))
+            return max(tests.values(), default=0) >= _LONG_TABLE_PIECES and all(
+                n in ("", "if") or n.startswith(SLOT_PREFIX) for n in name_read.findall(body)
+            )
+
+        self.names = {name: body for name, body in func_map.items() if is_one(body)}
+        self.func_map = {n: b for n, b in func_map.items() if n not in self.names}
+        self._name_of = {body: name for name, body in self.names.items()}
+
+    def law(self, text: str) -> str:
+        """A rate law, by the table's name where one of ``names`` is the whole of it."""
+        return self._name_of.get(text, text)
+
+    def written_in(self, text: str) -> str:
+        """``text`` with the tables in it written out, for the interpreted Jacobian. It
+        evaluates its terms before the model's functions, whose values are then those of
+        the last state."""
+        for name, body in self.names.items():
+            if name in text:
+                # A law has no backslash, which re.sub would read.
+                text = re.sub(rf"\b{re.escape(name)}\b", f"({body})", text)
+        return text
 
 
 def _compact_inlined(expr: str, func_map: dict[str, str]) -> str | None:
@@ -4575,6 +4632,10 @@ def attach_functional_jacobian(core) -> bool:
     species_volume_sym = {i: n for i, n in enumerate(ctx.get("species_volume_param") or ()) if n}
     constants = set(ctx["constant_names"])
     obs_names = set(obs_groups)
+    tables = TimeTables(func_map)
+    func_map = tables.func_map
+    constants.update(tables.names)
+    rxns = [{**rxn, "rate_expr": tables.law(rxn["rate_expr"])} for rxn in rxns]
 
     # GH #95: bound the build-time symbolic derivation. A model that derives under
     # budget keeps the analytical Jacobian; one that exceeds it falls back to the
@@ -4605,7 +4666,8 @@ def attach_functional_jacobian(core) -> bool:
         record = _TermsRecord(
             _terms_record_material(
                 rxns,
-                func_map,
+                # The tables too: a term has the text of each it reads.
+                {**func_map, **tables.names},
                 ctx["observables"],
                 species_meta,
                 species_volume_sym,
@@ -4654,6 +4716,7 @@ def attach_functional_jacobian(core) -> bool:
     # terms of one text differ. Only a derivation that succeeded is kept: a
     # decline ends the attach below.
     derived: dict[tuple[bool, str], list] = {}
+    written = 0
     try:
         for rxn in rxns:
             if _check_deadline(deadline):
@@ -4693,7 +4756,18 @@ def attach_functional_jacobian(core) -> bool:
                 if terms is None:
                     logger.debug("analytical Jacobian: reaction %d declined", rxn["rxn_idx"])
                     return False
+                terms = [(of, tables.written_in(expr)) for of, expr in terms]
                 derived[key] = terms
+            if tables.names and deadline is not None:
+                written += sum(len(e) for _, e in terms if len(e) > _INLINE_TEXT_LIMIT)
+                if written > _WRITTEN_TABLES_LIMIT:
+                    _decline_too_long(
+                        "the derivatives of its rate laws are past "
+                        f"{_WRITTEN_TABLES_LIMIT:,} characters with their tables written out "
+                        "(set BNGSIM_JAC_DERIV_BUDGET_S=inf to derive them anyway)",
+                        n_species,
+                    )
+                    return False
             if has_species_factor:
                 keyed = [(obs_idx[name], expr) for name, expr in terms]
                 all_terms.append((rxn["rxn_idx"], True, keyed))
@@ -4768,6 +4842,11 @@ def _decline_written_out(rate_expr: str, written_out: int, n_species: int) -> No
         "shorter: its derivative would be as long (set "
         "BNGSIM_JAC_DERIV_BUDGET_S=inf to derive it anyway)"
     )
+    _decline_too_long(reason, n_species)
+
+
+def _decline_too_long(reason: str, n_species: int) -> None:
+    """Record a decline for the length of the derivatives, and say so."""
     if n_species >= _FD_COSTLY_SPECIES:
         # GH #187 option 3, as for the budget below: FD is costly at this size.
         _notices.log(
