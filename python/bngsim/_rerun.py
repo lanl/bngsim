@@ -53,6 +53,7 @@ SETTINGS = (
     "codegen",
     "max_sim_steps",
     "stop_if",
+    "output_step_interval",
 )
 
 #: The settings that are a :class:`Simulator`'s, not a run's.
@@ -66,8 +67,8 @@ LINEAR_SOLVERS = {"auto": (False, False), "dense": (True, False), "klu": (False,
 
 #: The settings ``None`` is a value of: a fresh seed, no wall-clock budget, no
 #: step bound, the default steady-state tolerance, codegen as the method
-#: chooses, no cap on a stochastic run's firings, no condition it ends at. For
-#: the rest it says nothing.
+#: chooses, no cap on a stochastic run's firings, no condition it ends at, no
+#: rows at its firings. For the rest it says nothing.
 _NONE_TAKEN = (
     "seed",
     "timeout",
@@ -76,6 +77,7 @@ _NONE_TAKEN = (
     "codegen",
     "max_sim_steps",
     "stop_if",
+    "output_step_interval",
 )
 
 #: The settings that are an ODE run's alone, left out where a rerun changes
@@ -440,6 +442,9 @@ def _run_options(run: dict[str, Any], method: str, changes: dict[str, Any]) -> d
     # ...and the condition it ends at, likewise.
     if run.get("stop_if") is not None and method in ("ssa", "psa"):
         opts["stop_if"] = run["stop_if"]
+    # ...and the rows it writes at its firings.
+    if run.get("output_step_interval") is not None and method in ("ssa", "psa"):
+        opts["output_step_interval"] = run["output_step_interval"]
     if method == "ode" and run["method"] == "ode":
         opts["rtol"] = run["rtol"]
         atol = run["atol"]

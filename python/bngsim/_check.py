@@ -1799,6 +1799,19 @@ class _Context:
 
         return _check_amici.check(self)
 
+    def _last_asked(self, result: Result) -> int:
+        """The row of *result*, this run or a rerun of it, at the last time the
+        run was asked for. It is the last row, except where the sample times end
+        before the span: a run given ``output_step_interval`` goes on writing
+        rows at its firings after them, at times that differ from seed to seed
+        (issue #2352). One a cap or a ``stop_if`` ended is read where it
+        ended."""
+        times = self.run.get("sample_times")
+        if self.run.get("output_step_interval") is None or not times or result._ended_by:
+            return -1
+        at = np.flatnonzero(np.asarray(result._time, dtype=float) == float(times[-1]))
+        return int(at[-1]) if at.size else -1
+
     def check_replicates(self, n: int) -> dict[str, Any]:
         if not self.stochastic:
             return _verdict("replicates", "unsupported", note="the run is deterministic")
@@ -1814,11 +1827,11 @@ class _Context:
         for i, s in enumerate(seeds):
             again = self.rerun(seed=s)
             block = again._observables if self.result._observable_names else again._species
-            last[i] = np.asarray(block, dtype=float)[-1]
+            last[i] = np.asarray(block, dtype=float)[self._last_asked(again)]
         mean = last.mean(axis=0)
         sd = last.std(axis=0, ddof=1)
         se = sd / math.sqrt(n)
-        mine = obs[-1]
+        mine = obs[self._last_asked(self.result)]
         # The run is one draw, as each rerun is: its distance from the reruns'
         # mean is spread by one draw's variance and the mean's, sd²·(1 + 1/n),
         # and not by the mean's alone. Over the standard error, a correct

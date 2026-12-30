@@ -299,6 +299,36 @@ def _check_max_sim_steps(value: Any) -> int | None:
     return cap
 
 
+def _check_output_step_interval(value: Any) -> int | None:
+    """``run(output_step_interval=)`` as the engine takes it (issue #2352):
+    ``None`` for no rows between the grid's, else a whole number of firings, 1
+    or more. ``run_network`` reads 0 as a step limit that never advances and
+    floors a fraction; both are refused here rather than given those readings,
+    and so is a bool, which is no count."""
+    if value is None:
+        return None
+    interval: int | None = None
+    if isinstance(value, (bool, np.bool_)):
+        pass
+    elif isinstance(value, (int, np.integer)) or (
+        isinstance(value, (float, np.floating)) and math.isfinite(value) and value == int(value)
+    ):
+        interval = int(value)
+    if interval is None or interval < 1:
+        raise UsageError(
+            f"output_step_interval must be None or a whole number of firings, 1 or more, "
+            f"got {value!r}. None (the default) writes the grid's rows alone; BNG2.pl's "
+            "run_network reads 0 as a step limit that never advances and floors a "
+            "fraction, and neither is taken here."
+        )
+    if interval > _MAX_SIM_STEPS_LIMIT:
+        raise UsageError(
+            f"output_step_interval must be at most {_MAX_SIM_STEPS_LIMIT} (2**63 - 1), got "
+            f"{value!r}. Leave it out for a run with the grid's rows alone."
+        )
+    return interval
+
+
 def _check_stop_if(value: Any) -> str | None:
     """``run(stop_if=)`` as the engine takes it (issue #2352): ``None`` for no
     condition, else the expression's text. Anything but ``None`` or a string
@@ -5382,6 +5412,7 @@ class Simulator:
         record: str = "all",
         max_sim_steps: int | None = None,
         stop_if: str | None = None,
+        output_step_interval: int | None = None,
     ) -> None:
         """Leave on *result* what its record says of its run (issue #1703):
         what the call was asked and what it did, the parameter values it
@@ -5480,6 +5511,7 @@ class Simulator:
             switches=self._SWITCHES,
             max_sim_steps=max_sim_steps if ssa else None,
             stop_if=stop_if if ssa else None,
+            output_step_interval=output_step_interval if ssa else None,
         )
         result._run_params = (info.param_names, values)
         result._model_info = info
@@ -7225,6 +7257,7 @@ class Simulator:
         record: Literal["all", "species"] = "all",
         max_sim_steps: int | None = None,
         stop_if: str | None = None,
+        output_step_interval: int | None = None,
         **_foreign: NoReturn,
     ) -> Result:
         """Run a simulation.
@@ -7513,6 +7546,41 @@ class Simulator:
             moves during the run, whose stored count the condition would read
             (issue #1464).
 
+        output_step_interval : int, optional
+            SSA and PSA only (issue #2352): with ``output_step_interval=N``
+            the run also writes a row every N firings, counted from the start
+            of the run, under the name BNG2.pl's ``simulate`` gives it
+            (``run_network -I``). In PSA a firing is a scaled firing; an
+            event or a rate rule is not one. The N-th, 2N-th, ... firing each
+            has a row at that firing's time, holding the state after it (and
+            after the events it triggers at that time), among the rows at the
+            grid's times, in time order. So the result has more rows than
+            ``n_points`` or ``sample_times`` ask for, at times that are not
+            on the grid and that differ from seed to seed:
+            ``Result.ssa_diagnostics["n_output_step_rows"]`` counts them, and
+            ``np.isin(result.time, grid)`` picks the grid's rows. With the
+            same ``seed``, the rows at the grid's times are those of the run
+            without the argument. Where a firing's time is a grid time, as it
+            can be far from time 0, where firing times round onto the grid,
+            two rows share that time.
+
+            The firing ``max_sim_steps`` or ``stop_if`` ends the run at has
+            the one row that end gives it. With ``t_span`` beside
+            ``sample_times`` the firings are still counted from the start of
+            the run, at ``t_span[0]``, and all their rows are in the result,
+            those before the first sample time and after the last too, as in
+            BNG2.pl.
+
+            Each row costs what a grid row costs, 8 bytes a column, and a
+            small N on a long run writes one for every few firings:
+            ``max_sim_steps`` or ``timeout`` bounds such a run.
+
+            ``None`` (default) writes the grid's rows alone. A value must be
+            a whole number, 1 or more: ``run_network`` reads 0 as a step
+            limit that never advances and floors a fraction, and neither
+            reading is taken here. Refused together with a stop condition
+            (:meth:`add_stop_condition`), which is asked at the grid's rows.
+
         Returns
         -------
         Result
@@ -7639,6 +7707,32 @@ class Simulator:
                     "(add_stop_condition): a stop condition is asked at the rows of the "
                     "grid, and a run the cap ends has a last row that is not one of them. "
                     "Call clear_stop_conditions() first, or leave max_sim_steps out.",
+                    code="usage.conflicting_arguments",
+                )
+
+        # Issue #2352 — the firings between two rows an SSA or PSA run writes
+        # at firings, checked before anything changes.
+        step_interval = _check_output_step_interval(output_step_interval)
+        if step_interval is not None:
+            if self._method not in ("ssa", "psa"):
+                raise UsageError(
+                    "output_step_interval is only supported for method='ssa' and "
+                    f"method='psa' (got method='{self._method}'): it writes a row every "
+                    "so many reactions a stochastic run fires."
+                    + (
+                        " For an ODE run, n_points= or sample_times= sets the rows."
+                        if self._method == "ode"
+                        else ""
+                    ),
+                    code="usage.method_unsupported",
+                    remedies=[use_method("ssa")],
+                )
+            if self._stop_conditions:
+                raise UsageError(
+                    "output_step_interval is refused while stop conditions are registered "
+                    "(add_stop_condition): a stop condition is asked at the rows of the "
+                    "grid, and the rows output_step_interval writes are not among them. "
+                    "Call clear_stop_conditions() first, or leave output_step_interval out.",
                     code="usage.conflicting_arguments",
                 )
 
@@ -8020,6 +8114,7 @@ class Simulator:
                     timeout_seconds,
                     max_sim_steps=step_cap,
                     stop_if=stop_text,
+                    output_step_interval=step_interval,
                     **stops,
                 )
             elif self._method == "psa":
@@ -8033,6 +8128,7 @@ class Simulator:
                     timeout_seconds,
                     max_sim_steps=step_cap,
                     stop_if=stop_text,
+                    output_step_interval=step_interval,
                     **stops,
                 )
             elif self._method == "nfsim" or self._method == "rulemonkey":
@@ -8199,6 +8295,7 @@ class Simulator:
             record=record,
             max_sim_steps=step_cap,
             stop_if=stop_text,
+            output_step_interval=step_interval,
         )
 
         # Issue #553 — the interactive clock moves with the state, here, rather

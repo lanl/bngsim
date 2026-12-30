@@ -395,3 +395,33 @@ compartment whose size moves during the run, where the condition would read
 the species' stored count. `run_batch`, `run_replicates` and
 `parameter_scan` do not take it yet. `Result.rerun(stop_if=...)` reruns with
 another condition, and `stop_if=None` with none.
+
+### Rows at a stochastic run's firings
+
+`run(output_step_interval=N)` has an SSA or PSA run write a row every N
+firings, counted from the start of the run, as BNG2.pl's
+`simulate({output_step_interval=>N})` does (`run_network -I`). In PSA a firing
+is a scaled firing. Each such row is at its firing's time and holds the state
+after it, and they lie between the rows at the grid's times, in time order.
+`Result.ssa_diagnostics["n_output_step_rows"]` counts them, and
+`np.isin(result.time, grid)` picks out the rows at the times of `grid`.
+
+With the same seed, the rows at the grid's times are those of the run without
+the argument. The number of rows is not known before the run, so every array
+of the result has `result.n_times` rows and not `n_points`; each row costs 8
+bytes a column, and a small N on a long run is a large result. `timeout` and
+`max_sim_steps` bound it. An event or a rate rule is not a firing. Far from
+time 0, where firing times round onto the grid, a firing's row can share its
+time with a grid row.
+
+`None`, the default, writes the grid's rows alone. N must be a whole number of
+1 or more: `run_network` floors a fraction, and BNGsim does not. With
+`max_sim_steps` or `stop_if`, the firing the run ends at has its one last row.
+With `sample_times` inside a `t_span`, the firings are counted from the span's
+start and all their rows are in the result, before the first sample time and
+after the last too, as in BNG2.pl.
+The argument is refused while a stop condition is registered
+(`add_stop_condition`, which is asked at the rows of the grid), and
+`run_batch`, `run_replicates` and `parameter_scan` do not take it yet.
+`Result.rerun(output_step_interval=M)` reruns with another interval, and
+`output_step_interval=None` with none.
