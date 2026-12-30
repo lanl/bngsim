@@ -12,6 +12,7 @@ refused, and an exit code for each outcome.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,10 @@ from bngsim import Model, Result, Simulator, StopConditionMet, _cli, _steady_for
 CHAIN = str(examples.path("chain", "sbml"))
 BIRTH_DEATH = str(examples.path("birth_death", "net"))
 SCHLOGL = str(examples.path("schlogl", "sbml"))
+
+#: The nightly sanitizer job's build runs several times slower and sets this, so
+#: that a bound on a command's wall time still tells a hang from a slow build.
+_SCALE = float(os.environ.get("BNGSIM_TEST_TIMEOUT_SCALE", "").strip() or 1)
 
 
 def _bngsim(*args: str, script: str | None = None, cwd=None) -> subprocess.CompletedProcess:
@@ -688,7 +693,7 @@ def test_a_call_past_the_commands_limit_exits_5_and_stops(command, tmp_path):
     assert error["details"]["timeout"] == 0.5
     assert error["details"]["elapsed"] >= 0.5
     assert "--timeout" in error["message"]
-    assert elapsed < 20  # the process ended, the call still running
+    assert elapsed < 20 * _SCALE  # the process ended, the call still running
     text = _bngsim(*args, "--timeout", "0.5")
     assert text.returncode == _cli.EXIT_TIMEOUT and text.stdout == ""
     assert "bngsim: error [run.timeout]" in text.stderr
@@ -697,7 +702,7 @@ def test_a_call_past_the_commands_limit_exits_5_and_stops(command, tmp_path):
 _SLOW_STEADY_STATE = """
 import time, bngsim
 def steady_state(self, **kw):
-    time.sleep(60)
+    time.sleep(300)  # past the bound on the elapsed time, however it is scaled
 bngsim.Simulator.steady_state = steady_state
 """
 
@@ -713,7 +718,7 @@ def test_run_until_and_steady_state_are_bounded_too():
     run = _bngsim("steady-state", CHAIN, "--timeout", "0.5", "--json", script=_SLOW_STEADY_STATE)
     error = _error(run, _cli.EXIT_TIMEOUT, "run.timeout")
     assert error["message"].startswith("steady_state took longer than 0.5 s")
-    assert time.monotonic() - start < 40
+    assert time.monotonic() - start < 40 * _SCALE
 
 
 def test_what_stderr_held_goes_into_the_timeout_error(tmp_path):

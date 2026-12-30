@@ -10,6 +10,7 @@ on every run, and an exit code for each outcome.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 
@@ -20,6 +21,10 @@ from bngsim import Model, Simulator, _cli, examples
 
 CHAIN = str(examples.path("chain", "sbml"))
 BIRTH_DEATH = str(examples.path("birth_death", "net"))
+
+#: The nightly sanitizer job's build runs several times slower and sets this, so
+#: that a bound on a command's wall time still tells a hang from a slow build.
+_SCALE = float(os.environ.get("BNGSIM_TEST_TIMEOUT_SCALE", "").strip() or 1)
 
 
 def _bngsim(*args: str, script: str | None = None) -> subprocess.CompletedProcess:
@@ -462,7 +467,7 @@ def test_replicates_share_the_time_limit():
     elapsed = time.monotonic() - start
     assert run.returncode == _cli.EXIT_TIMEOUT, run.stderr
     assert json.loads(run.stderr)["details"]["timeout"] == pytest.approx(1 / 8)
-    assert elapsed < 30
+    assert elapsed < 30 * _SCALE
     d = _json(_bngsim("run", BIRTH_DEATH, "--method", "ssa", "--t-end", "1", "--replicates", "3",
                       "--timeout", "600", "--json"))  # fmt: skip
     assert d["record"]["run"]["timeout"] == pytest.approx(200.0)

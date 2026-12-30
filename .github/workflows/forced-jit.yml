@@ -42,8 +42,8 @@ name: forced-jit
 # Runner of type hosted even after multiple attempts"): three of the first
 # twelve November nights lost a macOS leg that way. GitHub marks such a run
 # failed, and emails, before anything here can step in. forced-jit-rerun.yml
-# then re-runs the jobs that never started, once, and Report leaves the
-# tracking issue to that attempt (ci/unstarted_jobs.py decides what never
+# then re-runs the jobs that never started, up to three times, and Report leaves
+# the tracking issue to the last attempt (ci/unstarted_jobs.py decides what never
 # started).
 #
 # Scheduled workflows run only from the default branch, and GitHub disables them
@@ -173,33 +173,40 @@ jobs:
     steps:
       # A job GitHub gave no runner ran nothing, so there is no result to report
       # yet: forced-jit-rerun.yml re-runs it once this run ends, and the
-      # re-run's Report reports. So a first attempt whose only missing results
-      # are jobs that never started leaves the tracking issue alone. GitHub
+      # re-run's Report reports. So an attempt before the fourth whose only
+      # missing results are jobs that never started leaves the tracking issue
+      # alone, and the fourth says there which jobs got no runner. GitHub
       # still marks the run failed. When the job listing cannot be read, it
       # reports as it always did; so both steps continue on error, or a failed
       # checkout would skip the report. A person who cancels a run while legs
       # wait for a runner takes this path too, and that run is not re-run: its
       # cancellation is the record.
       - uses: actions/checkout@v4
-        if: github.event_name != 'pull_request' && needs.suite.result != 'success' && github.run_attempt == 1
+        if: github.event_name != 'pull_request' && needs.suite.result != 'success'
         continue-on-error: true
         with:
           sparse-checkout: ci/unstarted_jobs.py
           sparse-checkout-cone-mode: false
       - name: Leave jobs GitHub never started to the re-run
         id: unstarted
-        if: github.event_name != 'pull_request' && needs.suite.result != 'success' && github.run_attempt == 1
+        if: github.event_name != 'pull_request' && needs.suite.result != 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/1/jobs?per_page=100" \
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             | python3 ci/unstarted_jobs.py --prefix "Python suite") || jobs=""
           if [ -n "$jobs" ]; then
             printf '%s\n' "$jobs"
-            echo "::notice::GitHub started no runner for $(printf '%s\n' "$jobs" | wc -l | tr -d ' ') job(s). When this run ends failed, forced-jit-rerun.yml re-runs them once, and that attempt reports."
-            echo "rerun=true" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$jobs" | cut -f2 > unstarted.txt
+            echo "::notice::GitHub started no runner for $(wc -l < unstarted.txt | tr -d ' ') job(s)."
+            case $GITHUB_RUN_ATTEMPT in
+              1 | 2 | 3) # the attempts forced-jit-rerun.yml re-runs
+                echo "When this run ends failed, forced-jit-rerun.yml re-runs them, and a later attempt reports."
+                echo "rerun=true" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
           fi
       - name: Open or update the tracking issue
         if: github.event_name != 'pull_request' && needs.suite.result != 'success' && steps.unstarted.outputs.rerun != 'true'
@@ -213,9 +220,14 @@ jobs:
           {
             echo "Forced-JIT run on \`${GITHUB_SHA::8}\`: $RUN_URL"
             echo
-            echo "- The suite, every model through MIR (\`BNGSIM_CODEGEN_JIT=mir\`): **$RESULT**"
-            echo
-            echo "Each failed job lists its failures at the end of its log, which is also uploaded. A test that cannot pass under a forced JIT for a reason that is not a bug belongs in \`python/tests/_codegen_backend.py\`, with a reason \`conftest.py\` declares (#1217)."
+            if [ -s unstarted.txt ]; then
+              echo "- **Nothing failed, but these jobs have no result.** GitHub gave them no runner in $GITHUB_RUN_ATTEMPT attempts:"
+              sed 's/^/  - /' unstarted.txt
+            else
+              echo "- The suite, every model through MIR (\`BNGSIM_CODEGEN_JIT=mir\`): **$RESULT**"
+              echo
+              echo "Each failed job lists its failures at the end of its log, which is also uploaded. A test that cannot pass under a forced JIT for a reason that is not a bug belongs in \`python/tests/_codegen_backend.py\`, with a reason \`conftest.py\` declares (#1217)."
+            fi
           } > body.md
           num=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" \
             --json number,title --jq "map(select(.title == env.TITLE)) | .[0].number // empty")

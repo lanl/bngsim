@@ -1,0 +1,71 @@
+name: prune caches
+
+# Deletes the Actions caches no run will restore again (ci/prune_caches.py says
+# which), so that the repository stays under GitHub's 10 GB and the workflows
+# that run once a day still find their entry of the day before. Over the limit
+# GitHub drops the entry used least recently, which was always a nightly's:
+# sanitizers and forced-jit compiled everything again every night.
+#
+# After each workflow that saves a ccache entry. An entry is saved in a step that
+# runs when its job ends, so the workflow that saves one cannot prune after it.
+#
+# A workflow_run workflow runs from the default branch, so this file takes
+# effect when it is merged, and a pull request that edits it cannot exercise it.
+# It checks out nothing of the run that started it, a pull request's included.
+
+on:
+  workflow_run:
+    workflows: [python-tests, mir-jit, golden-verify, sanitizers, forced-jit]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: prune-caches
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: Delete the entries no run restores
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # to delete a cache
+      contents: read
+      pull-requests: read # to list the open ones
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ci/prune_caches.py
+          sparse-checkout-cone-mode: false
+      - name: List, choose and delete
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          # The refs before the caches: a pull request opened, or a branch
+          # pushed, between the two listings has only entries saved since, which
+          # the script's grace period keeps. A pull request reopened later starts
+          # from its base branch's entries.
+          gh api --paginate "$api/pulls?state=open&per_page=100" -q '.[].number' > prs.txt
+          gh api --paginate "$api/branches?per_page=100" -q '.[].name' > branches.txt
+          gh api --paginate "$api/actions/caches?per_page=100" -q '.actions_caches[]' > caches.jsonl
+          python3 ci/prune_caches.py caches.jsonl --open-prs prs.txt --branches branches.txt > prune.tsv
+          echo "$(wc -l < caches.jsonl) entries, $(wc -l < prune.tsv) to delete"
+          failed=0
+          while IFS=$'\t' read -r id size why ref key; do
+            echo "$size bytes: $why: $ref $key"
+            # Already gone (GitHub evicted it, or a run before this one deleted
+            # it) is what was wanted.
+            if ! out=$(gh api -X DELETE "$api/actions/caches/$id" 2>&1); then
+              case $out in
+                *"HTTP 404"*) echo "  already gone" ;;
+                *) echo "::warning::could not delete $key: $out"; failed=1 ;;
+              esac
+            fi
+          done < prune.tsv
+          gh api "$api/actions/cache/usage" \
+            -q '"\(.active_caches_size_in_bytes / 1e9 * 100 | round / 100) GB in \(.active_caches_count) entries"'
+          exit "$failed"
