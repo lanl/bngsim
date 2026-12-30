@@ -8976,8 +8976,9 @@ std::vector<double> CvodeSimulator::Impl::stepping_trigger_dtstar(
     }
     const HeldPlan no_plan;
     const std::vector<double> no_branches;
-    HeldColumnsHost host(*this, {run_rtol, run_atol, run_atol_vec}, sens, no_plan, no_branches,
-                         std::move(names), nullptr);
+    const AtolTracking untracked;
+    HeldColumnsHost host(*this, {{run_rtol, run_atol, run_atol_vec, untracked}}, sens, no_plan,
+                         no_branches, std::move(names), nullptr);
     return host.stepping_event_tau(event_idx0, t_evt, run_span, x_minus.data(), columns.data(),
                                    f_minus);
 }
