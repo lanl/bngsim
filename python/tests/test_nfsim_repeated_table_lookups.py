@@ -17,7 +17,8 @@ Two more shapes lose a table the same way, and ran wrong on both engines:
   is written as a parameter of value 0 and no table: the rule never fired.
 
 ``tests/data/nfsim/tfun_two_calls.*``, ``tfun_split_calls.*``,
-``tfun_if_branches.*`` and ``tfun_as_rate.*`` are BNG2.pl 2.9.6's output.
+``tfun_if_branches.*`` and ``tfun_as_rate.*`` are BNG2.pl 2.9.6's output, and
+``tfun_as_seed_amount.*`` is BNG2.pl 2.9.7's.
 RuleMonkey's own refusal of two calls is checked in
 test_rulemonkey_table_expression.py.
 """
@@ -46,6 +47,7 @@ WRITTEN = "<Expression> 2*(__TFUN_VAL__+__TFUN_VAL__) </Expression>"
 
 IF_BRANCHES = DATA / "tfun_if_branches.xml"
 AS_RATE = DATA / "tfun_as_rate.xml"
+AS_AMOUNT = DATA / "tfun_as_seed_amount.xml"
 
 needs_nfsim = pytest.mark.skipif(
     not getattr(bngsim, "HAS_NFSIM", False), reason="NFsim not compiled in"
@@ -250,12 +252,9 @@ def test_a_seed_amount_that_is_a_function_is_refused(tmp_path, backend):
     """BNG2.pl 2.9.7 writes ``A() 2*tfun(...)`` as the function _InitialConc1.
     NFsim stopped with "Could not find parameter", RuleMonkey with an undefined
     symbol."""
-    path = _expression(tmp_path, "2*__TFUN_VAL__")
-    text, n = re.subn(r'(<Species id="S1"[^>]*concentration=)"[^"]*"', r'\1"f"', path.read_text())
-    assert n == 1
-    path.write_text(text)
-    with pytest.raises(ModelError, match="seed species at the value of a function"):
-        refuse_lost_tables(path, backend)
+    for path in (AS_AMOUNT, _unparseable(tmp_path, AS_AMOUNT)):
+        with pytest.raises(ModelError, match=r"value of a function or a table: 'B\(\)'"):
+            refuse_lost_tables(path, backend)
 
 
 def test_rulemonkey_reads_the_type_in_any_case(tmp_path):

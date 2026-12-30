@@ -1698,6 +1698,7 @@ _LOOSE_ATTRIBUTES = r"""((?:[^>"']|"[^"]*"|'[^']*')*)>"""
 _LOOSE_FUNCTION = re.compile(r"<Function\b" + _LOOSE_ATTRIBUTES)
 _LOOSE_EXPRESSION = re.compile(r"<Expression\b[^>]*>(.*?)</Expression\s*>", re.S)
 _LOOSE_PARAMETER = re.compile(r"<Parameter\b" + _LOOSE_ATTRIBUTES)
+_LOOSE_SPECIES = re.compile(r"<Species\b" + _LOOSE_ATTRIBUTES)
 _LOOSE_ATTRIBUTE = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
 
 
@@ -1709,8 +1710,8 @@ def _loose_attributes(text: str) -> dict[str, str]:
 
 
 def _read_loosely(raw: bytes) -> ET.Element:
-    """The functions and parameters of a file Python's parser refuses, read
-    from its text. NFsim's TinyXML takes files that are not well-formed (an
+    """The functions, parameters and seed species of a file Python's parser
+    refuses, read from its text. NFsim's TinyXML takes files that are not well-formed (an
     ``&`` in the model's name, which BNG2.pl writes as it is; an unquoted
     attribute), so the engine may run what Python cannot read."""
     text = _LOOSE_COMMENT.sub("", raw.decode("utf-8", "replace"))
@@ -1727,6 +1728,8 @@ def _read_loosely(raw: bytes) -> ET.Element:
             ET.SubElement(function, "Expression").text = html.unescape(expression.group(1))
     for attributes in _LOOSE_PARAMETER.findall(text):
         ET.SubElement(root, "Parameter", _loose_attributes(attributes))
+    for attributes in _LOOSE_SPECIES.findall(text):
+        ET.SubElement(root, "Species", _loose_attributes(attributes))
     return root
 
 
