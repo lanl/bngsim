@@ -95,6 +95,7 @@ DECLINE_KINDS: dict[str, str] = {
     "no_context": "the model could not provide its functional-Jacobian context",
     "function_cycle": "a rate law's functions refer to each other in a cycle, or nest too deep",
     "written_out": "a rate law written out with its functions is too long, and does not collect",
+    "derivatives_too_long": "the derivatives of the rate laws are too long together",
     "unparsed": "a rate law could not be parsed into sympy",
     "unresolved_symbol": "a symbol survived inlining that is no observable, constant or time",
     # _NONDIFFERENTIABLE_EMITTER_FUNCS is empty today, so nothing records this one.
@@ -3817,6 +3818,29 @@ _FD_NONVIABLE_SPECIES = 20000
 _FD_COSTLY_SPECIES = 2000
 
 
+# The most characters the derivatives of a model's distinct rate laws may hold
+# together under the base budget; past it the model runs on the finite-difference
+# Jacobian. The per-law limit (_INLINE_TEXT_LIMIT) says nothing about the sum: on
+# the held engine BIOMD0000000628's one shared function is just under that limit,
+# and 46 observables in each of its rate laws gave 26 million characters and an
+# 11 MB C function: 12 GB and 34 s to a first result under MIR, 2.4 GB and 24 s
+# under cc, where the finite-difference Jacobian needs 0.3 GB and 2.5 s and takes
+# as many steps.
+# It is the only model past this limit of the 1,286 of BioModels that build, on
+# either engine, and of 1,237 .net files. The next longest are BIOMD0000000505
+# and 506, at 2.5 million.
+# The limit rises with the budget, whether a large model or
+# BNGSIM_JAC_DERIV_BUDGET_S raised it, and goes with it where it is unbounded.
+_DERIVATIVES_TEXT_LIMIT = 5_000_000
+
+
+def _derivatives_text_limit(budget: float | None) -> float:
+    """The characters of derivative text *budget* seconds allow."""
+    if budget is None:
+        return math.inf
+    return _DERIVATIVES_TEXT_LIMIT * max(1.0, budget / _DEFAULT_DERIVATION_BUDGET_S)
+
+
 # GH #90: the sensitivity ∂f/∂p derivation (``_codegen._functional_dfdp_terms``
 # and the derived-parameter chain rules on the same build) gets its own budget,
 # resolved by _sens_derivation_budget_s below. Same base, same slope, same
@@ -4172,9 +4196,10 @@ def _terms_record_material(
     a symbol (``build_per_species_sympy`` and its native twin): elsewhere the
     terms do not read it, and a scan that rebuilds a Model at each compartment
     size reads one record. Of the budget,
-    only whether it is finite, which decides whether the written-out gate runs
-    at all: a derivation that finished under one budget finishes the same under
-    any, and none that a budget cut is kept. Then the code: the codegen key,
+    only the length of derivatives it allows, ``None`` where it is unbounded and
+    the written-out gate does not run at all: a derivation that finished under
+    one budget finishes the same under any that allows as much, and none that a
+    budget cut is kept. Then the code: the codegen key,
     which digests the derivation's modules (``_CODEGEN_SOURCE_MODULES``), and
     SymPy's version. A float is written as ``repr`` writes it, which reads back
     to the same double.
@@ -4186,7 +4211,7 @@ def _terms_record_material(
         "key": _codegen._CODEGEN_CACHE_KEY,
         "sympy": _sympy_version(),
         "python": list(sys.version_info[:2]),
-        "budgeted": budget is not None,
+        "derivatives_limit": None if budget is None else _derivatives_text_limit(budget),
         "reactions": [
             [int(rxn["rxn_idx"]), str(rxn["rate_expr"]), _per_observable(rxn)] for rxn in rxns
         ],
@@ -4246,10 +4271,11 @@ class _TermsRecord:
             and _sympy_version() != "unknown"
         )
 
-    def read(self) -> tuple[_Terms | None, tuple[str, int] | None] | None:
+    def read(self) -> tuple[_Terms | None, tuple[str | None, int] | None] | None:
         """``(all_terms, None)`` for a record of terms, ``(None, (law,
-        length))`` for one of the written-out decline, or ``None`` where there
-        is no record this attach can use.
+        length))`` for one of the written-out decline (law ``None`` where it was
+        the derivatives' length together), or ``None`` where there is no record
+        this attach can use.
 
         A record is a header line, then its content. The header holds the
         version, the full digest of the material (the name holds 16 of its 64
@@ -4274,9 +4300,12 @@ class _TermsRecord:
             payload = json.loads(body)
             if "written_out" in payload:
                 law, length = payload["written_out"]
-                if not isinstance(law, str) or type(length) is not int or length <= 0:
+                if not isinstance(law, str | None) or type(length) is not int or length <= 0:
                     return None
-                outcome: tuple[_Terms | None, tuple[str, int] | None] = (None, (law, length))
+                outcome: tuple[_Terms | None, tuple[str | None, int] | None] = (
+                    None,
+                    (law, length),
+                )
             else:
                 outcome = (_terms_from_json(payload["terms"], payload["exprs"]), None)
         except Exception as e:  # noqa: BLE001 - a record is never worth a failed attach
@@ -4655,6 +4684,8 @@ def attach_functional_jacobian(core) -> bool:
             _decline_written_out(rate_expr, written_out, n_species)
             return False
 
+    text_limit = _derivatives_text_limit(budget)
+    text_length = 0
     cuts_before = _budget_cuts()
     all_terms = []
     processed = 0
@@ -4715,6 +4746,13 @@ def attach_functional_jacobian(core) -> bool:
                     logger.debug("analytical Jacobian: reaction %d declined", rxn["rxn_idx"])
                     return False
                 derived[key] = terms
+                # Once a law, as the codegen prints it, not once a reaction.
+                text_length += sum(len(expr) for _wrt, expr in terms)
+                if text_length > text_limit:
+                    if record is not None and _budget_cuts() == cuts_before:
+                        record.write(written_out=[None, text_length])
+                    _decline_written_out(None, text_length, n_species)
+                    return False
             if has_species_factor:
                 keyed = [(obs_idx[name], expr) for name, expr in terms]
                 all_terms.append((rxn["rxn_idx"], True, keyed))
@@ -4779,16 +4817,27 @@ def attach_functional_jacobian(core) -> bool:
     return _attach_terms(core, all_terms)
 
 
-def _decline_written_out(rate_expr: str, written_out: int, n_species: int) -> None:
+def _decline_written_out(rate_expr: str | None, written_out: int, n_species: int) -> None:
     """Record the issue #1255 decline of a rate law *written_out* characters
-    long written out, and say so as :func:`attach_functional_jacobian` does,
-    whether it measured the law or read the measure from a record."""
-    reason = (
-        f"rate law {_short(rate_expr)} is {written_out:,} characters written out "
-        f"with its functions (past {_INLINE_TEXT_LIMIT:,}), which do not collect "
-        "shorter: its derivative would be as long (set "
-        "BNGSIM_JAC_DERIV_BUDGET_S=inf to derive it anyway)"
-    )
+    long written out, or with *rate_expr* ``None`` the decline of a model whose
+    derivatives reached that length together, and say so as
+    :func:`attach_functional_jacobian` does, whether it measured the length or
+    read it from a record."""
+    if rate_expr is None:
+        kind = "derivatives_too_long"
+        reason = (
+            f"the derivatives of its rate laws came to {written_out:,} characters, "
+            "past the limit, and compiling them would take more time and memory than "
+            "they save (set BNGSIM_JAC_DERIV_BUDGET_S=inf to keep them anyway)"
+        )
+    else:
+        kind = "written_out"
+        reason = (
+            f"rate law {_short(rate_expr)} is {written_out:,} characters written out "
+            f"with its functions (past {_INLINE_TEXT_LIMIT:,}), which do not collect "
+            "shorter: its derivative would be as long (set "
+            "BNGSIM_JAC_DERIV_BUDGET_S=inf to derive it anyway)"
+        )
     if n_species >= _FD_COSTLY_SPECIES:
         # GH #187 option 3, as for the budget below: FD is costly at this size.
         _notices.log(
@@ -4799,7 +4848,7 @@ def _decline_written_out(rate_expr: str, written_out: int, n_species: int) -> No
             reason,
             n_species,
         )
-    _declined(reason, kind="written_out", log=n_species < _FD_COSTLY_SPECIES)
+    _declined(reason, kind=kind, log=n_species < _FD_COSTLY_SPECIES)
 
 
 def _attach_terms(core, all_terms: list) -> bool:
