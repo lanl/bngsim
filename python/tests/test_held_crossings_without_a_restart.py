@@ -325,28 +325,32 @@ def test_the_time_to_the_first_crossing_says_how_often_to_look(tmp_path):
 def test_a_crossing_just_after_the_start_does_not_slow_the_rest_of_the_run(tmp_path):
     """X is over 0 from t = 1e-5 to t = 1, and never again. The time from the start to the first
     crossing stayed one of the two that say how often to look, so each step was read at up to
-    1,000 points: BIOMD0000000401 took 4.1 ms where it takes 0.6."""
+    1,000 points: BIOMD0000000401 took 4.1 ms where it takes 0.6. Here such a run took 6.5 times as
+    long as one that starts over 0, and takes 1.1 times as long now. The two take turns, so that a
+    slow spell of the machine meets both."""
 
-    def least(start: float) -> float:
+    def ready(name: str, start: float):
         model = _net(
             tmp_path,
+            name,
             parameters=["w 40"],
             functions=["dx() 1-2*time()/(1+1e-5)", "dy() w*Zo", "dz() -w*Yo", "p() if(Xo>0,1,0)"],
             species=[f"X() {start!r}", "Y() 1", "Z() 0", "P() 0"],
             reactions=["0 1 dx", "0 2 dy", "0 3 dz", "0 4 p"],
             groups=["Xo 1", "Yo 2", "Zo 3"],
         )
-        sim = _sim(model)
-        times = []
-        for _ in range(4):
-            began = time.process_time()
-            for _ in range(40):  # 0.2 s: the clock of Windows has ticks of 0.016 s
-                model.reset()
-                sim.run(t_span=(0.0, 10.0), n_points=2, rtol=RTOL, atol=ATOL)
-            times.append(time.process_time() - began)
-        return min(times)
+        return model, _sim(model)
 
-    assert least(-1e-5) < 2 * least(1e-5)
+    def spent(model, sim) -> float:
+        began = time.process_time()
+        for _ in range(40):  # 0.2 s: the clock of Windows has ticks of 0.016 s
+            model.reset()
+            sim.run(t_span=(0.0, 10.0), n_points=2, rtol=RTOL, atol=ATOL)
+        return time.process_time() - began
+
+    crosses, over = ready("crosses.net", -1e-5), ready("over.net", 1e-5)
+    times = [(spent(*crosses), spent(*over)) for _ in range(5)]
+    assert min(a for a, _ in times) < 3 * min(b for _, b in times), times
 
 
 @pytest.mark.parametrize("threshold", [0.8, 0.9, 0.95])
