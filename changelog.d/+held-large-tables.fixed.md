@@ -3,4 +3,5 @@
   the model as one `if()` for each point, each inside the one before. A table of
   5,000 points was refused ("ExprTk compilation failed"), and one of 1,000 took 12 s
   to make a `Simulator` of. The piece is now found by halves, so 5,000 points nest 13
-  deep, and a law past 20,000 characters is differentiated from one reading of it, not nine.
+  deep. Making the first `Simulator` of a model takes about 1 s for a table of 1,000
+  points and 9 s for one of 5,000; one of a clone of it takes milliseconds.

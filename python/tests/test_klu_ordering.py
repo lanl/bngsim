@@ -377,6 +377,7 @@ class TestTheKeyword:
         monkeypatch.setenv("BNGSIM_KLU_ORDERING", "metis")
         refused = solve()
         assert refused.converged and refused.klu_ordering == ""
+        assert _steady_form.steady_state(refused)["klu_ordering"] is None
         assert np.array_equal(np.asarray(refused.concentrations), np.asarray(unset.concentrations))
 
     def test_a_rerun_in_the_same_ordering_has_nothing_to_say(self, monkeypatch):
