@@ -179,9 +179,10 @@ def _triangle(reads):
         )
     else:
         slice_ = (
-            point(1e-12, Uniform(31), cols, **T0_ROW),
+            # T0_ROW's columns at rtol 1e-12 are near misses, in the flip table.
+            point(1e-10, Uniform(31), cols, **T0_ROW),
             point(1e-12, Aligned(2), cols, **F.at25("clock", k_clock=8.0)),
-            point(1e-12, Uniform(4), cols, **T0_ROW),
+            point(1e-12, Uniform(4), cols),
             point(1e-10, Aligned(31), cols),
             point(1e-8, Offset(31), cols, w=4.0),
             point(1e-6, Uniform(31), ()),

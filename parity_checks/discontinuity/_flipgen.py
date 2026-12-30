@@ -108,7 +108,7 @@ def generate(records: dict[str, object], cases: dict) -> Generated:
             g.problems.append(f"the record of {name!r} ran with solver options {head['options']}")
     if len(set(builds.values())) > 1:
         g.problems.append(f"the records are of different builds: {builds}")
-    for name, runs in I.RUNS.items():
+    for name in I.RUNS:
         mine = {n: c for n, c in cases.items() if I.set_of(n) == name}
         if not mine:
             continue
@@ -119,7 +119,7 @@ def generate(records: dict[str, object], cases: dict) -> Generated:
         kept = {n: _swept(c) for n, c in mine.items()}
         for n, case in mine.items():
             for key in sorted(kept[n]):
-                _measure(g, key, pts.get(key), runs, key in case.known)
+                _measure(g, key, pts.get(key), I.runs_of(n), key in case.known)
         _check_convergence(g, records[name], mine, kept)
     g.entries = dict(sorted(g.entries.items()))
     return g
@@ -137,7 +137,9 @@ def _measure(g: Generated, key: str, pt: ST.Point | None, runs: int, marked: boo
     """One point's entry, or its problem, or neither."""
     have = 0 if pt is None else pt.n
     if have != runs:
-        g.problems.append(f"{key}: the record holds {have} runs of it, the draw set {runs}")
+        g.problems.append(
+            f"{key}: the record holds {have} runs of it, and the table counts {runs}"
+        )
         return
     if pt.lost:
         g.problems.append(

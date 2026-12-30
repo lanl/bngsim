@@ -14,11 +14,12 @@ PR slice, with their counts.
 
 Every point of every case is run at the committed atol and at ``atol_ratio*(1 +
 d)`` for values of d up to 2.5e-11 in size, which moves the step sequence and
-nothing else: 545 runs of each of #1914's 14 cases, 480 of every other. A point
-is here if it passed on some of those runs and failed on others, or passed them
-all but came within 1.5 times its allowance, or within 2 times of it from a
-median at most two thirds of that, so that another platform's last digits might
-carry it past. Every other point kept its outcome on every run.
+nothing else: 545 runs of each of #1914's 14 cases, 480 of every other but
+``many_switches_3000``, whose runs take minutes: 24. A point is here if it
+passed on some of those runs and failed on others, or passed them all but came
+within 1.5 times its allowance, or within 2 times of it from a median at most
+two thirds of that, so that another platform's last digits might carry it past.
+Every other point kept its outcome on every run.
 
 The list is what those runs found, not a bound: a point outside it can still
 change outcome on another step sequence. A single new row of these kinds in the
@@ -55,9 +56,21 @@ CASES_1914 = frozenset(
 )
 
 
+#: Cases measured on the first draws of their set only, and how many: a run of
+#: `many_switches_3000` takes 140 s beside eleven others, and its worst ratio is
+#: the same to four digits on every draw, so 480 runs would cost an hour and a
+#: half and tell nothing more.
+FEW_RUNS = {"many_switches_3000": 24}
+
+
 def set_of(case: str) -> str:
     """The draw set a case's points are measured on."""
     return "runs1914_1915" if case in CASES_1914 else "runs1915"
+
+
+def runs_of(case: str) -> int:
+    """How many draws of its set a case's points are measured on."""
+    return FEW_RUNS.get(case, RUNS[set_of(case)])
 
 
 @dataclass(frozen=True)
@@ -95,8 +108,8 @@ KINDS = {
         points=lambda key: key.startswith("gauss_clock") and "rtol=1e-12" in key,
         failures=lambda sig: sig.startswith("tol:d") and sig.split("@")[0].endswith("/dw"),
         why=(
-            "on the runs that failed, the w column came back past its allowance at rtol 1e-12, by "
-            "about twice at most: a solver that takes the narrow pulse in steps of its own "
+            "on the runs that failed, the w column came back past its allowance at rtol 1e-12, at "
+            "up to 3 times it: a solver that takes the narrow pulse in steps of its own "
             "choosing reaches a floor there, AMICI too (G11)"
         ),
     ),

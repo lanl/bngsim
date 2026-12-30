@@ -220,7 +220,9 @@ time: a run that loops and grows can take a machine down within a minute.
 
 | record | points | draws | time |
 |---|---|---|---|
-@@COST@@
+| #1914's 14 cases (`runs1914_1915`) | 3,920 | 545 | 9.1 min |
+| the other 88 cases (`runs1915`) | 17,681 | 480, and 24 of `many_switches_3000` | 1.3 h |
+| the whole suite (`d0`) | 21,601 | 1 | 3 min |
 
 Use 12 workers, not 16: an efficiency core runs slower, and a run near its budget
 could time out there.
@@ -305,9 +307,11 @@ D=parity_checks/discontinuity/discontinuity_draws.py
 ```
 
 #1914's 14 cases are measured on `runs1914_1915` and every other on `runs1915`
-(`_flips_input.CASES_1914`, `RUNS`), which `--cases table` selects. `--check` compares the table the records
-give with the committed one, count by count, and `--write` writes
-`_cases/_flips.py`; edit `_cases/_flips_input.py`, not the table.
+(`_flips_input.CASES_1914`, `RUNS`), which `--cases table` selects. It runs
+`many_switches_3000` on the first 24 draws only (`FEW_RUNS`): a run takes over two
+minutes, and every one gives the same error to four digits. `--check` compares
+the table the records give with the committed one, count by count, and `--write`
+writes `_cases/_flips.py`; edit `_cases/_flips_input.py`, not the table.
 
 From the records, `_flipgen.py` takes every point that passed on some runs and
 failed on others, every point that failed all of them in more than one way, and
@@ -321,7 +325,18 @@ with lost runs or of two builds, one that lacks a point of the sweep, an unmarke
 point that fails every run in one way, a mark that passes on a run, and a
 convergence row of the kept points that fails on a draw.
 
-@@TABLE@@
+The table has 29 entries, of the 885 it had on the engine before #2060:
+
+- **`log_surface`, 19** (`log_code`). Every run is refused where `log(X)` ends, as
+  D8 asks. On up to 28% of the runs at rtol 1e-12, and a few at 1e-10, CVODES gives
+  out just before it, so the error names the solver's stop and not the logarithm.
+- **`gauss_clock`, 3** (`gauss_floor`). The narrow pulse's width column at rtol 1e-12
+  is past its allowance on 43% of the runs, at up to 3 times it. The previous
+  engine and AMICI miss it as well (G11).
+- **`counter_onset_sbml`, 2** (`onset_ulp`). An ulp of the onset's time moves the
+  column there from 0 to 1.7e-3, on 5% of the runs at rtol 1e-6 and 2 of 480 at 1e-8.
+- **Near misses, 5.** They pass every run, and come near their allowance on one:
+  4 of `triangle_clock`'s narrow pulse at rtol 1e-12 and 1 of `abs_pow`'s.
 
 ## AMICI on the suite (#2036)
 

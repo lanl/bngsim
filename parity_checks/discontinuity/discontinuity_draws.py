@@ -115,6 +115,23 @@ def _indices(text: str | None, n: int) -> list[int]:
     return list(range(lo, hi))
 
 
+def _by_draws(args, rows: dict, n: int) -> list[tuple[dict, list[int], int]]:
+    """The rows to run, each part with its draws and the draws per job: all of
+    ``--draws``, but for ``--cases table`` those the flip table counts. A case
+    it counts few of (``FEW_RUNS``) is a slow one, so its jobs are short."""
+    from _cases._flips_input import FEW_RUNS
+
+    every = _indices(args.draws, n)
+    few = FEW_RUNS if args.cases == "table" else {}
+    parts: dict[int, dict] = {}
+    for rid, row in rows.items():
+        parts.setdefault(few.get(row[0].name, n), {})[rid] = row
+    return [
+        (part, [i for i in every if i < runs], args.chunk if runs == n else 2)
+        for runs, part in sorted(parts.items())
+    ]
+
+
 def cmd_record(args) -> int:
     import _draws as D
     from _case import SteadyState
@@ -156,20 +173,21 @@ def cmd_record(args) -> int:
 
         Path(args.dir).mkdir(parents=True, exist_ok=True)
         A.write_coverage(Path(args.dir), cover)
-    out = D.run_record(
-        Path(args.dir),
-        rows,
-        args.set,
-        _indices(args.draws, n),
-        workers=args.workers,
-        chunk=args.chunk,
-        job_gb=args.job_gb,
-        options=options,
-        label=args.label,
-        retry_lost=args.retry_lost,
-        log=lambda msg: print(msg, flush=True),
-    )
-    print(json.dumps(out))
+    for part, indices, chunk in _by_draws(args, rows, n):
+        out = D.run_record(
+            Path(args.dir),
+            part,
+            args.set,
+            indices,
+            workers=args.workers,
+            chunk=chunk,
+            job_gb=args.job_gb,
+            options=options,
+            label=args.label,
+            retry_lost=args.retry_lost,
+            log=lambda msg: print(msg, flush=True),
+        )
+        print(json.dumps(out), flush=True)
     return 0
 
 

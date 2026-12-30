@@ -712,7 +712,7 @@ def test_regeneration_refuses_records_that_do_not_fit(tmp_path, generator):
     f = short / "runs" / "x.jsonl"
     f.write_text("".join(x + "\n" for x in f.read_text().splitlines() if '"i": 9,' not in x))
     g = G.generate({SET: short}, cases)
-    assert any("holds 9 runs of it, the draw set 10" in p for p in g.problems)
+    assert any("holds 9 runs of it, and the table counts 10" in p for p in g.problems)
 
     root = _record(tmp_path / "b", [case], {}, set_name="random:7:9")
     g = G.generate({SET: root}, cases)
@@ -770,7 +770,7 @@ def test_the_committed_table_agrees_with_what_it_was_written_from():
     assert _flips.FLIPS
     for key, (passed, runs, why) in _flips.FLIPS.items():
         case = key.split("|", 1)[0].split("[", 1)[0]
-        assert runs == I.RUNS[I.set_of(case)] and 0 <= passed <= runs, key
+        assert runs == I.runs_of(case) and 0 <= passed <= runs, key
         reason = BY_NAME[case].exclude[key]
         if why in I.KINDS:
             assert passed < runs and I.KINDS[why].points(key), key
@@ -785,6 +785,29 @@ def test_each_set_holds_the_runs_the_table_counts_over():
     assert {name: len(D.draw_set(name)) for name in I.RUNS} == I.RUNS
     assert set(BY_NAME) >= I.CASES_1914
     assert I.set_of("step_time") == "runs1914_1915" and I.set_of("clock_step") == "runs1915"
+    assert set(BY_NAME) >= set(I.FEW_RUNS)
+    assert I.runs_of("step_time") == 545 and I.runs_of("clock_step") == 480
+    assert I.runs_of("many_switches_3000") == 24
+
+
+def test_a_record_of_the_table_runs_the_draws_the_table_counts():
+    import discontinuity_draws as CLI
+
+    def parts(cases, draws=None):
+        args = types.SimpleNamespace(cases=cases, draws=draws, chunk=24)
+        names = ("clock_step", "many_switches_3000")
+        rows = D.select([BY_NAME[n] for n in names], "all")
+        return {
+            row[0].name: (len(indices), indices[-1:], chunk)
+            for part, indices, chunk in CLI._by_draws(args, rows, 480)
+            for row in part.values()
+        }
+
+    every = (480, [479], 24)
+    assert parts("table") == {"clock_step": every, "many_switches_3000": (24, [23], 2)}
+    assert parts("clock_step,many_switches_3000") == dict.fromkeys(parts("table"), every)
+    assert parts("table", "20:40")["many_switches_3000"] == (4, [23], 2)
+    assert parts("table", "24:48")["many_switches_3000"] == (0, [], 2)
 
 
 def test_each_kind_covers_its_own_failures_only():
