@@ -62,7 +62,7 @@ def _text(value, comparison, use, T):
 @pytest.mark.parametrize("comparison", _COMPARISONS)
 @pytest.mark.parametrize("value", sorted(_VALUES))
 def test_it_changes_where_the_value_steps(value, comparison, use):
-    """The default engine reads the comparison as it goes. An early step and a late one:
+    """The previous engine reads the comparison as it goes. An early step and a late one:
     what was read past a missed step depended on which half of the run it was in."""
     for T in (0.3, 1.3):
         text = _text(value, comparison, use, T)

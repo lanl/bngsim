@@ -304,6 +304,7 @@ def test_a_degree_twelve_polynomial_is_solved_quickly():
     np.testing.assert_allclose(t, [(k + 0.7) / 0.3 for k in range(1, 13)], atol=1e-2)
 
 
+@pytest.mark.previous_engine
 def test_too_many_crossings_are_declined_loudly_and_cheaply():
     """sin(1e6*time) over 1e4 has 3e9 crossings: they are counted, not built
     (that took 2 GB at 3e4). Counted past the run's budget of stops, the
@@ -386,6 +387,7 @@ def test_a_crossing_near_time_zero_is_stopped_on_within_its_own_ulps(cond):
         assert 0 < stop - crossing <= 32 * np.spacing(crossing)
 
 
+@pytest.mark.previous_engine
 def test_a_trigger_that_crosses_inside_its_own_rounding_warns(caplog):
     """sin(t) + cos(t) peaks at sqrt(2) and cancels there: within ~1e-9 of each
     crossing it reads true and false by turns, and the event fires as often as

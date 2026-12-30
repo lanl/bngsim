@@ -49,8 +49,8 @@ double held_branch(const std::vector<double> &branches, int slot) {
 // has none or the integrator gave none). With `leaving`, `f` is on the
 // branches an instant leaves, `flipped` at their values before it, which the
 // columns' jump there reads.
-void require_finite_on_branches(const NetworkModel &model, const std::vector<HeldFlip> *flipped,
-                                double t, const double *x, const double *f, const double *fs,
+void require_finite_on_branches(NetworkModel &model, const std::vector<HeldFlip> *flipped, double t,
+                                const double *x, const double *f, const double *fs,
                                 const std::vector<std::string> &columns, bool leaving) {
     const auto n = static_cast<std::size_t>(model.n_species());
     std::size_t bad = n;
@@ -108,6 +108,14 @@ void require_finite_on_branches(const NetworkModel &model, const std::vector<Hel
             << x[bad]
             << ". The held engine refuses it rather than hand it to the integrator: the branch "
                "the model takes there cannot be evaluated at this state.";
+        try {
+            int n_laws = 0;
+            msg << describe_nonfinite_laws(model, t, x, n_laws);
+            if (n_laws > 0 && std::all_of(x, x + n, [](double v) { return std::isfinite(v); }))
+                msg << outside_its_domain();
+        } catch (const std::exception &) {
+            // The refusal stands without them.
+        }
     }
     throw SolverFailure(msg.str(), "branch_not_finite");
 }
@@ -393,7 +401,32 @@ void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
 double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                       const double *x) {
     roots->refresh(model, t, x);
-    return model.evaluator().evaluate(roots->roots[static_cast<std::size_t>(r)].residual_id);
+    const HeldRootRuntime::RootEntry &re = roots->roots[static_cast<std::size_t>(r)];
+    return model.evaluator().evaluate(re.residual_id) - re.lift;
+}
+
+void held_lift_surfaces(const HeldSolver &solver, HeldRootRuntime *roots, double t,
+                        const double *x) {
+    if (roots == nullptr)
+        return;
+    const std::vector<double> nothing(static_cast<std::size_t>(solver.data.model->n_species()));
+    std::vector<int> species;
+    std::vector<double> gx;
+    double gt = 0.0;
+    for (std::size_t r = 0; r < roots->roots.size(); ++r) {
+        double &lift = roots->roots[r].lift;
+        if (!roots->plan->roots[r].fades || lift != 0.0)
+            continue;
+        NetworkModel &model = *solver.data.model;
+        const double g = held_eval_root(model, roots, static_cast<int>(r), t, x);
+        held_eval_root_grad(model, roots, static_cast<int>(r), t, x, species, gx, gt);
+        const double band = held::kHeldRestBand * std::sqrt(static_cast<double>(species.size())) *
+                            held_state_tol_g(solver.tolerances(), nothing.data(), species, gx);
+        // The residual may be the sum's negative: `0 - N`.
+        const double sign = !gx.empty() && gx.front() < 0.0 ? -1.0 : 1.0;
+        if (std::isfinite(band) && sign * g > 2.0 * band)
+            lift = sign * band;
+    }
 }
 
 void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t, const double *x,
@@ -404,7 +437,7 @@ void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t
         return;
     roots->refresh(model, t, x);
     for (std::size_t r = 0; r < nr; ++r)
-        u[r] = model.evaluator().evaluate(roots->roots[r].residual_id);
+        u[r] = model.evaluator().evaluate(roots->roots[r].residual_id) - roots->roots[r].lift;
 }
 
 void held_eval_root_grad(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
@@ -609,8 +642,8 @@ class RestOnSurface {
                   std::vector<double> &branches, double t, double t_prev, double t_end,
                   const double *x)
         : data_(solver.data), model_(*solver.data.model), roots_(roots), branches_(branches),
-          rtol_(solver.rtol), atol_(solver.atol), atol_v_(solver.atol_v), t_(t), t_end_(t_end),
-          horizon_(t_end - t_prev), x_(x), n_(static_cast<std::size_t>(model_.n_species())) {}
+          tol_(solver.tolerances()), t_(t), t_end_(t_end), horizon_(t_end - t_prev), x_(x),
+          n_(static_cast<std::size_t>(model_.n_species())) {}
 
     // Takes up the surface `r`. False where it is none a state can rest on, or its state has not
     // `arrived` there: come within the band of it after it was further off.
@@ -623,6 +656,8 @@ class RestOnSurface {
         }
         if (!root_->reads_state || !root_->has_jump || root_->surface_kind != HeldSurfaceKind::Zero)
             return false;
+        if (roots_->roots[r].lift != 0.0)
+            return false; // what jumps there is below the tolerances
         g_ = held_eval_root(model_, roots_, r_, t_, x_);
         if (!std::isfinite(g_))
             return false;
@@ -632,7 +667,7 @@ class RestOnSurface {
         if (sp_.empty())
             return false;
         band_ = held::kHeldRestBand * std::sqrt(static_cast<double>(sp_.size())) *
-                held_state_tol_g(rtol_, atol_, atol_v_, x_, sp_, gx_);
+                held_state_tol_g(tol_, x_, sp_, gx_);
         if (!(band_ > 0.0) || !std::isfinite(band_))
             return false;
         if (std::fabs(g_) > band_) {
@@ -753,9 +788,10 @@ class RestOnSurface {
         std::vector<double> own_off;
         std::vector<double> far_off;
         if (step != 0.0) {
-            const std::vector<double> x_on = moved_onto(norm2);
-            own_on = flow(x_on.data(), false);
-            far_on = flow(x_on.data(), true);
+            const int side = held_branch_side(*root_, branches_);
+            const bool gone = all_but_gone(side) && all_but_gone(-side);
+            own_on = flow((gone ? shrunk(side) : moved_onto(norm2)).data(), false);
+            far_on = flow((gone ? shrunk(-side) : moved_onto(norm2)).data(), true);
             if (!held::all_finite(own_on) || !held::all_finite(far_on)) {
                 const std::vector<double> x_off = moved_by(step);
                 own_off = flow(x_off.data(), false);
@@ -773,7 +809,7 @@ class RestOnSurface {
             if (!on && !own_off.empty() && std::isfinite(own_off[i]) && std::isfinite(far_off[i]) &&
                 !(std::fabs(std::fabs(own_off[i] - far_off[i]) - size) <= 0.5 * size))
                 continue;
-            const double unit = rtol_ * std::fabs(x_[i]) + (atol_v_.empty() ? atol_ : atol_v_[i]);
+            const double unit = tol_.at(i, x_[i]);
             if (size * horizon_ > unit && size > largest.size)
                 largest = {static_cast<int>(i), size};
         }
@@ -795,6 +831,31 @@ class RestOnSurface {
         return x;
     }
 
+    // Whether all that the residual reads is 0 as far as the tolerances tell, and the surface
+    // goes through 0: `S + I > 0` once both have died out. What is left of S and I is then the
+    // solver's error, of either sign, and `S*I/(S + I)` there is as large as rounding makes it.
+    // One species alone is moved onto the surface, to 0 itself.
+    bool all_but_gone(int side) const {
+        if (sp_.size() < 2)
+            return false;
+        double parts = 0.0;
+        for (std::size_t k = 0; k < sp_.size(); ++k)
+            parts += std::fabs(gx_[k] * x_[static_cast<std::size_t>(sp_[k])]);
+        return parts <= band_ &&
+               side * held_eval_root(model_, roots_, r_, t_, shrunk(side).data()) > 0.0;
+    }
+
+    // The state with what the residual reads next to 0, and with the signs that put it on
+    // `side`. A millionth of what is left is not near enough: its square root is a thousandth.
+    std::vector<double> shrunk(int side) const {
+        std::vector<double> x(x_, x_ + n_);
+        for (std::size_t k = 0; k < sp_.size(); ++k) {
+            double &at = x[static_cast<std::size_t>(sp_[k])];
+            at = std::copysign(1e-60 * at, side * gx_[k]);
+        }
+        return x;
+    }
+
     std::vector<double> moved_by(double step) const {
         std::vector<double> x(x_, x_ + n_);
         for (std::size_t k = 0; k < sp_.size(); ++k)
@@ -806,9 +867,7 @@ class RestOnSurface {
     NetworkModel &model_;
     const HeldRootRuntime *roots_;
     std::vector<double> &branches_;
-    const double rtol_;
-    const double atol_;
-    const std::vector<double> &atol_v_;
+    const held::Tolerances tol_;
     const double t_;
     const double t_end_;
     const double horizon_;
@@ -858,7 +917,7 @@ std::string held_slots_text(const std::vector<int> &slots) {
 [[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots) {
     throw SolverFailure("At t = " + time_text(t) + " the flows on both sides of the surface of " +
                             held_slots_text(slots) +
-                            " point into it, and switches='held' cannot follow the slide along "
+                            " point into it, and the held engine cannot follow the slide along "
                             "it: a rate there has no value on the surface itself, or the surface "
                             "has no gradient, or moves with the switch.",
                         "held_slide");
@@ -893,15 +952,12 @@ std::string held_slots_text(const std::vector<int> &slots) {
                         "branch_not_unique");
 }
 
-double held_state_tol_g(double rtol, double atol, const std::vector<double> &atol_v,
-                        const double *x, const std::vector<int> &species,
-                        const std::vector<double> &gx) {
+double held_state_tol_g(const held::Tolerances &tol, const double *x,
+                        const std::vector<int> &species, const std::vector<double> &gx) {
     double sum_sq = 0.0;
     for (std::size_t k = 0; k < species.size(); ++k) {
         const int j = species[k];
-        const double atj = atol_v.empty() ? atol : atol_v[static_cast<std::size_t>(j)];
-        const double unit = rtol * std::fabs(x[j]) + atj;
-        const double c = std::fabs(gx[k]) * unit;
+        const double c = std::fabs(gx[k]) * tol.at(static_cast<std::size_t>(j), x[j]);
         sum_sq += c * c;
     }
     return std::sqrt(sum_sq);
@@ -915,19 +971,18 @@ double held_rounding_g(const double *x, const std::vector<int> &species,
     return held::kHeldOnToRounding * terms;
 }
 
-double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
-                       const std::vector<double> &atol_v, const double *x,
+double held_root_tol_g(const HeldRoot &root, const held::Tolerances &tol, const double *x,
                        const std::vector<int> &species, const std::vector<double> &gx) {
     if (!root.reads_state || species.empty())
         return 0.0;
-    return held_state_tol_g(rtol, atol, atol_v, x, species, gx);
+    return held_state_tol_g(tol, x, species, gx);
 }
 
 // The time a held run with roots to find sizes CVODE's first step after a
 // restart for: `horizon`, its next scheduled stop or its end, and never a row
 // before it, so the rows asked for do not move its steps (contract G6). Past
 // refuse_a_restart_too_far's gate that step would lose the run: it is sized for
-// `target`, the next row, as today's engine sizes its own, and refused where
+// `target`, the next row, as the previous engine sizes its own, and refused where
 // that is past the gate too.
 double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y, double target,
                               double horizon, double rtol, double atol,

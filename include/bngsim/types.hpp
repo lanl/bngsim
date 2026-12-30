@@ -1537,7 +1537,7 @@ struct SteadyStateOptions {
     // The held engine (src/steady_march.hpp), which marches a held copy with
     // switches and says on which branches its right-hand side is read (issue
     // #2058). CvodeSimulator::steady_state_held sets it for one solve; null
-    // everywhere else, and the solve is then today's.
+    // everywhere else, and the solve then reads each switch live.
     SteadyMarchEngine *march_engine = nullptr;
     // The model that held copy was made from, which says what the copy's
     // switches were written over: its events, and what reads the time. Null

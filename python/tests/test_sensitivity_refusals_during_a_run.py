@@ -54,6 +54,7 @@ def test_the_type_is_a_declared_refusal_and_the_simulation_error_it_was():
     assert "SensitivityRefusedDuringRunError" in bngsim.__all__
 
 
+@pytest.mark.previous_engine
 def test_a_refusal_the_run_reaches_is_raised_by_type_with_its_message():
     """BIOMD0000000285's death triggers are this refusal: the trigger leaves its
     threshold flat, and the time it fires has no derivative."""
@@ -74,10 +75,13 @@ def test_a_batch_row_whose_delay_turns_positive_is_refused_by_type():
         "species X = 0; k = 1; d = 0\nX' = -k*X;\nE: at d after (time > 1): X = 5;\n"
     )
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["k"])
-    with pytest.raises(bngsim.SensitivityRefusedDuringRunError, match="delayed events"):
+    with pytest.raises(
+        bngsim.SensitivityRefusedDuringRunError, match="delayed event sensitivities"
+    ):
         sim.run_batch(params=[{"d": 0.5}], t_span=(0, 3), n_points=4)
 
 
+@pytest.mark.previous_engine
 def test_compute_all_sensitivities_raises_the_refusal_without_retrying_columns(monkeypatch):
     """A refusal that holds for any parameter fails each column alone too, so
     the chunk's refusal is raised as it is, not after a column-by-column retry
@@ -220,6 +224,7 @@ def test_the_refusal_for_the_parameters_asked_is_a_refusal_during_the_run():
     assert "SensitivityRefusedForParametersError" in bngsim.__all__
 
 
+@pytest.mark.previous_engine
 def test_a_refusal_that_turns_on_the_parameters_asked_is_raised_by_type():
     """It was a plain SimulationError, told from a solver failure only by its
     text. The column the condition does not turn on runs."""
@@ -232,6 +237,7 @@ def test_a_refusal_that_turns_on_the_parameters_asked_is_raised_by_type():
     assert _one_instant(sensitivity_params=["u"]).run(**GRID).has_sensitivities
 
 
+@pytest.mark.previous_engine
 def test_compute_all_sensitivities_retries_such_a_chunk_and_reports_it_by_type(monkeypatch):
     """The chunk is retried a column at a time, as an untyped failure was, and
     the columns refused alone are reported as a refusal: by type, with no advice
@@ -254,6 +260,7 @@ def test_compute_all_sensitivities_retries_such_a_chunk_and_reports_it_by_type(m
     assert "loosen" not in text and "CVODES error test" not in text
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("num_processors", [1, 2])
 def test_a_run_batch_row_refused_for_its_parameters_is_named(num_processors):
     """The refusal turns on the row's values, so a scan says which row: at k = 2
@@ -382,7 +389,7 @@ UNTYPED = {"' was found triggered at t=": "GH #205/#910, a fire found and not lo
 # order of a tie changes them or a crossing time has no derivative.
 # 33 with #2054's: a column in a frame at an instant where another switch is
 # the edge of a singular power on the side the frame runs on, and a held
-# restart too close before such an edge, which today's engine refuses too.
+# restart too close before such an edge, which the previous engine refuses too.
 # 34 with #2056's: an event's assigned value not smooth where it is read on the
 # held engine (#915).
 REFUSED_FOR_PARAMETERS = 34

@@ -2756,6 +2756,39 @@ static std::string describe_sensitivity_witness(NetworkModel &model, const NonFi
     return os.str();
 }
 
+// At most this many laws, and species, that are not finite are named: the point is to
+// identify the law, and a model whose whole expression graph has gone nan would otherwise
+// paste thousands of entries into one exception message.
+constexpr int kMaxNamed = 3;
+
+// The expressions that are not finite at (t, y), as " Non-finite there: law() =
+// text -> nan.", or "" where each is; `n_laws` counts them. It reads the model
+// at the state through its evaluator, so its caches are left there.
+std::string describe_nonfinite_laws(NetworkModel &model, double t, const double *y, int &n_laws) {
+    model.update_observables(y);
+    model.evaluate_functions(t);
+    const std::vector<double> &values = model.function_value_cache();
+    const auto fnames = model.function_names();
+    const auto fexprs = model.function_expressions();
+    std::string laws;
+    n_laws = 0;
+    for (std::size_t i = 0; i < values.size() && i < fnames.size(); ++i) {
+        if (std::isfinite(values[i]))
+            continue;
+        if (++n_laws > kMaxNamed)
+            continue;
+        if (!laws.empty())
+            laws += ", ";
+        laws += fnames[i];
+        if (i < fexprs.size() && !fexprs[i].empty())
+            laws += "() = " + fexprs[i];
+        laws += " -> " + diag_number(values[i]);
+    }
+    if (n_laws == 0)
+        return "";
+    return " Non-finite there: " + laws + (n_laws > kMaxNamed ? ", ..." : "") + ".";
+}
+
 // Turn a captured witness (see NonFiniteWitness) into something the user can act
 // on, or "" when there is nothing to say. Two things get named, most direct
 // first: the rate laws that answer non-finite at the witness state, and the
@@ -2775,36 +2808,12 @@ static std::string describe_sensitivity_witness(NetworkModel &model, const NonFi
 static std::string describe_nonfinite_witness(NetworkModel &model, const NonFiniteWitness &w) {
     if (!w.captured || w.y.empty())
         return "";
-    // At most this many of each are named: the point is to identify the law, and
-    // a model whose whole expression graph has gone nan would otherwise paste
-    // thousands of entries into one exception message.
-    constexpr int kMaxNamed = 3;
     try {
         std::ostringstream os;
         os << " " << w.source << " returned a non-finite value at t=" << diag_number(w.t) << ".";
 
-        model.update_observables(w.y.data());
-        model.evaluate_functions(w.t);
-        const std::vector<double> &values = model.function_value_cache();
-        const auto fnames = model.function_names();
-        const auto fexprs = model.function_expressions();
-        std::string laws;
         int n_laws = 0;
-        for (std::size_t i = 0; i < values.size() && i < fnames.size(); ++i) {
-            if (std::isfinite(values[i]))
-                continue;
-            if (++n_laws > kMaxNamed)
-                continue;
-            if (!laws.empty())
-                laws += ", ";
-            laws += fnames[i];
-            if (i < fexprs.size() && !fexprs[i].empty())
-                laws += "() = " + fexprs[i];
-            laws += " -> " + diag_number(values[i]);
-        }
-        if (n_laws > 0) {
-            os << " Non-finite there: " << laws << (n_laws > kMaxNamed ? ", ..." : "") << ".";
-        }
+        os << describe_nonfinite_laws(model, w.t, w.y.data(), n_laws);
 
         const auto species = model.species_names();
 
@@ -2883,11 +2892,7 @@ static std::string describe_nonfinite_witness(NetworkModel &model, const NonFini
                   " p < 1 — which no constraint on S removes. jacobian=\"fd\""
                   " differences the right-hand side instead.";
         } else {
-            os << " bngsim evaluates a rate law literally, so a state outside its"
-                  " domain — a logarithm, a sqrt or a fractional power of a negative"
-                  " value — stays nan, and the corrector cannot converge through"
-                  " one. Constrain the species, or write the law so it is defined"
-                  " there.";
+            os << outside_its_domain();
         }
         return os.str();
     } catch (const std::exception &e) {
@@ -2922,10 +2927,13 @@ static std::string nonfinite_witness_suffix(CvodeUserData &data) {
 // sensitivity column does the same to the step while every rate law stays smooth,
 // when its forcing is unbounded just past the crossing — the case #545 measured,
 // where no value ever goes non-finite and so no witness is left to say anything.
-// "" unless the analytic sensitivity RHS is in use and `t_now` is within a hair of
-// the last restart, or when a sensitivity-RHS witness is about to say it anyway.
+// "" unless this run has sensitivity columns, the analytic sensitivity RHS is in
+// use and `t_now` is within a hair of the last restart, or when a sensitivity-RHS
+// witness is about to say it anyway. The RHS alone does not say that the run has
+// columns: a plain run loads it too, on a Model that a sensitivity run compiled
+// (issue #1996).
 static std::string sensitivity_restart_hint(double t_now, const CvodeUserData &data) {
-    if (data.codegen_sens_fn == nullptr || !std::isfinite(t_now) ||
+    if (data.codegen_sens_fn == nullptr || data.codegen_n_sens == 0 || !std::isfinite(t_now) ||
         !std::isfinite(data.last_restart_t)) {
         return "";
     }
@@ -3310,6 +3318,8 @@ static int cvode_rhs_body(sunrealtype t, N_Vector y, N_Vector ydot, void *user_d
     // that restoring behavior; clamping unconditionally would freeze such a
     // species at a small negative value and make the solve chatter.
     if (rhs_has_nonfinite(data, ydot_ptr)) {
+        if (!data->clamp_retries)
+            return 0;
         const int rc = retry_interpreted_rhs(data, t, y, ydot_ptr);
         // The run integrates f at the retry's state here, and the sensitivity
         // RHS reads its columns there too (issue #1298).
@@ -3477,6 +3487,8 @@ static int cvode_codegen_rhs_body(sunrealtype t, N_Vector y, N_Vector ydot, void
     if (rc != 0)
         return rc; // codegen RHS already signalled (recoverable or fatal)
     if (rhs_has_nonfinite(data, ydot_ptr)) {
+        if (!data->clamp_retries)
+            return 0;
         // Conditional nonnegative-clamp retry, identical rationale to cvode_rhs:
         // byte-identical wherever the RHS is finite, engages only on a genuine
         // non-finite (e.g. pow(conc, 3.98) at a transiently-negative conc).
@@ -3934,6 +3946,8 @@ static int cvode_analytical_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /
     // transiently-negative concentration. Byte-identical otherwise.
     const std::size_t n = static_cast<std::size_t>(model->n_species());
     if (jac_has_nonfinite(jac, n * n)) {
+        if (!data->clamp_retries)
+            return 0;
         auto read_at = [&](double *x) {
             model->fill_dense_analytical_jacobian(static_cast<double>(t), x, jac);
             return read_values(jac, n * n);
@@ -4007,6 +4021,8 @@ static int cvode_codegen_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy
     // memsets the matrix first, so the re-fill on the clamped state overwrites it.
     const std::size_t n = static_cast<std::size_t>(data->model->n_species());
     if (jac_has_nonfinite(jac, n * n)) {
+        if (!data->clamp_retries)
+            return 0;
         auto read_at = [&](double *x) {
             if (data->codegen_jac_fn(static_cast<double>(t), x, jac, &data->codegen_so_data) != 0)
                 return ClampReading::nan_only;
@@ -4217,6 +4233,8 @@ static int cvode_analytical_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy*/,
     // Conditional nonnegative-clamp retry (see jac_has_nonfinite); the sparse fill
     // memsets the nnz value array first, so the re-fill cleanly overwrites it.
     if (jac_has_nonfinite(jac_data, static_cast<std::size_t>(sp.nnz))) {
+        if (!data->clamp_retries)
+            return 0;
         auto read_at = [&](double *x) {
             model->fill_sparse_analytical_jacobian(static_cast<double>(t), x, jac_data);
             return read_values(jac_data, static_cast<std::size_t>(sp.nnz));
@@ -4295,6 +4313,8 @@ static int cvode_codegen_sparse_jac_body(sunrealtype t, N_Vector y, N_Vector /*f
     // Conditional nonnegative-clamp retry (see jac_has_nonfinite); the compiled
     // sparse mirror memsets the nnz value array first.
     if (jac_has_nonfinite(jac_data, static_cast<std::size_t>(sp.nnz))) {
+        if (!data->clamp_retries)
+            return 0;
         auto read_at = [&](double *x) {
             if (data->codegen_jac_sparse_fn(static_cast<double>(t), x, jac_data,
                                             &data->codegen_so_data) != 0)
@@ -7444,11 +7464,7 @@ void CvodeSimulator::Impl::register_roots(void *cvode_mem, SUNContext ctx, int n
         // the warnings go, and they go there. Hard errors still throw via the
         // flag<0 checks. The context (and this logger) is freed when the run's
         // SunContextGuard goes out of scope.
-        SUNLogger logger = nullptr;
-        if (!caller_routes_sundials_warnings() &&
-            SUNContext_GetLogger(ctx, &logger) == SUN_SUCCESS && logger != nullptr) {
-            SUNLogger_SetWarningFilename(logger, bngsim::null_device);
-        }
+        drop_sundials_warnings(ctx);
     }
 }
 
@@ -8963,8 +8979,9 @@ std::vector<double> CvodeSimulator::Impl::stepping_trigger_dtstar(
     }
     const HeldPlan no_plan;
     const std::vector<double> no_branches;
-    HeldColumnsHost host(*this, {run_rtol, run_atol, run_atol_vec}, sens, no_plan, no_branches,
-                         std::move(names), nullptr);
+    const AtolTracking untracked;
+    HeldColumnsHost host(*this, {{run_rtol, run_atol, run_atol_vec, untracked}}, sens, no_plan,
+                         no_branches, std::move(names), nullptr);
     return host.stepping_event_tau(event_idx0, t_evt, run_span, x_minus.data(), columns.data(),
                                    f_minus);
 }
@@ -17620,7 +17637,7 @@ static void require_steppable_ode_span(const TimeSpec &times) {
 // note saying which time to add, where it names a time: a "t=" or "t = " before
 // a number. A message that names none (an unknown jacobian option) is the one
 // the same request gave nearer 0.
-static std::string on_the_runs_clock(const std::string &what, double origin) {
+std::string on_the_runs_clock(const std::string &what, double origin) {
     bool names_a_time = false;
     for (std::size_t i = what.find('t'); i != std::string::npos && !names_a_time;
          i = what.find('t', i + 1)) {
@@ -17756,8 +17773,26 @@ static double span_of(const TimeSpec &times) {
     return (times.sample_times.empty() ? times.t_end : times.sample_times.back()) - times.t_start;
 }
 
-// A time of a far run's own clock, on the clock that was asked for (see run_held).
-static double moved_back(double t, const std::vector<double> &origins) {
+std::vector<double> onto_own_clock(TimeSpec &times) {
+    std::vector<double> origins;
+    times.sample_times = times.output_times();
+    for (double o = ode_elapsed_clock_origin(times); o != 0.0;
+         o = ode_elapsed_clock_origin(times)) {
+        // See run(): a run that keeps moving is a bug in the origin.
+        if (origins.size() == 4096)
+            throw std::logic_error("CvodeSimulator::run_held: a far run was moved 4096 times "
+                                   "onto its own clock without settling; this is a bug in "
+                                   "ode_elapsed_clock_origin");
+        origins.push_back(o);
+        times.t_start -= o;
+        times.t_end -= o;
+        for (double &x : times.sample_times)
+            x -= o;
+    }
+    return origins;
+}
+
+double moved_back(double t, const std::vector<double> &origins) {
     for (auto o = origins.rbegin(); o != origins.rend(); ++o)
         t += *o;
     return t;
@@ -17821,51 +17856,26 @@ Result CvodeSimulator::run_held(const TimeSpec &times, const SolverOptions &opts
     Impl::begin_solver_calls();
     const QuietSolverErrors quiet(opts.quiet_solver_errors);
 
-    // A run far from t = 0 is integrated on its own clock where nothing in it
-    // reads the clock, as run() does (issue #1681): here, a plan with no
-    // instant and no stop on a model whose functions do not read the time.
-    // A plan's instants are on the absolute clock, which such a run keeps,
-    // as run() keeps it for a model that reads it.
-    const bool roots_read_time =
-        std::any_of(plan.roots.begin(), plan.roots.end(),
-                    [](const HeldRoot &r) { return !r.reads_state || r.gt_expr != "0"; });
-    if (const double origin = ode_elapsed_clock_origin(times);
-        origin != 0.0 && plan.instants.empty() && plan.stops.empty() && model.n_events() == 0 &&
-        !model.functions_use_time() && !roots_read_time) {
+    // A run far from t = 0 of a model that reads no time is integrated on its
+    // own clock, as run() does it (issue #1681), and its plan is worked out on
+    // that clock (HeldEngine._own_clock): a counter clock's crossing rounds to
+    // the doubles where it is placed, which are 16 apart at 1e17. A failure's
+    // message gets the note that says so in Python (HeldEngine.run_core).
+    if (plan.elapsed && ode_elapsed_clock_origin(times) != 0.0) {
         const std::vector<double> asked = times.output_times();
         TimeSpec elapsed = times;
-        elapsed.sample_times = asked;
-        std::vector<double> origins;
-        for (double o = origin; o != 0.0; o = ode_elapsed_clock_origin(elapsed)) {
-            // See run(): a run that keeps moving is a bug in the origin.
-            if (origins.size() == 4096)
-                throw std::logic_error("CvodeSimulator::run_held: a far run was moved 4096 "
-                                       "times onto its own clock without settling; this is "
-                                       "a bug in ode_elapsed_clock_origin");
-            origins.push_back(o);
-            elapsed.t_start -= o;
-            elapsed.t_end -= o;
-            for (double &x : elapsed.sample_times)
-                x -= o;
-        }
+        const std::vector<double> origins = onto_own_clock(elapsed);
         const auto back = [&origins](double t) { return moved_back(t, origins); };
-        try {
-            Result result = run_held(elapsed, stops_on_own_clock(opts, asked, origins), plan);
-            // The last row is where a stop condition ended the run, if one did between two rows.
-            for (int i = 0; i < result.n_times(); ++i) {
-                const auto k = static_cast<std::size_t>(i);
-                const double t = result.time()[k];
-                result.set_time(i, t == elapsed.sample_times[k] ? asked[k] : back(t));
-            }
-            model.set_current_time(back(model.current_time()));
-            return result;
-        } catch (const SolverFailure &e) {
-            throw SolverFailure(on_the_runs_clock(e.what(), back(0.0)), e.flag_name());
-        } catch (const std::runtime_error &e) {
-            if (typeid(e) != typeid(std::runtime_error))
-                throw;
-            rethrow_on_the_runs_clock(e, back(0.0));
+        Result result = run_held(elapsed, stops_on_own_clock(opts, asked, origins), plan);
+        // The last row is where a stop condition ended the run, if one did between two rows.
+        for (int i = 0; i < result.n_times(); ++i) {
+            const auto k = static_cast<std::size_t>(i);
+            const double t = result.time()[k];
+            result.set_time(i, t == elapsed.sample_times[k] ? asked[k] : back(t));
         }
+        result.move_one_sided_switches(back);
+        model.set_current_time(back(model.current_time()));
+        return result;
     }
 
     const double rtol = (opts.rtol > 0) ? opts.rtol : impl_->rtol;

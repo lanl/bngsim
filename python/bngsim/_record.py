@@ -165,8 +165,9 @@ class RunCapture(NamedTuple):
     attachment: tuple[bool, ...] = ()
     #: The run's ``record=``: ``"all"``, or ``"species"`` (issue #2164).
     record: str = "all"
-    #: The Simulator's ``switches=``: ``"live"``, today's engine, or
-    #: ``"held"``, the held engine (issue #2052).
+    #: The engine that made the run, as the Simulator's ``switches=`` names it:
+    #: ``"held"``, or ``"live"``, which every run but an ODE one's is (issue
+    #: #2052).
     switches: str = "live"
     #: An SSA or PSA run's ``max_sim_steps=``, the cap on its firings (issue
     #: #2352); ``None`` where none was set.

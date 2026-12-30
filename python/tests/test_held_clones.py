@@ -415,3 +415,23 @@ def test_what_is_kept_holds_no_model_given(tmp_path):
     finally:
         gc.enable()
     _sim(clone).run(**SPAN)
+
+
+def test_a_new_engine_reads_its_model_s_text_once(monkeypatch):
+    """Four parts of it ask for the text, which takes 0.1 s to read on a network of 58,000
+    reactions. Each model asked of is read for itself, and again once the engine is made."""
+    from bngsim import _switch_table
+
+    made = []
+    whole = _switch_table._tables_called
+    monkeypatch.setattr(
+        _switch_table, "_tables_called", lambda text: made.append(text) or whole(text)
+    )
+    text = "species X = 1, Y = 0; k = 1; J: X -> Y; k*X; E: at (time >= {}): X = 2;"
+    models = [bngsim.Model.from_antimony_string(text.format(at)) for at in (1, 2)]
+    for model in models:
+        bngsim.Simulator(model)
+    assert len(made) == 4  # each model's, and its held copy's
+    before = len(made)
+    _switch_table.ModelText.of(models[0])
+    assert len(made) == before + 1

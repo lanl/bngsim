@@ -53,10 +53,10 @@ first _MAX_REACHED ways a rate reaches them.
 
 **On the held engine** (issue #2060) a rate law is read in the held copy
 (``bngsim._held``), where each comparison is a branch slot: a parameter that is
-1 or 0, and changes only at a crossing, where the run starts again and the
-watch with it. A slot is a truth as its comparison is, and ``if(X, a, b)`` has
-one too. A denominator with an ``if`` or a ``max`` in it jumps nowhere between
-two crossings, so it is watched there.
+1 or 0, and changes only at a crossing, where the watch starts again. A slot is
+a truth as its comparison is, and ``if(X, a, b)`` has one too. A denominator
+with an ``if`` or a ``max`` in it jumps nowhere between two crossings, so it is
+watched there.
 
 **What the engine reads.** Each ``N`` and ``D`` is a program for a stack
 machine over the state, the observables, the parameters (their values at

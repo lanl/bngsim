@@ -1,14 +1,14 @@
-From 1b618f739593054df12940ae7829925101ca6de0 Mon Sep 17 00:00:00 2001
+From ce3495db33c1cd738ddc050e02ff5789bec497d6 Mon Sep 17 00:00:00 2001
 From: Bill Hlavacek <hlavacek@lanl.gov>
 Date: Mon, 18 May 2026 10:38:04 -0600
-Subject: [PATCH 03/41] bngsim: don't force universal macOS arch in subprojects
+Subject: [PATCH 03/21] bngsim: don't force universal macOS arch in subprojects
 
 ---
  CMakeLists.txt | 7 ++++++-
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8afc9999..4e6c5400 100644
+index 8afc999..4e6c540 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -1,6 +1,11 @@
@@ -25,5 +25,5 @@ index 8afc9999..4e6c5400 100644
  project(NFsim)
  
 -- 
-2.54.0 (Apple Git-157)
+2.53.0
 

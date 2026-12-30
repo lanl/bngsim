@@ -1,8 +1,9 @@
 """``ci/unstarted_jobs.py``: which forced-jit jobs GitHub never started (#1488).
 
 GitHub sometimes gives a job no runner. The job ends cancelled having run
-nothing, and the run is marked failed. forced-jit-rerun.yml re-runs such a run
-once, and forced-jit.yml's Report leaves the tracking issue to the re-run. Both
+nothing, and the run is marked failed. forced-jit-rerun.yml re-runs such a run up
+to three times, and forced-jit.yml's Report leaves the tracking issue to the last
+attempt, which names the jobs that still got no runner. Both
 ask this script whether a run failed only that way. A wrong "yes" would hide a
 real failure from the tracking issue until the re-run reports it, and re-run a
 real failure. A wrong "no" leaves the night without its macOS result.
@@ -18,7 +19,10 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -231,8 +235,8 @@ def _steps(name: str, job: str) -> list[str]:
 
 
 @pytest.mark.skipif(not WORKFLOWS.is_dir(), reason=".github/workflows is not in this checkout")
-def test_the_rerun_runs_once_and_only_for_a_failed_run_of_its_own():
-    """Without the attempt guard, a re-run that failed would be re-run again;
+def test_the_rerun_is_bounded_and_only_for_a_failed_run_of_its_own():
+    """Without the attempt guard, a re-run that failed would be re-run for ever;
     without the event guard, a pull request's run would be re-run; without the
     conclusion guard, a run a person cancelled would be."""
     text = strip_comments(_text("forced-jit-rerun.yml"))
@@ -240,24 +244,28 @@ def test_the_rerun_runs_once_and_only_for_a_failed_run_of_its_own():
     assert cond, "the rerun job's if: is no longer a folded block"
     for guard in (
         "github.event.workflow_run.conclusion == 'failure'",
-        "github.event.workflow_run.run_attempt == 1",
+        "github.event.workflow_run.run_attempt < 4",
         "github.event.workflow_run.event != 'pull_request'",
     ):
         assert guard in cond.group(1), guard
+    # The jobs of the attempt that failed: the first one's would still show jobs
+    # that never started when a later attempt has a failure of its own.
+    assert "ATTEMPT: ${{ github.event.workflow_run.run_attempt }}" in text
+    assert "/attempts/$ATTEMPT/jobs?" in text
 
 
 @pytest.mark.skipif(not WORKFLOWS.is_dir(), reason=".github/workflows is not in this checkout")
-def test_report_holds_the_issue_only_on_a_first_attempt_and_never_loses_it():
-    """Report leaves the tracking issue to the re-run only on a first attempt
-    (the re-run's own Report must report), never on a pull request, and the
+def test_report_decides_on_every_attempt_and_never_loses_the_issue():
+    """Report asks on every attempt which jobs never started, to hold the issue
+    for a re-run or to name them, never on a pull request, and the
     steps that decide it cannot fail the job: a failed checkout would skip the
     issue step, whose condition carries an implicit success()."""
     steps = _steps("forced-jit.yml", "report")
     deciding = [s for s in steps if "ci/unstarted_jobs.py" in s]
     assert len(deciding) == 2  # the sparse checkout and the step that runs it
     for step in deciding:
-        assert "github.run_attempt == 1" in step
         assert "github.event_name != 'pull_request'" in step
+        assert "run_attempt" not in step.split("run: |")[0]
         assert "continue-on-error: true" in step
     gated = [s for s in steps if s.startswith(("name: Open or update", "name: Fail the run"))]
     assert len(gated) == 2
@@ -294,3 +302,64 @@ def test_the_fallback_comment_and_the_hold_are_wired_up():
     assert len(hold) == 1
     assert re.search(r"^        id: unstarted$", hold[0], re.M)
     assert 'echo "rerun=true" >> "$GITHUB_OUTPUT"' in hold[0]
+
+
+def _script(step: str) -> str:
+    """The shell text of a step's ``run: |``."""
+    return textwrap.dedent(step.split("run: |\n", 1)[1])
+
+
+@pytest.mark.skipif(not WORKFLOWS.is_dir(), reason=".github/workflows is not in this checkout")
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None,
+    reason="POSIX-specific: the workflow's steps run under bash",
+)
+@pytest.mark.parametrize(
+    ("attempt", "conclusion", "held", "said"),
+    [
+        (1, "cancelled", True, None),
+        (3, "cancelled", True, None),
+        (4, "cancelled", False, "gave them no runner in 4 attempts:\n  - " + SUITE + "macos-15"),
+        (1, "failure", False, "**failure**"),
+        (4, "failure", False, "**failure**"),
+    ],
+)
+def test_report_holds_until_the_last_attempt_then_names_the_jobs(
+    tmp_path, attempt, conclusion, held, said
+):
+    """The steps' own shell, with a ``gh`` that lists one leg and keeps the comment.
+    The re-run stops at the same attempt: below it a held issue is reported by the
+    next attempt, and at it by this one."""
+    started = {} if conclusion == "cancelled" else {"runner_id": 7, "steps": [{"name": "x"}]}
+    job = {"id": 1, "name": SUITE + "macos-15", "conclusion": conclusion, **started}
+    (tmp_path / "jobs.json").write_text(json.dumps({"total_count": 1, "jobs": [job]}))
+    (tmp_path / "ci").mkdir()
+    shutil.copy(SCRIPT, tmp_path / "ci")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        '#!/bin/sh\ncase "$1 $2" in\n'
+        f'  "api repos/o/r/actions/runs/9/attempts/{attempt}/"*) cat jobs.json;;\n'
+        '  "issue list") echo 5;;\n  "issue comment") cp body.md said.md;;\n  *) exit 1;;\nesac\n'
+    )
+    gh.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "9",
+        "GITHUB_RUN_ATTEMPT": str(attempt),
+        "GITHUB_SHA": "0123456789",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "RESULT": conclusion,
+        "RUN_URL": "https://example.invalid",
+        "TITLE": "t",
+    }
+    steps = _steps("forced-jit.yml", "report")
+    (hold,) = (s for s in steps if "--prefix" in s)
+    (tell,) = (s for s in steps if s.startswith("name: Open or update"))
+    (tmp_path / "output").touch()
+    subprocess.run(["bash", "-c", _script(hold)], cwd=tmp_path, env=env, check=True)
+    assert ("rerun=true" in (tmp_path / "output").read_text()) is held
+    if held:
+        return
+    subprocess.run(["bash", "-c", _script(tell)], cwd=tmp_path, env=env, check=True)
+    assert said in (tmp_path / "said.md").read_text()

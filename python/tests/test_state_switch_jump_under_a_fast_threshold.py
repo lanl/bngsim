@@ -873,6 +873,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("gap", [-30, 17, 30, 44, 48])
 def test_two_jumps_of_one_rate_law_a_few_ulp_apart_are_still_refused(tmp_path, gap):
     """Control. Two thresholds 17 to 48 ulp of B apart, each with a jump under

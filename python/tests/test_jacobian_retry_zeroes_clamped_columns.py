@@ -197,6 +197,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine
 @pytest.mark.skipif(_CC is None, reason="no C compiler on PATH")
 @pytest.mark.parametrize("method", ["staggered", "simultaneous"])
 def test_a_sensitivity_run_on_difference_quotients_zeroes_them_too(method, tmp_path):

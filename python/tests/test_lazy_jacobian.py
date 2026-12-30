@@ -29,6 +29,7 @@ import bngsim
 import bngsim._codegen as _codegen
 import bngsim._jacobian as _jacobian
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -108,6 +109,7 @@ def test_load_path_imports_no_sympy():
 # ─── First ODE solve derives once, bit-identically ───────────────────────────
 
 
+@pytest.mark.previous_engine
 def test_first_ode_setup_derives_once():
     m = _functional_model()
     sim = bngsim.Simulator(m, method="ode")
@@ -184,6 +186,7 @@ def test_prepare_is_idempotent():
     assert m._jac_derive_sec == first
 
 
+@pytest.mark.previous_engine
 def test_fd_fallback_does_not_retry(monkeypatch):
     """A model whose derivation falls back to FD (here: forced off) must not
     re-run the attempt on the next solve — the sentinel, not
@@ -208,6 +211,7 @@ def test_fd_fallback_does_not_retry(monkeypatch):
 # ─── Clone carries the warmed Jacobian ───────────────────────────────────────
 
 
+@pytest.mark.previous_engine
 def test_clone_after_warm_carries_jacobian(monkeypatch):
     parent = _functional_model()
     parent.prepare_analytical_jacobian()
@@ -250,6 +254,7 @@ def test_a_clone_compiles_the_terms_when_it_reads_them():
         assert len(copy._core._compiled_expressions()) == cold + n_terms
 
 
+@pytest.mark.previous_engine
 def test_clone_of_cold_parent_derives_per_clone():
     """Documented cost: a clone of an UN-warmed parent inherits the unattempted
     sentinel and derives on its own first solve (hence warm-before-clone)."""
@@ -288,6 +293,7 @@ def test_from_net_eager_defer_false(data_dir):
 # ─── ≥256-species auto-codegen ordering (relocated to ODE-solve setup) ────────
 
 
+@pytest.mark.previous_engine
 def test_auto_codegen_runs_after_attach(monkeypatch):
     """The relocated large-model auto-codegen fires at ODE-solve setup, ordered
     AFTER the Jacobian attach — so the codegen emitter sees a complete analytical

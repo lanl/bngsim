@@ -603,22 +603,11 @@ code differs between the two, so a Simulator checks when a sensitivity run
 starts and rebuilds the code if needed. You can keep the Simulator, the model
 and its clones across such a write.
 
-The code also depends on whether each clock condition in a rate law resolves
-to a switch time at the current values. If a write moves a parameter to where
-one does not (`time >= sqrt(E)` at `E = 0`), the next run rebuilds and is
-refused as a freshly loaded model would be. After a write back, the
-Simulator builds the analytic code again at its next run.
 `has_analytic_sens_rhs` describes the code in hand, so it changes only at the
-next run. A Simulator first built where a condition does not resolve stays on
-the [fallback](#the-fallback-difference-quotient), as does any later Simulator
-on that model or a clone. A Simulator on a freshly loaded model gets the
-analytic code.
+next run.
 
 In `run_batch`, a row that pins or re-attaches a derived parameter a requested
-column runs through gets its own code, built before any row starts. A row at
-whose values a switch time does not resolve is refused with
-`SensitivityUnsupportedError`. Make such a write with `set_param` before the
-batch, or run that row with `set_params` and `run()`.
+column runs through gets its own code, built before any row starts.
 
 ## Rate laws that switch at a time
 
@@ -676,25 +665,33 @@ x_idx = model.species_names.index("X()")
 
 sim = bngsim.Simulator(model, sensitivity_params=["sigma", "k"])
 res = sim.run(t_span=(0, 10), n_points=101)
-res.sensitivities[:, x_idx, 0]   # ∂X/∂sigma: exactly 0 before t* = 4, −k = −2 after
+res.sensitivities[:, x_idx, 0]   # ∂X/∂sigma: 0 before t* = 4, −k = −2 after
 ```
 
-A model with `if()` conditions but no fitted switch time is not affected: it
-steps exactly as it would without sensitivities.
+### Conditions with a slope
 
-### Conditions BNGsim can solve for a crossing
+Every condition that a run can follow ([Rate laws that
+switch](solvers.md#rate-laws-that-switch)) can be differentiated too, wherever its
+crossing time has a derivative. It may be on `time` or on a counter species, and it
+may be the condition of an `if()` or a comparison used as a number, such as
+`k*(t > sigma)`.
 
-| Condition | Example | Notes |
-|---|---|---|
-| Linear in the clock | `t >= sigma` | The common case. |
-| A power of the clock | `t^3 >= thresh` | Any degree. It crosses once. |
-| A quadratic in the clock | `a*t^2 + b*t >= c` | Both crossings are handled. A general polynomial of degree 3 or more is declined. |
-| A repeating schedule | `rem(t, P) >= d` | A dosing schedule. SBML's `rem` truncates, as MathML defines it. Over an offset clock, `rem(t - t0, P)` is negative before `t0` and is not read as a schedule; a sensitivity run of it is refused by name. |
-| libSBML's expansion of `rem()` | `if(sign(a)!=sign(b), …)` | Read as the same schedule, so the gradient does not depend on which tool wrote the SBML. |
-| A comparison used as a guard | `(t < 0) == 0` | Read as the equivalent boolean. |
-| A threshold chosen by clock guards | `t > if(t<365, d_2021, if(t<730, 365+d_2022, …))` | Each branch crosses only where its threshold falls inside its own range of the clock. |
+| Condition | Example |
+|---|---|
+| Linear in the clock | `t >= sigma` |
+| A power or a polynomial of the clock | `t^3 >= thresh`, `a*t^2 + b*t >= c` |
+| A repeating schedule | `t % P < d`, `rem(t - t0, P) < d`, `floor(t/P)` |
+| A window | `abs(t - t0) < w`, `exp(-((t - t0)/w)^2) > h` |
+| A threshold that another condition chooses | `t > if(t<365, d_2021, 365+d_2022)` |
+| One with no closed form | `t - e*sin(t) > M` |
 
-A crossing time that comes out complex is treated as one that never happens.
+Where a crossing time has no derivative in a parameter, the column of that parameter
+is refused, and the others can be run without it. `t >= sqrt(E)` at `E = 0` is an
+example.
+
+A condition on parameters alone, such as `if(n > 1, kb, 0)`, is read at the values you
+give. At `n = 1` the result jumps as `n` changes, and the column of `n` does not show
+that.
 
 ### Derived switch times
 
@@ -703,60 +700,19 @@ A threshold built from other parameters is chain-ruled to the primaries. With
 crossings and `t_delta2` only at `tau1`. A threshold the run never reaches
 gives a zero column.
 
-### Two switches at the same instant
+### A delay of zero, and other switch times that fall together
 
-Each crossing is charged only its own jump, so two crossings at the same
-instant do not merge into one doubled jump. Crossings within 64 ulp of each
-other count as one instant, because that is how far BNGsim nudges the clock to
-read the two branches. Crossings further apart, however close, are
-handled one after the other. The same holds for a crossing just after an
-output time, an event or the start of the run.
+Two switches can fall on the same instant. Each is charged only its own jump, and where
+their order makes no difference, each column is an ordinary derivative.
+`if(t >= c, k1, 0) + if(t >= e, k2, 0)` at `c = e` is an example.
 
-BNGsim tells two crossings on one instant apart by a parameter that only one
-of them reads. One crossing may have no such parameter. With
-`sigma = t0 + t_delta` and `t_delta = 0` (where a bounded optimizer puts a
-parameter that wants to be smaller), the `t0` column takes the instant's whole
-jump and the `t_delta` column takes `sigma`'s jump alone. Two or more
-crossings with no parameter of their own cannot be told apart, and the run is
-refused.
+Where the order matters, the solution has a kink: its slope for a longer delay is one
+number, and its slope for a shorter one is another. The usual case is a delay that is a
+fitted parameter with a lower bound of 0. At 0, the switch it moves falls on the switch,
+the event or the start of the run that it is counted from.
 
-When a rate law combines the two crossings, such as `U()*Lambda()` with one
-gate at `t0` and the other at `sigma`, the run sits on a kink in `t_delta`.
-BNGsim then gives the one-sided derivative in the direction that delays
-`sigma` past `t0`, raises `bngsim.OneSidedSensitivityWarning` naming the
-parameter and the direction, and lists it in `result.one_sided_sensitivities`.
-BNGsim cannot see your bounds: with `sigma = t0 - t_delta` that direction is
-`t_delta` decreasing, which is infeasible at `t_delta >= 0`. The derivative in
-the other direction is not computed.
-
-This applies only to a pair of crossings on one clock, one of which has no
-parameter of its own, within half that nudge of each other:
-`32·eps·max(|t|, 1)`. These are refused:
-
-- two combined crossings that each have a parameter of their own and are equal
-  in value;
-- a third crossing on the instant of such a pair;
-- such a pair on two clocks;
-- such a pair that is further apart than half the nudge but agrees to about
-  twelve digits (`t_delta = 1e-12`). Its merged jump would leave one crossing
-  out, or the run is near a kink rather than on it;
-- a crossing read after the other whose rate goes to zero at a window's edge,
-  as a power does;
-- an instant with a left-over crossing, in a model that also has a rate law
-  that opens as a power singular at its switch, such as `k*(t - sigma)^0.2`.
-
-A species near steady state whose production reads the bumped parameter can
-also be refused here, even though its reading is a true jump.
-
-### A delay of zero, and other switch times that fall together, on `switches="held"`
-
-A delay is often a fitted parameter with a lower bound of 0. At 0, the switch it
-moves falls on the switch, the event or the start of the run that it is counted
-from. The solution then has a kink: its slope for a longer delay is one number, and
-its slope for a shorter one is another.
-
-`Simulator(model, switches="held")` always returns the slope for the parameter
-*increasing*. It raises `bngsim.OneSidedSensitivityWarning` and lists the column in
+BNGsim returns the slope for the parameter *increasing*. It raises
+`bngsim.OneSidedSensitivityWarning` and lists the column in
 `result.one_sided_sensitivities`. That is the side a fit can use where a delay is on
 its lower bound of 0. Where a parameter is on its *upper* bound, a step can only go
 the other way, and the slope returned is not the one for that step. A column whose
@@ -774,11 +730,6 @@ It does this where:
 - a switch time falls where two runs meet, with `carry_sensitivities=True`, and you
   gave a dose or changed a parameter between the two.
 
-**Today's engine gives no warning in the last three cases.** It returns 0 in the first
-two of them, and the slope for a shorter delay in the last. If a fitted switch time can
-reach one of these places, use `switches="held"`, or keep its bound a little away from
-that value.
-
 Four things to know when you read the result:
 
 - Each run lists what it met itself. If you run a protocol in parts, with
@@ -795,7 +746,7 @@ Four things to know when you read the result:
   exactly `dur` long and you set the counter back to 0 between runs. Keep `dur` a little
   away from the length of the run there.
 
-These are refused by name on `switches="held"`:
+These are refused by name:
 
 - a switch time that falls on a crossing of the state, or on another event, where the
   parameter parts the two and the order matters;
@@ -814,12 +765,9 @@ the state, the run's own error can put the two in the wrong order. The species a
 affected by more than that error. The sensitivities can be, where the order matters:
 the slope is then the one for the wrong order.
 
-- `switches="held"` refuses such a column where it can tell that the order is in
-  doubt, but it cannot always tell. In our tests, at `rtol` of 5e-7 or looser, some
-  crossings less than about 2e-5 time units apart were taken in the wrong order with
-  no message.
-- Today's engine repeats the run at a tighter tolerance where two crossings are that
-  close, and refuses the columns if the order is not confirmed.
+BNGsim refuses such a column where it can tell that the order is in doubt, but it
+cannot always tell. In our tests, at `rtol` of 5e-7 or looser, some crossings less than
+about 2e-5 time units apart were taken in the wrong order with no message.
 
 The remedy is a tighter tolerance. The cases we know of all come out in the right
 order at `rtol=1e-8`. If two crossings in your model may fall this close together,
@@ -828,77 +776,17 @@ changes by much more than the tolerance is a sign of a wrong order.
 
 ### An event at the same time as a switch
 
-An event at the same fitted time as a switch, such as a dose at `tau` beside
-`piecewise(k*X, time >= tau, 0)`, works: the two jumps combine. The switch can
-be on `time` or on a counter.
+An event can fall at the same fitted time as a switch, such as a dose at `tau` beside
+`if(time >= tau, k*X, 0)`. The two jumps combine, and the columns are right.
 
-If a requested parameter moves one and not the other, the order matters. Where
-the event changes what the switched rate law contributes, the derivative does
-not exist. BNGsim checks whether the event and the switch commute, and
-refuses the run where they do not. A bolus beside an infusion that starts at
-the same time commutes and runs. A reset of `X` at `tau = 3` beside
-`piecewise(k*X, time >= 3, 0)` does not.
+If a requested parameter moves one and not the other, their order can matter. BNGsim
+checks whether it does:
 
-Several switches can share the event's instant. If they all move with the
-event, that is one crossing and it runs. If not, the event must commute with
-the instant as a whole and with each fitted switch alone. A switch within a
-few hundred ulp of an event is checked too, so a pair that does not commute is
-refused a little before the two times meet.
-
-These cases are not detected and return a number:
-
-- a `floor` step on a fitted switch;
-- a state-dependent switch that crosses within the integration tolerance of an
-  event, or on the instant of a time switch;
-- two time switches of one rate law on one instant, with no event;
-- a fixed condition written so that rounding moves it more than a few hundred
-  ulp, such as `time + 3000 >= 3003`;
-- a parameter that moves an event by less than 1e-9 of its time per unit
-  relative change, which counts as not moving it.
-
-### Landing on the crossing
-
-BNGsim registers each switch time as a stop, so the solver lands on it and
-restarts on the far side. This is done for every model with such a switch,
-with or without sensitivities, because stepping over a discontinuity is not
-correct. It covers rate laws that switch on `time` and on a counter species.
-A counter is landed exactly on its threshold.
-
-An event trigger is covered too when it reads `time`, or a counter species that
-advances at a rate of 1. That includes a trigger with no formula for its times,
-such as `floor((time % 24)/6) >= 2`: the run ends a step just past each change
-of it, so the event fires whatever the output rows. A counter that advances at
-another rate gets no such stops, with or without sensitivities.
-
-A crossing that depends on the state, such as `time() >= 4*S`, cannot be
-placed before the run. Instead, each state comparison in a rate law's `if()`
-is a root the solver looks for in every run, and so is a comparison used as a
-number, such as `k*(X > 1)`. A run without sensitivities restarts there but
-applies no jump. The state must clearly cross the
-threshold: a trajectory that only creeps up to it, or settles beside it, may
-cross within the solver's error and is stepped over. A window narrower than
-the tolerance can resolve is not guaranteed to be seen.
-
-A slow approach can pin a run on the threshold. When that happens for a whole
-batch of steps, and the flow would have crossed by then, BNGsim moves the
-state a few ulp across and restarts. How late the crossing is depends on how
-slow the approach is and on `max_steps`. A state that slides along the
-threshold, with both branches pointing into it, is not moved, and neither is
-one that stops just short. This applies to `.net` models. A `piecewise`
-condition on a species in an SBML model is not a state switch in a plain run,
-and such a run can still stall.
-
-A window written as one comparison of a lone `abs()`, or of a lone square,
-such as `abs(X - 5) < 0.01` or `(X - 5)^2 < 0.0001`, is rooted at its two
-edges, `X - 5 = ±0.01`, so it is not missed. A sensitivity run applies the
-jump for the square. `abs()` has no analytic derivative, so for it the run
-uses the [fallback](#the-fallback-difference-quotient), and refuses the model
-where the state or a requested parameter moves the run across an edge. An
-SBML event trigger written this way, directly or through a function
-definition such as `near(X, 5, 0.01)`, is rooted at its edges too. Not
-covered: the same window written another way (`pow(X - 5, 2)` in a `.net`
-model, `2*abs(X - 5) < 0.02`, or `(X - 5)^2 < w` with a non-numeric bound),
-and `steady_state()`.
+- A dose beside an infusion that starts at the same time gives the same result in
+  either order, and runs.
+- A reset of `X` at `tau = 3` beside `if(time >= 3, k*X, 0)` does not. The solution has
+  no derivative in `tau` there, and the column of `tau` is refused. The other columns
+  can be run without it.
 
 ### A rate that rises from zero at the crossing
 
@@ -906,7 +794,7 @@ A switch need not jump. A pulse such as `k0 + k1*s^(a-1)*(1-s)`, over a window
 `s = (t - on)/D`, rises continuously from its onset for any `a > 1`. But its
 derivative with respect to `on` goes as `s^(a-2)`, which is unbounded at the
 onset for `1 < a < 2`. The sensitivity stays finite, but the plain column
-cannot be integrated accurately there: it fails, stalls or ends up wrong.
+cannot be integrated accurately there.
 
 So past such a crossing BNGsim integrates a shifted column, `V = S + c·f`,
 where `c = ∂t*/∂on`. The singular terms cancel in `V`, which is as smooth as
@@ -922,125 +810,85 @@ assigns cannot be judged and is taken to be singular. An exponent chosen by a
 condition is checked value by value, up to 64 values. A logistic onset,
 `1/(1+exp(-k*(t-on)))`, never reaches 0 and is not affected.
 
-The shifted column is used when the run has the analytic sensitivity code
-(`sim.has_analytic_sens_rhs`), the model has no events (a state switch or an
-SBML discontinuity trigger does not count as one), and the crossing moves
-at the shift BNGsim derived from the power's base (`t - on` moves at
-`c = 1`). It covers every rate that reads a counter clock, and a derived onset
-such as `on = lam*1.0` gets its own shifted column.
+Some columns of the parameters that move such an edge are refused:
 
-These are refused:
-
-- a restart within about 7e-10 of such an edge;
-- another rate-law condition that crosses on the edge itself;
-- a model with an event, for every crossing where the column would have needed
-  `V`;
+- in a model with an event, every column that needs `V`;
 - a column that moves the counter clock itself (its starting value, its rate
   constant or its initial-condition axis) in a model with a singular power of
-  that counter and a condition in some rate law. This holds whether or not the
-  run reaches the power's zero. It includes the counter's rate constant, which
-  `compute_all_sensitivities()` asks for by default, so leave it out. A
-  counter that no such power reads keeps its columns;
-- a column whose parameter moves such an edge at a rate that is not constant,
+  that counter and a condition in some rate law. It includes the counter's rate
+  constant, which `compute_all_sensitivities()` asks for by default, so leave it
+  out;
+- a column whose parameter moves the edge at a rate that is not constant,
   such as `wb` in an onset `on/(wb - wa)`, `r` in `s = (t - on)*r`, or the
   width under a power whose base is not linear in time, `(1 - s^2)^(a-1)`.
-  Where the power's base reads a species, the column of every parameter, and
-  of every `sensitivity_ic` species, is checked. A parameter in the base that
-  does not move its zero, `kk` in `(kk*(1 - s))^(a-1)`, keeps its column;
-- a column that needed `V` in a model where BNGsim could not derive it.
+  A parameter in the base that does not move its zero, `kk` in
+  `(kk*(1 - s))^(a-1)`, keeps its column;
+- where two such edges fall on one instant, a column that moves one of them and
+  not the other;
+- where a run restarts within about 7e-10 before such an edge, a column that moves
+  the edge.
 
-The counter's own columns are also refused for a negative exponent where the
-base is 0 at a condition the same rate law has on that counter: `(1 - s)^(a - 1)`
-with `a < 1` in a law that closes at `s < 1`. A condition that is not linear
-in the counter, reads the state, is chosen through a selection, or names the
-counter another way is assumed to be on the zero. A gate just short of a
-strong pole is not refused, and its accuracy depends on the tolerance.
-
-Without the analytic code, or at a crossing that moves at another rate, the
-plain column meets the singular term. If the run fails at the onset, the error
-names the column and `∂f/∂on`. To avoid it, use an exponent of 2 or more, or
-leave the onset parameter out of `sensitivity_params`.
-`BNGSIM_SENS_COMOVING=0` keeps every column plain, for comparison; a column
-refused for lack of `V` is still refused.
+A rate that is *infinite* at its onset, such as a drug release
+`(t - on)^(b-1)` with `b < 1`, runs, and so do the columns of its other
+parameters. The column of `on` is refused. A release with `b` under about 0.1, or
+under 0.2 to 0.3 with sensitivities, is too steep to follow and is refused.
 
 ## Rate laws that switch on the state
 
-A condition whose crossing time depends on the state, such as `if(X < 1, …)`
-or a window `(X > lo) && (X < hi)`, is supported. Each comparison is a root,
-and the jump `(f⁻ − f⁺)·dt*/dθ` is applied where it crosses. A crossing where
-the rate law is continuous, such as a clamp whose live branch is 0 at the
-threshold, needs no jump. BNGsim decides that from the reactions whose rate
-laws read the condition. Conjunctions and negations are split into their
-comparisons.
-
-On the analytic path, a parameter that both sets a switch time and acts inside
-a branch gets both terms. The analytic path declines a comparison outside any
-`if()`, such as `k*(X > 1)`, and one whose sides are themselves comparisons,
-such as `(X > 1) == (Y > 1)`.
-
-On the [fallback](#the-fallback-difference-quotient), those comparisons are
-refused where a requested column moves them, and so is a parameter that both
-sets a switch time and acts inside a branch.
+A condition whose crossing time depends on the state is found while the run goes, and
+the jump `(f⁻ − f⁺)·dt*/dθ` is applied where it crosses. It can be written in any
+way: `if(X < 1, …)`, a window `(X > lo) && (X < hi)` or `abs(X - c) < w`, a
+comparison used as a number, `k*(X > 1)`, or a step, `floor(X)`. A crossing where the
+rate law is continuous, such as `max(X - 1, 0)`, needs no jump.
 
 These are refused:
 
-- two thresholds crossed within about 1e-13 of each other in time, both with
-  jumps, that the requested columns move apart;
-- a state that slides along the surface, such as `if(S < 1, amp, -amp)`, where
-  both branches point into `S = 1`;
-- a state that comes within a few tolerances of a surface without reaching
-  it, or a run that ends within about a tolerance of one on its way there;
-- a state held just short of a surface it approaches too slowly for any step
-  to cross. A run without sensitivities is carried across;
-- a state that leaves an equality's surface where that changes a rate law,
-  such as `if(Bobs == 0, kb, 0)` with `B` held at 0 for a stretch. Write the
-  switch as the crossing that ends the stretch instead: `if(Aobs > q, kb, 0)`.
-  `Bobs <= 0` is refused the same way. A stretch that outlasts the run, or that
-  only an event ends, runs, as does one that changes no rate law.
+- a state that slides along the threshold, such as `if(S < 1, amp, -amp)`, where
+  both branches point to `S = 1`. A run without sensitivities follows it;
+- a state that comes to rest on a threshold at which the rate law jumps, so that
+  rounding decides which branch it reads. A run without sensitivities is refused too;
+- two thresholds crossed at the same instant, where the order matters: the columns
+  that move them apart;
+- a peak that only touches its threshold: the columns that would open or close a
+  window there. Where the peak falls short of the threshold by the run's own error,
+  BNGsim cannot see this, and returns the columns of a run that does not cross.
 
 ### Events that assign a value that is not smooth
 
 An event whose assigned value is not smooth where the event reads it is
 refused. The jump needs that value's derivatives, which BNGsim takes by
 central differences, and across a step or a bend they are not derivatives.
-For example, `u := piecewise(5, time >= T0 + 1, 0)` assigned at
-`time >= T0 + 1`. The error names the event, the species and what the value
+An event at `time >= T0 + 1` that assigns `X + piecewise(5, time >= T0 + 1, 0)`
+is an example. The error names the event, the species and what the value
 is not smooth in. Move the step away from the event, or leave the parameters
-that reach it out of `sensitivity_params`. A step or bend that moves exactly
-with the event is refused too, although it has a derivative. A bend that
-changes the slope by less than about 0.8% is not detected.
+that reach it out of `sensitivity_params`. A step that moves exactly with the
+event, as this one does, has a derivative, but is refused all the same. A bend
+that changes the slope by less than about 0.8% is not detected.
 
-### Narrow pulses
+### Checking a column
 
-A narrow pulse on a counter or a state, such as a triangle
-`kx*(1/w)*max(0, 1 - abs(Tobs - c)/(w/2))` or a rectangle written with `if()`,
-has edges and corners that are roots. BNGsim applies the jump at each edge and
-integrates the columns again over the step past each corner. Some cases can
-still be off:
+Some conditions are too short to be found, or are written with no comparison that
+BNGsim can read (below). Then the columns can be wrong with no error. To check a
+column, compare it with a difference of two runs without sensitivities, at a
+parameter a little above and a little below, or repeat the run at a tighter `rtol`. A
+column that moves by much more than the tolerance is suspect.
 
-- a corner whose root falls at the very end of its step, or a step too stiff
-  to integrate again. The error then depends on the output grid;
-- a crossing that the clock drives much faster than the species do, such as
-  `3*time() - b*Tobs` with `b` below about 0.09. These can stall, or return
-  wrong columns with no error;
-- a rate law that reads `time()` far from 0, where the clock's rounding error
-  is amplified.
-
-A sawtooth of the clock-driven kind at `rtol=1e-11` can fail even without
-sensitivities.
-
-To check such a run, repeat it on a different output grid or at a tighter
-`rtol`. A column that moves by more than the tolerance is one of these. For
-the clock-driven case, compare with a finite difference of runs without
-sensitivities.
+- A window on the state that is narrower than a step can resolve may be missed. Pass
+  `max_step` no larger than the time the state takes to cross it.
+- A jump written with no condition is not seen: `sqrt(X*X)/X` or
+  `(thr - X)/(abs(thr - X) + 1e-9)`. Write it as an `if()`.
+- A rate law that reads `time` far from 0 carries the clock's rounding error, and its
+  columns enlarge it. See [A run that starts far from t =
+  0](solvers.md#a-run-that-starts-far-from-t--0).
 
 ## The fallback difference quotient
 
-Where BNGsim cannot use its compiled analytic derivatives, it uses CVODES' own
-difference quotient. That is slower. It is right where every rate law is
-continuous in the state along the run, but not across a jump: it reads the
-rate law at a slightly moved state, which near a surface is on the other
-branch. Ask the Simulator which path it took:
+BNGsim differentiates the rate laws and compiles the result. Where a rate law calls a
+function it has no derivative for, such as `factorial()` or `hypot()`, it uses CVODES'
+own difference quotient for the whole model. That is slower, and its columns are a
+little less accurate. Switches are handled as above on either path. `atan2()` of what a
+column moves is refused, since it jumps where the angle passes 180 degrees. Ask the
+Simulator which path it took:
 
 ```python
 sim.has_analytic_sens_rhs      # False when the run falls back
@@ -1048,59 +896,7 @@ sim.sens_rhs_decline_reason    # why, in words, or None
 ```
 
 Each result of a run on the fallback says so too: `result.notices` holds the
-reason under the code `sens.rhs_difference_quotient`, or under
-`sens.crossing_jump_dropped` where the model has a condition whose crossing
-time moves with a parameter, so the columns can be wrong after the crossing.
-
-On the fallback, a time course is refused before it starts if the model has:
-
-- a rate-law condition on the state, `if(X < thr, kb, 0)`, unless the law is
-  shown to bend there rather than jump (below);
-- a sign or step made by dividing by an `abs`, `max` or `min` where it is 0,
-  or by what it flips on, such as `(thr - X)/abs(thr - X)`;
-- a condition on a counter species that a requested column moves;
-- a step call on the state, `floor(X)`, or a step table function indexed by an
-  observable or a function;
-- a step call on time, or on a counter nothing moves, whose argument reads a
-  requested parameter, such as `floor(time()/P)` with `P` requested;
-- a comparison over parameters alone that a requested parameter is close to
-  flipping, within a quarter of its value, such as `if(n > 1, kb, 0)` near
-  `n = 1`; an equality on a requested parameter that holds; a step call or
-  step table on one. Derived parameters are checked too;
-- a power under 1, a root or a logarithm of an `abs`, `max` or `min` that may
-  be 0, such as `max(thr - X, 0)^0.1`, or an inverse sine or cosine of one;
-- a comparison that is not an `if()` condition, such as `kb*(X > 1)`, or
-  ExprTk's single `=`, on what a column moves, in a rate law or in a derived
-  parameter (`kd = 3*(n > 1)` with `n` requested and close to 1);
-- a call BNGsim does not know, such as `atan2`, on what a column moves;
-- a rate law that could not be read.
-
-The check reads the rate laws' text and the parameter values when the run
-starts. It is repeated when a parameter is set and for each row of a batch.
-
-A condition is allowed where the law is shown to bend rather than jump:
-
-- one branch is 0 and the other is a product with the condition's own
-  difference as a factor: `if(v > 0, v, 0)`, `if(X < thr, kb*(thr - X), 0)`;
-- or the two branches are the two sides of the comparison: `if(a < b, a, b)`;
-- and every division in the law is by something known to be nonzero from the
-  signs of numbers and parameters, such as `max(X, 0.01)` or `Km + abs(X)`
-  with `Km > 0`. `Km + X` is not known to be nonzero.
-
-Any other bend is refused, such as `if(X < thr, kb*sqrt(thr - X), 0)`, a
-power that is a parameter, or `if(S > 0, Vm*Q/S, 0)`. `max` and `min` are continuous and run:
-`kb*max(thr - X, 0)`, `v/max(X, 0.01)`.
-
-A condition on literal time runs. A steady-state solve is not checked. It
-differences the rate in the parameter by a step of about 1.5e-8 times the
-parameter, so it is wrong for a parameter that close to a threshold or a kink
-of its own, such as `if(n > 1, kb, 0)` at `n = 1`.
-
-The check does not see a jump written with no condition, such as
-`sqrt(X*X)/X`, `(thr - X)/(abs(thr - X) + 1e-9)`, `tanh(1e9*(X - thr))` or
-`min(max(k/(X - thr), -5), 5)`; a sharp bend with no `abs`, `max` or `min`,
-such as `((thr - X)^2)^0.05`; or two crossings of one condition at one instant
-on a counter, which is refused on `time()`.
+reason under the code `sens.rhs_difference_quotient`.
 
 See the [PyBNF guide](pybnf.md#ask-each-model-whether-its-gradient-is-analytic)
 for using this to sort models before a fit.

@@ -1,5 +1,5 @@
 """Step cases (issue #1912's seed; #1914 adds the family), and #1913's filed
-bugs on steps, each a strict expected failure until its fix lands."""
+bugs on steps."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from _closed_forms import (
 )
 
 from _cases import _families as F
-from _cases.pulse import MOVED_ROW, STALL, _known
 
 # #1776's model, with the residual's coefficients as parameters so the sweep
 # can move them. u = a*time() - b*Tobs runs at r = a - b*k_clock; c is placed
@@ -86,8 +85,6 @@ CASES = (
             grids=(Uniform(4), Uniform(31), Aligned(2), Aligned(31), Offset(31)),
             sens=((), COLS),
         ),
-        # rtol 1e-10 on a grid with a row at the crossing is in the flip table
-        # (#2037): the slice takes it on u4, which has none.
         slice=(
             point(1e-10, Uniform(4), COLS),
             point(1e-6, Aligned(31), COLS),
@@ -96,55 +93,11 @@ CASES = (
             point(1e-8, Uniform(4), ()),
             point(1e-8, Aligned(2), COLS),
         ),
-        # #1985 shows at rtol 1e-12, at 93-286x its tolerance on the nightly's
-        # run (macOS arm64 and Linux x86_64 alike) and 75-364x over #2037's
-        # draws (macOS arm64), where rtol 1e-6 to 1e-10 hold every column
-        # within 31x. A limit of 50 sits between the two. On some step
-        # sequences a grid with a row at or past the crossing holds the column
-        # at 14-36x instead (#2037), and those points are in the flip table.
-        # The convergence rows are off: #1985 grows by 4x to 46x from rtol
-        # 1e-10 to 1e-12 across the groups, a spread no such rule could split
-        # without flapping, and the limit carries the check instead.
-        judge=Judge(
-            k_sens=50.0,
-            converge=False,
-            why=(
-                "#1985: a column point at rtol 1e-12 is 75-364x its tolerance on most runs, where "
-                "1e-6 to 1e-10 hold every column within 31x, so k_sens = 50 sits between the two. "
-                "From 1e-10 to 1e-12 the error grows 4x to 46x across the groups, a spread no "
-                "convergence rule could split without flapping, so the limit carries the check."
-            ),
-        ),
-        # The marks are the points that failed all of #1915's 480 runs (#2037).
-        # The others at rtol 1e-12, and #1984's point (rows at 0, 25 and 30,
-        # which failed 57 of those runs: 47 with the columns exactly 0 from the
-        # crossing on, 10 with the row there short), are in the flip table:
-        # each passed on some.
-        known={
-            # Fails every run: #1985's columns on 292 of #1915's 480, and on
-            # the other 188 the row asked for at t = 25, the crossing, comes
-            # back an ulp or so short, as 24.999999999999996 (#1799).
-            "clock_step[a=2.5,b=0.5]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c": Known(
-                1985,
-                AssertionError,
-                "the k_clock column stops converging at rtol 1e-12, or the row at the crossing "
-                "comes back an ulp short (#1799)",
-            ),
-            **{
-                f"{row}|rtol=1e-12,grid={g},sens=kx+k_clock+c": Known(
-                    1985, AssertionError, "the k_clock column stops converging at rtol 1e-12"
-                )
-                for row, grids in (
-                    ("clock_step", ("u4",)),
-                    ("clock_step[a=2.5,b=0.5]", ("u4",)),
-                    ("clock_step[a=1.0,b=-1.0]", ("u4", "offset31")),
-                )
-                for g in grids
-            },
-        },
+        judge=Judge(),
         note=(
             "#1776's step: a state switch the clock carries against its species. "
-            "u31 holds t = 25, so a uniform grid samples the crossing too."
+            "u31 holds t = 25, so a uniform grid samples the crossing too. On the previous "
+            "engine the k_clock column stopped converging at rtol 1e-12 (#1985)."
         ),
     ),
 )
@@ -286,18 +239,6 @@ CUBE_C = {
 CUBE_CONTROL = {"eps": 1e-2, "c": 1.0612079999999993}
 
 
-def _cube_row(c: float) -> str:
-    return "cube_switch" if c == CUBE_C[0] else f"cube_switch[c={c!r}]"
-
-
-CUBE_KNOWN = {
-    f"{_cube_row(c)}|rtol=1e-10,grid=u2,sens=none,engine={engine}": Known(
-        1989, AssertionError, "a slowly crossed state switch is taken 7e-13 of A late"
-    )
-    for engine in ("ode-interpreted", "ode-compiled")
-    for c in CUBE_C.values()
-}
-
 # #1836: a switch late in a long run, where the doubles are coarse.
 LATE_NET = """\
 begin parameters
@@ -365,18 +306,10 @@ CASES = (
             point(1e-8, Sampled(16)),
         ),
         judge=Judge(),
-        known={
-            f"table_step_switch_time|rtol={r},grid=sampled16,sens=tau": Known(
-                1797,
-                AssertionError,
-                "a switch time on a step tfun's breakpoint takes the table's jump into its column",
-            )
-            for r in ("1e-08", "1e-10")
-        },
         note=(
             "#1797, case 1: Y switches on at tau, and W is made at q*X*tf() with a step table "
             "tf that jumps at 3. W never reads tau, so dW/dtau = 0, also with tau on the "
-            "breakpoint; the run gives q*X(3) = -4.2. At tau = 3.3 it is right."
+            "breakpoint; the previous engine gave q*X(3) = -4.2 there."
         ),
     ),
     Case(
@@ -403,19 +336,11 @@ CASES = (
             point(1e-8, Sampled(5)),
         ),
         judge=Judge(),
-        known={
-            f"table_kink_switch_time|rtol={r},grid=sampled5,sens=tau": Known(
-                1797,
-                AssertionError,
-                "a switch time on a step tfun's breakpoint, at a kink, returns neither side",
-            )
-            for r in ("1e-08", "1e-10")
-        },
         note=(
             "#1797, case 2: Y is made at r*if(time()>=tau,1,0.25)*g() with a step table g "
             "that doubles at 3. At tau = 3, dY/dtau is -0.375 from below and -0.75 from "
-            "above. A run gives the second, for tau increasing, with a warning, or refuses; today's "
-            "engine returns -0.875. At tau = 3.3 it is right."
+            "above. A run gives the second, for tau increasing, with a warning, or refuses; the "
+            "previous engine returned -0.875."
         ),
     ),
     Case(
@@ -450,14 +375,13 @@ CASES = (
                 "one rtol, so it has no convergence row either"
             ),
         ),
-        known=CUBE_KNOWN,
         timeout=20.0,
         spec_rows=(CUBE_CONTROL,),
         note=(
             "#1802: Y is made at kb once Aobs^3 > c, with A = 1 + eps*t crossing at t* = 2. "
             "Compiled, pow() and ExprTk's residual disagreed about the side at the stalled A, "
             "and the switch was never taken (Y = 0 for 0.15), until the C raised to an integer "
-            "power as ExprTk does. Both engines take it 7e-13 "
+            "power as ExprTk does. The previous engine took it 7e-13 "
             "of A late at eps = 1e-8 (#1989). k_state is 1e5: one ulp of A moves t* by "
             "2.2e-8 there, Y by 6.6e-8, 4e3 times the tolerance at rtol 1e-10, so 1e5 allows "
             "about 20 ulp. For the same reason the case runs at rtol 1e-10 only."
@@ -491,8 +415,8 @@ CASES = (
             converge=False,
             why=(
                 "over 2^46 and 2^50 #1836's error grows as rtol tightens, which its marks hold; "
-                "over 2^20 the column at rtol 1e-10 ranges 18x to 315x its tolerance as atol "
-                "moves by 1 part in 1e12, too near the convergence allowance (about 400x) to hold"
+                "over 2^20 the column at rtol 1e-10 reaches 307x its tolerance, too near the "
+                "convergence allowance (about 390x) to hold"
             ),
         ),
         known={
@@ -589,18 +513,10 @@ STATE_JUDGE = Judge(
 )
 
 
-MOVED_STATE = (
-    AssertionError,
-    "#1998: the sensitivity run's state is moved along the flow at the clock-carried crossing, "
-    "and the row on it reads the moved state",
-)
-
-
-def _step(reads, rows, slice_, note, marks):
-    case = F.family_case(
+def _step(reads, rows, slice_, note):
+    return F.family_case(
         f"step_{reads}", "step", "step", reads, rows, level_step(reads), slice_=slice_, note=note
     )
-    return F.with_marks(case, _known(case, marks))
 
 
 _SCOLS = {r: F.columns("step", r) for r in ("time", "clock")}
@@ -618,10 +534,9 @@ CASES = (
             point(1e-6, Uniform(4), ()),
         ),
         (
-            "X -> Y at a rate that steps from k0 to k1 as time() passes c. A step to 30 makes "
-            "the sensitivity run stall at the stop at rtol 1e-12 (#1995)."
+            "X -> Y at a rate that steps from k0 to k1 as time() passes c. A step to 30 made "
+            "the previous engine's sensitivity run stall at rtol 1e-12 (#1995)."
         ),
-        {(1995, STALL): [({"k1": 30.0}, _SCOLS["time"], ("1e-12",), F.ALL_GRIDS)]},
     ),
     _step(
         "clock",
@@ -635,19 +550,11 @@ CASES = (
             point(1e-6, Uniform(31), ()),
         ),
         (
-            "X -> Y at a rate that steps from k0 to k1 as a counter clock passes c. On a step to "
-            "30 the step's own row reads dX/dk1 = -1.17e-12 where it is 0, at rtol 1e-12: -dt*X(25) "
-            "for the 1.4e-12 the sensitivity run moved its state along the flow at the crossing "
-            "(#1998); u4, with no row there, is right. The default judge holds that row to "
-            "CVODES's own column tolerance, atol/|k1| = 3.3e-16, 3.5e3 times under the error: the "
-            "column is 0 there and has decayed to 1e-13 by the next row, so the samples hold no "
-            "larger peak. By the window peak (1e-2, just past the step) it would be 112 times its "
-            "tolerance, and at rtol 1e-10 the same -1.2e-12 passes. The moved state is an error "
-            "whatever the scale, so the default stands, and the marks are #1998's. On u31 and the "
-            "aligned grids it passed 1 of #2037's 545 runs, which puts those points in the flip "
-            "table; offset31's failed all of them."
+            "X -> Y at a rate that steps from k0 to k1 as a counter clock passes c. The default "
+            "judge holds the row on a step to 30 to CVODES's own column tolerance, atol/|k1| = "
+            "3.3e-16, as dX/dk1 is 0 there and the samples hold no larger peak; the previous "
+            "engine read -1.17e-12 there at rtol 1e-12 (#1998)."
         ),
-        {(1998, MOVED_STATE): [({"k1": 30.0}, _SCOLS["clock"], ("1e-12",), ("offset31",))]},
     ),
     Case(
         name="step_state",
@@ -681,19 +588,7 @@ CASES = (
         judge=STATE_JUDGE,
         note=(
             "X -> Y at if(Xobs>th,k1,k2): X switches its own rate as it falls through th, "
-            "at t* = ln(10/th)/k1, so its k1 column jumps there by the saltation term. At "
-            "th = 9, rtol 1e-12, a sensitivity run records the row asked for at t* 7.9e-14 "
-            "short (#1799)."
-        ),
-    ),
-)
-CASES = (
-    *CASES[:-1],
-    F.with_marks(
-        CASES[-1],
-        _known(
-            CASES[-1],
-            {(1799, MOVED_ROW): [({"th": 9.0}, STATE_COLS, ("1e-12",), F.ALIGNED)]},
+            "at t* = ln(10/th)/k1, so its k1 column jumps there by the saltation term."
         ),
     ),
 )

@@ -306,7 +306,8 @@ class _Uses(ast.NodeVisitor):
             if (cls := self.by_name.get(node.id)) is not None:
                 return cls
             held = self.namespace.get(node.id)
-            return type(held) if type(held) in self.classes else None
+            # A Simulator holds a class of its own for the engine that runs it.
+            return next((c for c in type(held).__mro__ if c in self.classes), None)
         if isinstance(node, ast.Attribute) and self._owner(node.value) is bngsim:
             obj = getattr(bngsim, node.attr, None)
             return obj if obj in self.classes else None

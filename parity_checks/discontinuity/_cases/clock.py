@@ -1,13 +1,12 @@
 """Clock cases: switches a counter clock carries (issue #1913: filed bugs in
-#1781's area, each a strict expected failure until its fix lands).
+#1781's area).
 
 * #1779: a pulse on ``u = a*time() - b*Tobs`` with the species' share b far
   below the clock's, as a triangle, a step and a sawtooth. Closed forms from
   ``clock_exposure``. Each case also holds #1776's own row (a = 3, b = 1), which
   the #1776 fix covers, as its control.
 * #1794: a narrow window on a unit-rate counter, through ``steady_state()``.
-* #1807: an SBML counter-clock pulse, whose onset column the loader's extra
-  root breaks.
+* #1807: an SBML counter-clock pulse and its onset's column.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ import math
 
 import sympy
 from _branchwise import Spec, Surface
-from _case import Axes, Case, Judge, Known, SteadyState, Switch, Uniform, point
+from _case import Axes, Case, Judge, SteadyState, Switch, Uniform, point
 from _closed_forms import clock_exposure, counter_onset
 from _reference import Limit
 
@@ -65,17 +64,12 @@ COVERED = {"a": 3.0, "b": 1.0}
 #: The triangle's and the sawtooth's judge.
 WINDOW_JUDGE = Judge(
     peak="window",
-    converge=False,
     why=(
         "inside the pulse the k_clock column runs about 3e4 times its end value, which no "
         "u4 sample holds, and CVODES holds it to rtol of that running size, so each column "
         "is scaled by its peak over the window. That leaves the k_clock column judged loosely "
         "at rtol 1e-6 (20 to 70 times its end value); the kx column and the tighter "
-        "tolerances carry the check there. The convergence rows are off: a pulse this narrow "
-        "has its k_clock column floor near 1e-5 of itself from the clock's own rounding at "
-        "T = 50 (python/tests/test_narrow_pulse_clock_column.py, test_the_issues_own_pulse: an "
-        "ulp of T, 7e-15, against a column moving at 5.5e7), so its error stops falling at "
-        "tight rtol whatever the engine does (#1776's own row: 5.6x at 1e-9, 72.7x at 1e-11)"
+        "tolerances carry the check there"
     ),
 )
 
@@ -123,7 +117,7 @@ _CLOCK_EFFECTS = {
 }
 
 
-def _clock_case(shape, rows, known, slice_, note):
+def _clock_case(shape, rows, slice_, note):
     spec = _clock_spec(shape)
     return Case(
         name=f"clock_{shape}_weak",
@@ -152,8 +146,8 @@ def _clock_case(shape, rows, known, slice_, note):
         ),
         slice=slice_,
         judge=Judge() if shape == "step" else WINDOW_JUDGE,
-        known=known,
         timeout=10.0,
+        exact=True,
         note=note,
     )
 
@@ -167,98 +161,12 @@ TRIANGLE_ROWS = _rows(0.05, 0.03, 0.01)
 STEP_ROWS = _rows(0.08, 0.05, 0.03, 1e-10, -1e-10)
 SAWTOOTH_ROWS = _rows(0.08, 0.05, 0.03, 0.01, 1e-3, 1e-4, 1e-6, 1e-10, 0.0, -1e-10, -1e-6, -1e-4)
 
-STALL = ("SimulationError", "a stall: CVODE makes no progress, or the run fails")
-CUT = ("SimulationTimeout", "a stall, cut off by the case's time limit")
-WRONG = (AssertionError, "wrong columns, with no error")
-PLAIN_FAILS = ("SimulationError", "the plain run fails too at rtol 1e-11")
-
-
-def _key(shape: str, b: float, rtol: str, cols: bool, literal: bool = False) -> str:
-    sens = "+".join(CLOCK_COLS) if cols else "none"
-    if literal:
-        return f"clock_{shape}_literal|rtol={rtol},grid=u4,sens={sens}"
-    a = 3.0 if b >= 0 else 1.0
-    return f"clock_{shape}_weak[a={a!r},b={b!r}]|rtol={rtol},grid=u4,sens={sens}"
-
-
-def _marks(shape: str, table, literal: bool = False) -> dict:
-    """``(b, rtol, cols): (raises, reason)`` as ``Known`` marks of #1779."""
-    return {
-        _key(shape, b, r, cols, literal): Known(1779, raises, reason)
-        for (b, r, cols), (raises, reason) in table.items()
-    }
-
-
-# What each fails with on macOS arm64, by (b, rtol, columns). #1779's table
-# was run with a and b written into the rate law; here they are parameters, so
-# that the sweep can move them. With them as parameters the sawtooth at b = 0
-# catches its pulse; the literal spelling, which misses it, is a case below.
-# The step at b = +-1e-10 keeps #1779's 42% in its k_clock column, but that
-# column is 5.6e-11: below its absolute tolerance at rtol 1e-6 and 1e-9, and
-# 473 (222) times it at 1e-11, inside k = 1e3. Its convergence row is what fails.
-# The triangle at b = 0.01 is in the flip table (#2037): with columns it
-# passed 2 of #1915's 480 runs at rtol 1e-9, and at 1e-11 it stalls on some and
-# runs out of time on others, which no one strict mark holds.
-TRIANGLE_MARKS = _marks(
-    "triangle",
-    {
-        **{(b, r, True): STALL for b in (0.05, 0.03) for r in ("1e-09", "1e-11")},
-    },
-)
-STEP_MARKS = {
-    **_marks(
-        "step",
-        {(b, "1e-11", True): CUT for b in (0.08, 0.05, 0.03)},
-    ),
-    # The k_clock column's 42% at b = +-1e-10 stays as rtol tightens: inside
-    # k = 1e3 at every point, but its error stops falling (3.3x, 3.1x, then
-    # 473x and 222x at 1e-11, against an allowance of 31x).
-    **{
-        f"clock_step_weak[a={a!r},b={b!r}]|converge,grid=u4,sens=kx+k_clock": Known(
-            1779, AssertionError, "the k_clock column's 42% does not fall with rtol"
-        )
-        for a, b in ((3.0, 1e-10), (1.0, -1e-10))
-    },
-}
-# The sawtooth's columns at rtol 1e-6 are wrong on most runs but right on some
-# (26 to 59 of #1915's 480 at b = 0.08, 0.03 and 0.01, and at b = 0.05): they
-# are in the flip table, which names their wrong columns (#2037).
-SAWTOOTH_MARKS = _marks(
-    "sawtooth",
-    {
-        **{(b, "1e-09", True): STALL for b in (0.08, 0.05)},
-        **{(b, "1e-09", True): CUT for b in (0.03, 0.01, 1e-3, 1e-4, 1e-6, 0.0, -1e-10)},
-        **{(b, "1e-09", True): WRONG for b in (1e-10, -1e-6, -1e-4)},
-        **{(b, "1e-09", False): CUT for b in (0.0, -1e-10)},
-        **{
-            (b, "1e-11", True): WRONG if b == 1e-10 else STALL
-            for b in (0.08, 0.05, 0.03, 0.01, 1e-3, 1e-4, 1e-6, 1e-10, 0.0, -1e-10, -1e-6, -1e-4)
-        },
-        # The plain run at rtol 1e-11 fails on every row but b = 1e-10, #1776's
-        # own covered row included, as #1779 says it does on main.
-        **{
-            (b, "1e-11", False): PLAIN_FAILS
-            for b in (0.08, 0.05, 0.03, 0.01, 1e-3, 1e-4, 1e-6, 0.0, -1e-10, -1e-6, -1e-4, 1.0)
-        },
-    },
-)
-
 
 def _p(rtol, b=None, cols=True):
     row = COVERED if b is None else {"a": 3.0 if b >= 0 else 1.0, "b": b}
     return point(rtol, Uniform(4), CLOCK_COLS if cols else (), **row)
 
 
-# The points whose outcome rides on the step sequence are left out by the flip
-# table (``_cases/_flips.py``), with their counts over #1915's 480 runs (#2037):
-# no mark can hold them, and they would flap from night to night. #1779 stays
-# in view at rtol 1e-11 and through the convergence rows at b = +-1e-10.
-
-# The slices hold points whose outcome held on every such draw, and none whose
-# failure type varies (the triangle at b = 0.01 and rtol 1e-11 stalls as "no
-# progress" or as a time-out; the sawtooth at b = 0.08 and 1e-6 is wrong or
-# times out). The step's own failing check in the slice is its convergence row
-# at b = 1e-10, whose three points held.
 TRIANGLE_SLICE = (
     _p(1e-9, 0.03),
     _p(1e-6),
@@ -282,29 +190,14 @@ SAWTOOTH_SLICE = (
 )
 
 #: #1779's own spelling, a and b written into the law, for the row where the
-#: spelling decides: the sawtooth at b = 0, whose pulse the run misses whole.
-#: (The step at b = +-1e-10, "42% off" in #1779's table, is not a failure by
-#: this judge either way: that column is 5.6e-11, inside its absolute
-#: tolerance at loose rtol, and 473 times its tolerance at 1e-11.)
+#: spelling decided: the sawtooth at b = 0.
 LITERAL = {"sawtooth": (3.0, 0.0)}
-LITERAL_MARKS = {
-    "sawtooth": _marks(
-        "sawtooth",
-        {
-            **{(0.0, r, True): WRONG for r in ("1e-06", "1e-09", "1e-11")},
-            (0.0, "1e-09", False): CUT,
-            (0.0, "1e-11", False): PLAIN_FAILS,
-        },
-        literal=True,
-    )
-}
 
 
 def _literal_case(shape: str) -> Case:
     a, b = LITERAL[shape]
     law = CLOCK_LAWS[shape].replace("a*time()-b*Tobs", f"{a!r}*time()-{b!r}*Tobs")
-    base = _clock_case(shape, (COVERED,), {}, (_p(1e-6),), "")
-    marks = LITERAL_MARKS[shape]
+    base = _clock_case(shape, (COVERED,), (_p(1e-6),), "")
     return dataclasses.replace(
         base,
         name=f"clock_{shape}_literal",
@@ -321,12 +214,10 @@ def _literal_case(shape: str) -> Case:
             point(1e-11, Uniform(4), CLOCK_COLS),
             point(1e-6, Uniform(4)),
         ),
-        known=marks,
         note=(
             f"#1779's {shape} at b = {b!r}, with a and b written into the rate law as the "
-            "issue ran it. With them as parameters the same row is right; spelled this way "
-            "the run misses the pulse whole, Y(30) = 0, and its plain runs time out at rtol "
-            "1e-9 and fail at 1e-11."
+            "issue ran it. Spelled this way the previous engine missed the pulse whole, "
+            "Y(30) = 0, with no error."
         ),
     )
 
@@ -418,25 +309,23 @@ COUNTER_ONSET_SPEC = Spec(
 _NOTE = (
     "#1779: a counter T at k_clock and X -> Y at a {shape} on u = a*time() - b*Tobs, which "
     "runs at r = a - b*k_clock, centred at t = 25. With b far below the clock's share the "
-    "run stalls, times out or returns wrong columns with no error. Every row's columns are "
-    "kx and k_clock; a = 3, b = 1 is #1776's own row, which its fix covers, the control."
+    "previous engine stalled, timed out or returned wrong columns with no error. Every row's "
+    "columns are kx and k_clock; a = 3, b = 1 is #1776's own row, the control."
 )
 
 CASES = (
     _clock_case(
         "triangle",
         TRIANGLE_ROWS,
-        TRIANGLE_MARKS,
         TRIANGLE_SLICE,
         _NOTE.format(shape="triangle")
         + " Judged by each column's window peak: inside the pulse the k_clock column runs "
         "about 3e4 times its end value.",
     ),
-    _clock_case("step", STEP_ROWS, STEP_MARKS, STEP_SLICE, _NOTE.format(shape="step")),
+    _clock_case("step", STEP_ROWS, STEP_SLICE, _NOTE.format(shape="step")),
     _clock_case(
         "sawtooth",
         SAWTOOTH_ROWS,
-        SAWTOOTH_MARKS,
         SAWTOOTH_SLICE,
         _NOTE.format(shape="sawtooth") + " Judged by each column's window peak, as the triangle.",
     ),
@@ -467,21 +356,12 @@ CASES = (
             converge=False,
             why="a steady state's error is set by steady_state's tol, not its rtol",
         ),
-        known={
-            f"steady_counter_window|rtol={r},grid=steady-{m},sens=none": Known(
-                1794,
-                AssertionError,
-                "steady_state() steps over a window on a unit-rate counter clock",
-            )
-            for r in ("1e-06", "1e-08")
-            for m in ("integration", "newton")
-        },
         steady_mask=("A()", "B()", "D()"),
         note=(
             "#1794: A -> B at k = 100 while 5 < c < 5.01, c a counter at kc, and D decays so "
             "the march runs past c = 5. A's steady value is exp(-k*0.01/kc). At kc = 1 the "
-            "counter is a clock, and the march neither roots nor stops on its conditions; at "
-            "kc = 1.0001 it roots them and is right. The clock is masked out of the test, as "
+            "counter is a clock, and the previous engine's march stepped over the window. The "
+            "clock is masked out of the test, as "
             "the steady_state docstring says to do for a write-only accumulator."
         ),
     ),
@@ -498,27 +378,16 @@ CASES = (
         spec=COUNTER_ONSET_SPEC,
         axes=Axes(rtol=(1e-4, 1e-6, 1e-8), grids=(Uniform(11),), sens=((), ("on",))),
         slice=(
-            point(1e-6, Uniform(11), ("on",)),
-            point(1e-8, Uniform(11), ("on",)),
             point(1e-4, Uniform(11), ("on",)),
+            point(1e-6, Uniform(11)),
             point(1e-8, Uniform(11)),
         ),
         judge=Judge(),
-        known={
-            "counter_onset_sbml|rtol=1e-06,grid=u11,sens=on": Known(
-                1807,
-                AssertionError,
-                "the loader's extra root on Tc >= on breaks the comoving onset column",
-            ),
-            "counter_onset_sbml|rtol=1e-08,grid=u11,sens=on": Known(
-                1807, "SimulationError", "the run makes no progress at the onset, t = 3"
-            ),
-        },
+        exact=True,
         note=(
             "#1807: #750's pulse on a counter clock Tc, k1*s^(a-1)*(1-s) while "
-            "on <= Tc <= on + D, as Antimony. The SBML loader adds a root on Tc >= on that "
-            "the .net path does not, and the onset column comes out 2.6% off at rtol 1e-6; "
-            "tighter, the run makes no progress at t = 3."
+            "on <= Tc <= on + D, as Antimony. The previous engine's onset column was 2.6% off at "
+            "rtol 1e-6, and tighter its run made no progress at t = 3."
         ),
     ),
 )

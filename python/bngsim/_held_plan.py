@@ -15,13 +15,16 @@ from __future__ import annotations
 import functools
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
 from . import _bngsim_core as _core
 from ._crossing_schedule import _STOP_BUDGET
 from ._exceptions import NotSupportedError, SensitivityRefusedForParametersError
+
+if TYPE_CHECKING:
+    from ._held import Edge
 
 #: How many pieces of a slot's run the plan works out between two looks at the
 #: run's clock (``timeout=``): a look costs a clock read, a piece about 5 µs.
@@ -42,6 +45,11 @@ _BESIDE_ZERO = 1e-290
 #: How many doubles to either side of where the two sides of an equality meet it is looked for on:
 #: more than the few roundings each side is worked out in.
 _DOUBLES_BESIDE = 8
+
+
+#: What a refusal tells a user whose model the default does not take (issue #2060): the
+#: engine that was the default before, until it is removed (issue #2064).
+WAY_BACK = "Pass switches='live' to run it on the engine that was the default before."
 
 
 def _refuse(code: str, message: str, **details: Any) -> NotSupportedError:
@@ -71,16 +79,16 @@ def _refuse_over_budget(ev, t_start: float, t_end: float, stops: Stops) -> None:
     if ob.switch_id is None:
         raise _refuse(
             "held.not_supported",
-            f"switches='held' cannot stop at every smooth pulse of {ob.owner!r} over "
+            f"The held engine cannot stop at every smooth pulse of {ob.owner!r} over "
             f"({t_start!r}, {t_end!r}]: it has too many for one run, or does not repeat and is "
-            f"too long to search. {stops.shorter}, or leave switches out.",
+            f"too long to search. {stops.shorter}, or pass switches='live'.",
             owner=ob.owner,
         )
     raise _refuse(
         "held.not_supported",
-        f"switches='held' would stop at about {ob.estimated_count} crossings of switch "
+        f"The held engine would stop at about {ob.estimated_count} crossings of switch "
         f"{ob.switch_id} (in {ob.owner!r}) over ({t_start!r}, {t_end!r}], past the "
-        f"run's budget of stops. {stops.shorter}, or leave switches out.",
+        f"run's budget of stops. {stops.shorter}, or pass switches='live'.",
         switch=ob.switch_id,
         owner=ob.owner,
     )
@@ -119,6 +127,41 @@ def _inside(a: float, b: float) -> list[float]:
     """The times a piece ``(a, b)`` is read at (:data:`_READ_AT`): none where it is too narrow
     to have a double inside."""
     return [t for t in (a + (b - a) * f for f in _READ_AT) if a < t < b]
+
+
+def read_points(
+    a: float,
+    b: float,
+    edges: Sequence[Edge],
+    probe: Callable[[float, int], float],
+    pulses: Callable[[], Iterable[float]],
+) -> list[float]:
+    """The times what holds on a piece ``(a, b)`` is read at: those of :func:`_inside`, or, where
+    one of ``edges`` (the switches read there that can round onto their surfaces) is on its
+    surface at one of these, a time at which none is, if there is any.
+
+    ``max(0, exp(-time))`` crosses nowhere. Read in the middle of a run to 2,000, where the
+    exponential is 0 to the last digit, it held 0 for the whole run (#2060). So the piece is
+    searched: near its ends, down to a billionth of it, then evenly, then at the ``pulses``, the
+    times of the narrow peaks the schedule has found."""
+    inside = _inside(a, b)
+
+    def on_an_edge(t: float) -> bool:
+        return any(e.on_it(functools.partial(probe, t)) for e in edges)
+
+    if not edges or not any(map(on_an_edge, inside)):
+        return inside
+    width, near = b - a, 8 * max(_reach(a), _reach(b))
+    ends = [d for i in range(1, 10) if (d := width * _READ_AT[0] * 10.0**-i) > near]
+    for t in (
+        *inside,
+        *(t for d in ends for t in (a + d, b - d)),
+        *(a + width * (i + _READ_AT[0]) / 16 for i in range(16)),
+        *pulses(),
+    ):
+        if a < t < b and not on_an_edge(t):
+            return [t]
+    return inside
 
 
 def moving_clocks(schedule, live, t_start: float, y: list[float]) -> list[tuple[int, float]]:
@@ -453,6 +496,7 @@ class Planner:
         #: looked for them (:meth:`_crossings_at_start`).
         self.on_start: list = []
         self.on_start_of: Set[int] = frozenset()
+        self._pulse_times: list[float] | None = None
         #: The slots it takes no crossing of.
         self.left_out = eng._outputs_of_time if eng._stops is OF_A_MARCH else frozenset()
 
@@ -781,7 +825,7 @@ class Planner:
         placed: list[int] = []
         for k in range(n) if whole else sorted(focus.slots):
             if k in eng._tables.rooted_slots or k in eng._trigger_slots or k in self.left_out:
-                # Rooted and dependent slots start at today's comparison at
+                # Rooted and dependent slots start at the live comparison at
                 # (t_start, y); C++ settle_roots classifies exact-surface starts
                 # by G9 / D13 / D16 before the first step. A trigger slot holds its
                 # comparison's side at the start, and its line sets it from there.
@@ -893,6 +937,21 @@ class Planner:
         the time has no rounding, and it is still to come."""
         return self.clocks and _within_clock_rounding(self.at(t), self.at(self.t_start))
 
+    def _points(self, probe: int, a: float, b: float) -> list[float]:
+        """The times ``probe`` is read at to tell what holds on ``(a, b)``."""
+        return read_points(a, b, self.eng.held.edges.get(probe, ()), self.probe, self._pulses)
+
+    def _pulses(self) -> list[float]:
+        """The times of the smooth pulses over the run."""
+        if self._pulse_times is None:
+            self._pulse_times = []
+            if self.eng.schedule.has_pulse_stops:
+                ev = self._evaluate(
+                    self.t_start, self.t_end, frozenset(), columns=(), triggers=False, pulses=True
+                )
+                self._pulse_times += map(float, ev.pulses)
+        return self._pulse_times
+
     def _value_on(
         self,
         k: int,
@@ -914,7 +973,7 @@ class Planner:
         or its end: MODEL1708310001's `0 < r - floor(r)` is false at each whole
         r and nowhere else, the schedule places no crossing for it, and a run
         over (0, 10] read at 10 or at 5 held it false throughout."""
-        inside = _inside(a, b)
+        inside = self._points(k, a, b)
         if inside:
             first, last = self.probe(inside[0], k), self.probe(inside[-1], k)
             if _same(first, last):
@@ -959,7 +1018,7 @@ class Planner:
                 return None
             last = i + 1 == len(times)
             end, crossing = self._last_bound(k, beyond) if last else (times[i + 1], True)
-            inside = _inside(at, end)
+            inside = self._points(k, at, end)
             if inside:
                 past, again = self.probe(inside[0], k), self.probe(inside[-1], k)
                 # Two that differ are a counter clock's rounding, or a crossing the schedule
@@ -973,10 +1032,10 @@ class Planner:
         sw = self.eng.held.table[self.eng.slots[k].switch]
         return _refuse(
             "held.not_supported",
-            f"switches='held' cannot place every crossing of switch {sw.id} "
+            f"The held engine cannot place every crossing of switch {sw.id} "
             f"({sw.construct} in {sw.where} {sw.owner!r}): it is {first!r} at "
             f"t = {inside[0]!r} and {last!r} at t = {inside[-1]!r}, with no crossing "
-            f"between them in the schedule. Leave switches out.",
+            f"between them in the schedule. {WAY_BACK}",
             switch=sw.id,
             owner=sw.owner,
         )
@@ -990,7 +1049,7 @@ class Planner:
         )
         return _refuse(
             "held.not_supported",
-            f"switches='held' cannot tell the value switch {sw.id} ({sw.construct} in "
+            f"The held engine cannot tell the value switch {sw.id} ({sw.construct} in "
             f"{sw.where} {sw.owner!r}) takes between its crossings at t = {a!r} and "
             f"t = {b!r}: they are a double apart, and {why}.",
             switch=sw.id,
@@ -999,7 +1058,7 @@ class Planner:
     def _add_row_reads(self, k: int, values: Sequence[float]) -> None:
         """Slot ``k``'s row reads. The switch can hold another value at a crossing
         itself than past it: the value before it (`time <= 2`, `time > 2` at 2), or one of its
-        own (`time == 2`). A row there reads it, as in today's engine, and the run takes the
+        own (`time == 2`). A row there reads it, as in the previous engine, and the run takes the
         value past it there. The probe reads a counter clock a rounding error to either side of
         its threshold, so what a comparison of one is there is told by whether it is strict."""
         slot, probe = self.slots[k], self.probe
@@ -1119,7 +1178,7 @@ class Planner:
         t_start, t_end, times = self.t_start, self.t_end, self.lines[ei].times
         k = self.eng._lines.probes[ei]
         at_start = self.probe(t_start, k) > 0.5
-        inside = _inside(t_start, times[0] if times else t_end)
+        inside = self._points(k, t_start, times[0] if times else t_end)
         if inside:
             side = self._holds_on(ei, inside)
         elif times:
@@ -1181,7 +1240,7 @@ class Planner:
             # The trigger at the crossing itself differs from
             # the open interval after it: `time > 5` is false at
             # 5 and fires just after it, so the row at 5 is
-            # before the event, as in today's engine;
+            # before the event, as in the previous engine;
             # `(time % 12) == 0` is true at 12 alone and fires
             # there. The run takes the value at the crossing
             # there, where it changes, and the value after it a
@@ -1232,7 +1291,7 @@ class Planner:
             # >= 6` turns with `P >= 6`). Read between them it can be false, and it would rise
             # again at the second and fire twice.
             return True
-        inside = _inside(t, self.t_end if b is None else b)
+        inside = self._points(k, t, self.t_end if b is None else b)
         if inside:
             return self._holds_on(ei, inside)
         if b is None:
@@ -1261,10 +1320,10 @@ class Planner:
         )
         raise _refuse(
             "held.not_supported",
-            f"switches='held' cannot place every crossing of {whose}: it is "
+            f"The held engine cannot place every crossing of {whose}: it is "
             f"{'true' if first else 'false'} at t = {inside[0]!r} and "
             f"{'true' if last else 'false'} at t = {inside[-1]!r}, with no crossing between them "
-            f"in the schedule. Leave switches out.",
+            f"in the schedule. {WAY_BACK}",
         )
 
     def _found_line_crossing(self, ei: int, j: int) -> None:
@@ -1429,7 +1488,7 @@ class Planner:
                 return True
         elif not crossing.touch and (unwritten or self._just_taken(crossing.time)):
             return True
-        inside = _inside(self.t_start, far if crossing is None else crossing.time)
+        inside = self._points(k, self.t_start, far if crossing is None else crossing.time)
         return bool(inside) and self.probe(inside[0], k) == held
 
     def _order_moved_fires(self) -> None:

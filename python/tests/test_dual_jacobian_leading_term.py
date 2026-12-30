@@ -424,6 +424,7 @@ def _one_sided_jacobian(model, state, sign, step=1e-7):
     return jac
 
 
+@pytest.mark.previous_engine("saddle")
 @pytest.mark.parametrize(
     ("root", "verdict"), [(SADDLE, "unstable"), (ATTRACTOR, "stable")], ids=["saddle", "attractor"]
 )
@@ -819,6 +820,7 @@ def test_only_a_column_where_a_leading_term_begins_is_evaluated_again(tmp_path, 
     assert model._core.dual_lead_evaluations() - before == again
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "law", ["Vmax/(1 + K/Sobs)", "Vmax*(Sobs^h)^(1/h)", "Vmax*Sobs/(K + Sobs)"]
 )

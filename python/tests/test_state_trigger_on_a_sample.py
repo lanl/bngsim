@@ -94,18 +94,18 @@ def test_at_a_tight_tolerance_as_well():
 
 
 def test_an_event_on_the_row_that_turns_the_state_back_is_read_ahead_from():
-    """An event on a stop at the sample turns q back before it reaches 2.5.
+    """An event on a stop at the sample turns q back as it reaches 2.5.
 
-    q tops out a few doubles short of 2.5 and falls, so E1 never fires. Read
-    ahead on the derivative from before E0 (q' = +1), q crossed 2.5 and E1 fired
-    in the row.
+    q = t meets 2.5 at t = 2.5, on the instant E0 turns it back, so E1 fires there,
+    with E0. The integrator's q tops out a few doubles short of 2.5, and the run
+    does not go by that.
     """
     text = (
         "species S = 3; q = 0; k = 1; q' = k;"
         " E0: at (time >= 2.5): k = -1; E1: at (q >= 2.5): S = 1;"
     )
     for times in ([0.0, 1.0, 2.0, 2.5, 3.0], [0.0, 2.5, 3.0]):
-        assert _column(text, times, "S") == [3.0] * len(times)
+        assert _column(text, times, "S") == [3.0 if t < 2.5 else 1.0 for t in times]
         assert max(_column(text, times, "q")) < 2.5
 
 
@@ -159,8 +159,10 @@ def test_a_sensitivity_run_jumps_its_columns_at_the_row(op):
     times = [0.0, 1.0, 2.0, 2.5, 3.0]
     r, j, s = _sens_run(text, times, sensitivity_params=["k"], sensitivity_ic=["q", "S"])
     np.testing.assert_allclose(s, _column(text, times, "S"), rtol=1e-12)
-    np.testing.assert_allclose(s, [3, 4, 5, 2.75, 3.25], rtol=1e-6)
-    after = np.array(times) >= 2.5
+    # q is a counter clock, on which a strict trigger fires on the next double after
+    # its threshold (the contract's D17), so the row there is from before the event.
+    np.testing.assert_allclose(s, [3, 4, 5, 2.75 if op == ">=" else 5.5, 3.25], rtol=1e-6)
+    after = np.array(times) >= 2.5 if op == ">=" else np.array(times) > 2.5
     dk = np.asarray(r.sensitivities)[:, j, 0]
     np.testing.assert_allclose(dk, np.where(after, 1.25, 0.0), atol=1e-6)
     dic = np.asarray(r.sensitivities_ic)[:, j, :]
@@ -360,6 +362,7 @@ def test_a_clock_trigger_at_a_row_reached_short(op, s_row, dk_row, off):
     )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("off", [1e-13, 5e-13])
 def test_a_clock_fire_beside_a_moving_one_at_a_row_reached_short_is_refused(off):
     """With q' = k, E2's crossing moves with k and E1's on the clock does not.

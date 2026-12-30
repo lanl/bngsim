@@ -2696,14 +2696,8 @@ bool NFinput::initReactionRulePermutation(
 					}
 				}
 
-				if (pRxnRule->FirstChildElement("ListOfExcludeProducts") ||
-					pRxnRule->FirstChildElement("ListOfIncludeProducts"))
-				{
-					cerr << "Error:: ReactionRule " << rxnName
-					     << " uses include_products()/exclude_products(), which are not yet enforced in NFsim." << endl;
-					cerr << "Error:: Aborting to avoid silently incorrect results." << endl;
-					return false;
-				}
+			// Product-side filters (ListOfExcludeProducts / ListOfIncludeProducts)
+			// are parsed below, after operations and product anchors are built.
 
 
 				//Next extract out the state changes
@@ -3204,6 +3198,159 @@ bool NFinput::initReactionRulePermutation(
 				// For a rule with several product patterns, place its molecules in
 				// them, for the product-side checks.
 				if (!placeProductPatterns(pRxnRule, reactants, ts)) return false;
+
+				// Parse ListOfExcludeProducts and ListOfIncludeProducts now that
+				// all operations and reactant mappings are registered, anchoring
+				// each filter to the product pattern named by its id (either a
+				// ProductPattern/@id such as "RR1_PP1" or a 1-based index).
+				if (pRxnRule->FirstChildElement("ListOfExcludeProducts") != 0 ||
+				    pRxnRule->FirstChildElement("ListOfIncludeProducts") != 0)
+				{
+					vector<TiXmlElement *> productPatternElems;
+					map<string, int> productIndexMap;
+					TiXmlElement *pLPP = pRxnRule->FirstChildElement("ListOfProductPatterns");
+					if (pLPP != 0) {
+						for (TiXmlElement *pp = pLPP->FirstChildElement("ProductPattern");
+						     pp != 0; pp = pp->NextSiblingElement("ProductPattern")) {
+							int idx = (int)productPatternElems.size();
+							productPatternElems.push_back(pp);
+							if (pp->Attribute("id")) {
+								productIndexMap[pp->Attribute("id")] = idx;
+							}
+						}
+					}
+					map<string, string> targetToSourceMol;
+					TiXmlElement *pMapElem = pRxnRule->FirstChildElement("Map");
+					if (pMapElem != 0) {
+						for (TiXmlElement *pItem = pMapElem->FirstChildElement("MapItem");
+						     pItem != 0; pItem = pItem->NextSiblingElement("MapItem")) {
+							const char *src = pItem->Attribute("sourceID");
+							const char *dst = pItem->Attribute("targetID");
+							if (src && dst) targetToSourceMol[dst] = src;
+						}
+					}
+
+					auto resolveProductIndex = [&](const string &productId, const char *tagName, int &outIdx) -> bool {
+						auto it = productIndexMap.find(productId);
+						if (it != productIndexMap.end()) {
+							outIdx = it->second;
+							return true;
+						}
+						try {
+							size_t pos = 0;
+							int oneBased = stoi(productId, &pos);
+							if (pos == productId.size() && oneBased >= 1 &&
+							    (size_t)(oneBased - 1) < productPatternElems.size()) {
+								outIdx = oneBased - 1;
+								return true;
+							}
+						} catch (...) {}
+						cerr << "Error:: " << tagName << " id '" << productId
+						     << "' is not a valid product pattern in reaction " << rxnName << endl;
+						return false;
+					};
+
+					auto findProductAnchor = [&](int productIndex,
+					                             bool &anchorIsAdded, int &anchorAddIndex,
+					                             TemplateMolecule *&anchorTemplate) {
+						anchorIsAdded = false;
+						anchorAddIndex = -1;
+						anchorTemplate = 0;
+						if (productIndex < 0 || (size_t)productIndex >= productPatternElems.size()) return;
+						TiXmlElement *pp = productPatternElems[(size_t)productIndex];
+						TiXmlElement *pMols = pp ? pp->FirstChildElement("ListOfMolecules") : 0;
+						TemplateMolecule *fallbackTemplate = 0;
+						for (TiXmlElement *pm = pMols ? pMols->FirstChildElement("Molecule") : 0;
+						     pm != 0; pm = pm->NextSiblingElement("Molecule")) {
+							const char *molId = pm->Attribute("id");
+							if (!molId) continue;
+							auto mit = targetToSourceMol.find(molId);
+							if (mit != targetToSourceMol.end()) {
+								auto rit = reactants.find(mit->second);
+								if (rit != reactants.end() && rit->second != 0) {
+									if (rit->second->getN_mapGenerators() > 0) {
+										anchorTemplate = rit->second;
+										return;
+									}
+									if (fallbackTemplate == 0) fallbackTemplate = rit->second;
+								}
+							}
+						}
+						if (fallbackTemplate != 0) {
+							anchorTemplate = fallbackTemplate;
+							return;
+						}
+						// Otherwise look for a newly created molecule in this product pattern.
+						for (unsigned int ai = 0; ai < addedProductPatterns.size(); ++ai) {
+							if (pp->Attribute("id") && addedProductPatterns[ai] == pp->Attribute("id")) {
+								anchorIsAdded = true;
+								anchorAddIndex = (int)ai;
+								return;
+							}
+						}
+						if (pMols != 0) {
+							for (TiXmlElement *pm = pMols->FirstChildElement("Molecule");
+							     pm != 0; pm = pm->NextSiblingElement("Molecule")) {
+								const char *molId = pm->Attribute("id");
+								if (!molId) continue;
+								for (unsigned int ai = 0; ai < addedProductPatterns.size(); ++ai) {
+									if (addedProductPatterns[ai] == molId) {
+										anchorIsAdded = true;
+										anchorAddIndex = (int)ai;
+										return;
+									}
+								}
+							}
+						}
+					};
+
+					const char *prodFilterTags[2] = { "ListOfExcludeProducts", "ListOfIncludeProducts" };
+					int nextClauseId = 1;
+					for (int tagIdx = 0; tagIdx < 2; ++tagIdx) {
+						const bool isExclude = (tagIdx == 0);
+						const char *tagName = prodFilterTags[tagIdx];
+						for (TiXmlElement *pFilter = pRxnRule->FirstChildElement(tagName);
+						     pFilter != 0; pFilter = pFilter->NextSiblingElement(tagName))
+						{
+							if (!pFilter->Attribute("id")) {
+								cerr << "Error:: " << tagName << " in " << rxnName << " has no id attribute!" << endl;
+								return false;
+							}
+							int productIndex = -1;
+							if (!resolveProductIndex(pFilter->Attribute("id"), tagName, productIndex)) {
+								return false;
+							}
+							bool anchorIsAdded = false;
+							int anchorAddIndex = -1;
+							TemplateMolecule *anchorTemplate = 0;
+							findProductAnchor(productIndex, anchorIsAdded, anchorAddIndex, anchorTemplate);
+							int clauseId = nextClauseId++;
+
+							for (TiXmlElement *pPat = pFilter->FirstChildElement("Pattern");
+							     pPat != 0; pPat = pPat->NextSiblingElement("Pattern")) {
+								string patternId = pPat->Attribute("id") ? pPat->Attribute("id") : "";
+								TiXmlElement *pListOfMols = pPat->FirstChildElement("ListOfMolecules");
+								if (pListOfMols) {
+									map<string, component> dummyComps, dummySymMap;
+									map<string, TemplateMolecule*> dummyTemplates;
+									TemplateMolecule *tm = readPattern(pListOfMols, s, parameter, allowedStates, patternId, dummyTemplates, dummyComps, dummySymMap, verbose, suggestedTraversalLimit);
+									if (tm != NULL) {
+										if (isExclude) {
+											ts->addExcludeProduct(productIndex, clauseId, tm, dummyTemplates,
+											                      anchorIsAdded, anchorAddIndex, anchorTemplate);
+										} else {
+											ts->addIncludeProduct(productIndex, clauseId, tm, dummyTemplates,
+											                      anchorIsAdded, anchorAddIndex, anchorTemplate);
+										}
+									} else {
+										cerr << "Error reading pattern for " << tagName << " in reaction " << rxnName << endl;
+										return false;
+									}
+								}
+							}
+						}
+					}
+				}
 
 
 				///////////////////////////////////////////////////////////////////////////////////////////////////////////////////

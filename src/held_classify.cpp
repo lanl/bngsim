@@ -869,12 +869,18 @@ class Classifier {
         return flow;
     }
 
-    // The speed of surface `k`'s residual on `flow`: exact where its partials are known, else (a
-    // symbol without them, as SBML's `rateOf(S)`) a difference along the flow.
+    // The speed of surface `k`'s residual on `flow`: exact where its partials are known, else a
+    // difference along the flow. A symbol may have none (SBML's `rateOf(S)`), and one may
+    // overflow where the residual does not: the slope of `1/(1 + exp(u))` is not a number from
+    // u = 710 on.
     crossing::Sum speed_of(std::size_t k, const Flow &flow) {
         const SettledSurface &out = out_[k];
-        if (!out.sp.empty() || out.gt != 0.0)
-            return sparse_dot_plus_scaled(out.sp, out.gx, flow.f, flow.scale, flow.terms, out.gt);
+        if (!out.sp.empty() || out.gt != 0.0) {
+            const crossing::Sum exact =
+                sparse_dot_plus_scaled(out.sp, out.gx, flow.f, flow.scale, flow.terms, out.gt);
+            if (std::isfinite(exact.value) && std::isfinite(exact.scale))
+                return exact;
+        }
         const double h = 1e-7 * std::max(1.0, std::fabs(t_));
         const std::vector<double> ahead = state_after(h, flow);
         const double g0 = host_.eval_root(out.surface, t_, x_);

@@ -151,7 +151,9 @@ end groups
         f"{name}.net",
     )
     held = _sim(model).run(t_span=(0.0, 2.0), n_points=21, **TIGHT)
-    live = bngsim.Simulator(model).run(t_span=(0.0, 2.0), n_points=21, start="initial", **TIGHT)
+    live = bngsim.Simulator(model, switches="live").run(
+        t_span=(0.0, 2.0), n_points=21, start="initial", **TIGHT
+    )
     np.testing.assert_allclose(
         np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
     )
@@ -196,7 +198,9 @@ end groups
         f"{name}.net",
     )
     held = _sim(model).run(t_span=(0.0, 4.0), n_points=41, **TIGHT)
-    live = bngsim.Simulator(model).run(t_span=(0.0, 4.0), n_points=41, start="initial", **TIGHT)
+    live = bngsim.Simulator(model, switches="live").run(
+        t_span=(0.0, 4.0), n_points=41, start="initial", **TIGHT
+    )
     np.testing.assert_allclose(
         np.asarray(held.species), np.asarray(live.species), rtol=1e-6, atol=1e-8
     )
@@ -230,7 +234,9 @@ end groups
         "tbl.net",
     )
     held = _sim(model).run(t_span=(0.0, 2.0), n_points=21, **TIGHT)
-    live = bngsim.Simulator(model).run(t_span=(0.0, 2.0), n_points=21, start="initial", **TIGHT)
+    live = bngsim.Simulator(model, switches="live").run(
+        t_span=(0.0, 2.0), n_points=21, start="initial", **TIGHT
+    )
     np.testing.assert_allclose(
         np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
     )
@@ -290,7 +296,7 @@ end reactions
 """,
     )
     held = _sim(model, codegen=codegen).run(t_span=(0.0, 10.0), n_points=41, **TIGHT)
-    live = bngsim.Simulator(model, codegen=codegen).run(
+    live = bngsim.Simulator(model, codegen=codegen, switches="live").run(
         t_span=(0.0, 10.0), n_points=41, start="initial", **TIGHT
     )
     np.testing.assert_allclose(
@@ -325,7 +331,9 @@ end groups
 """,
     )
     held = _sim(model).run(t_span=(0.0, 3.0), n_points=31, **TIGHT)
-    live = bngsim.Simulator(model).run(t_span=(0.0, 3.0), n_points=31, start="initial", **TIGHT)
+    live = bngsim.Simulator(model, switches="live").run(
+        t_span=(0.0, 3.0), n_points=31, start="initial", **TIGHT
+    )
     np.testing.assert_allclose(
         np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
     )
@@ -644,7 +652,9 @@ end groups
     assert tbl.marks == ()
     # Crossing at t = 0.2 (a10*y0 + a11*y1 = t - 0.2 = 0): runs cleanly matching live
     res = _sim(model).run(t_span=(0.0, 1.0), n_points=11, **TIGHT)
-    live = bngsim.Simulator(model).run(t_span=(0.0, 1.0), n_points=11, start="initial", **TIGHT)
+    live = bngsim.Simulator(model, switches="live").run(
+        t_span=(0.0, 1.0), n_points=11, start="initial", **TIGHT
+    )
     np.testing.assert_allclose(
         np.asarray(res.species), np.asarray(live.species), rtol=1e-6, atol=1e-8
     )
@@ -685,7 +695,9 @@ end groups
     tbl = read_switches(ModelText.of(model))
     assert any(m.op == "^" and not m.on_surface for m in tbl.marks)
     held = _sim(model).run(t_span=(0.0, 20.0), n_points=41, **TIGHT)
-    live = bngsim.Simulator(model).run(t_span=(0.0, 20.0), n_points=41, start="initial", **TIGHT)
+    live = bngsim.Simulator(model, switches="live").run(
+        t_span=(0.0, 20.0), n_points=41, start="initial", **TIGHT
+    )
     np.testing.assert_allclose(
         np.asarray(held.species), np.asarray(live.species), rtol=1e-6, atol=1e-8
     )
@@ -706,7 +718,9 @@ end
 """
     model = bngsim.Model.from_antimony_string(antimony)
     held = _sim(model).run(t_span=(0.0, 3.0), n_points=31, **TIGHT)
-    live = bngsim.Simulator(model).run(t_span=(0.0, 3.0), n_points=31, start="initial", **TIGHT)
+    live = bngsim.Simulator(model, switches="live").run(
+        t_span=(0.0, 3.0), n_points=31, start="initial", **TIGHT
+    )
     np.testing.assert_allclose(
         np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
     )
@@ -1280,7 +1294,7 @@ end
     assert len(sim._held._tables.roots) == 1
     assert len(sim._held._tables.dependents) == 1
     held = sim.run(t_span=(0.0, 2.0), n_points=11, **TIGHT)
-    live = bngsim.Simulator(model, method="ode").run(
+    live = bngsim.Simulator(model, method="ode", switches="live").run(
         t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT
     )
     np.testing.assert_allclose(
@@ -1306,7 +1320,7 @@ end
     sim = _sim(model)
     assert len(sim._held._tables.roots) == 1
     held = sim.run(t_span=(0.0, 3.0), n_points=11, **TIGHT)
-    live = bngsim.Simulator(model, method="ode").run(
+    live = bngsim.Simulator(model, method="ode", switches="live").run(
         t_span=(0.0, 3.0), n_points=11, start="initial", **TIGHT
     )
     np.testing.assert_allclose(
@@ -1338,7 +1352,7 @@ end
     assert len(probes) == 3
     assert "f1" in probes[0] and "f2" in probes[1] and "f3" in probes[2]
     held = sim.run(t_span=(0.0, 2.0), n_points=11, **TIGHT)
-    live = bngsim.Simulator(model, method="ode").run(
+    live = bngsim.Simulator(model, method="ode", switches="live").run(
         t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT
     )
     np.testing.assert_allclose(
@@ -1368,7 +1382,7 @@ end
     plan = sim._held.plan(0.0, 2.0, [1.0, 0.0])
     assert list(plan.branches) == [0.0]
     held = sim.run(t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT)
-    live = bngsim.Simulator(model, method="ode").run(
+    live = bngsim.Simulator(model, method="ode", switches="live").run(
         t_span=(0.0, 2.0), n_points=11, start="initial", **TIGHT
     )
     np.testing.assert_allclose(
@@ -1489,7 +1503,9 @@ end groups
         f"roundn_{digits}.net",
     )
     held = _sim(model).run(t_span=(0.0, 2.0), n_points=21, **TIGHT)
-    live = bngsim.Simulator(model).run(t_span=(0.0, 2.0), n_points=21, start="initial", **TIGHT)
+    live = bngsim.Simulator(model, switches="live").run(
+        t_span=(0.0, 2.0), n_points=21, start="initial", **TIGHT
+    )
     np.testing.assert_allclose(
         np.asarray(held.species), np.asarray(live.species), rtol=1e-7, atol=1e-9
     )

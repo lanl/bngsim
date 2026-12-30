@@ -363,6 +363,7 @@ class HeldPartial:
 class HeldPlan:
     check_timers: bool
     clocks: HeldClocks
+    elapsed: bool
     goes_on: bool
     def __init__(self) -> None:
         ...
@@ -544,6 +545,7 @@ class HeldRescheduleResult:
     def stops(self, arg0: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
 class HeldRoot:
+    fades: bool
     gp_complete: bool
     grad_complete: bool
     gt_expr: str
@@ -2619,6 +2621,10 @@ def _mir_jit_compile(source: str, fail_allocation: typing.SupportsInt | typing.S
     """
     MIR-compile a generated C source as if the C heap ran out at MIR's allocation number fail_allocation, or its code mapping number fail_mapping were refused with errno fail_mapping_errno (both counted from 0; -1 fails none), and return how many allocations and code mappings MIR made. A failure raises MirJit's RuntimeError (issue #1215). Internal.
     """
+def _on_own_clock(times: TimeSpec) -> typing.Any:
+    ...
+def _on_the_runs_clock(message: str, origin: typing.SupportsFloat | typing.SupportsIndex) -> str:
+    ...
 def _print_through_tree(on: bool) -> bool:
     """
     For the oracle and tests that compare the two readings: with False, ExprTkEvaluator::compile() reads text with the engine's own reading, as a program without Python does, in place of the tree's print; with True, through the tree again. Returns whether it was printing through the tree. Not synchronized with compiles on other threads.

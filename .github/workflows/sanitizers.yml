@@ -395,7 +395,8 @@ jobs:
       #     cap took 47 s, a 5 s cap 5.7 s, and a 1 s cap 3.1 s). Three kinds
       #     of timed test stay in: the CLI's deadline and limit tests
       #     (test_cli_deadline, test_cli_run, test_cli_run_calls), whose bound is
-      #     the deadline under test plus an allowance; a test that compares two
+      #     the deadline under test plus an allowance, which the last two stretch
+      #     by BNGSIM_TEST_TIMEOUT_SCALE; a test that compares two
       #     timings with each other, both slowed alike; and a bound that is a
       #     hang guard beside the run's own checks
       #     (test_stop_condition_during_the_run).

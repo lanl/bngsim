@@ -54,7 +54,7 @@ bool RepeatGuard::wake(const double *x) {
 
 bool RepeatGuard::within_tolerances(const std::vector<double> &before, const double *x) const {
     for (std::size_t si = 0; si < before.size(); ++si)
-        if (std::fabs(x[si] - before[si]) > tol_.atol_of(si) + tol_.rtol * std::fabs(x[si]))
+        if (std::fabs(x[si] - before[si]) > tol_.at(si, x[si]))
             return false;
     return true;
 }
@@ -164,8 +164,8 @@ void RepeatGuard::refuse_one_left_behind(double t, const double *x, std::mt19937
 }
 
 bool RepeatGuard::is_far(int sp, const double *x, double from) const {
-    const double noise = tol_.atol_of(static_cast<std::size_t>(sp)) +
-                         tol_.rtol * std::max(largest_of(sp), std::fabs(from));
+    const double noise =
+        tol_.at(static_cast<std::size_t>(sp), std::max(largest_of(sp), std::fabs(from)));
     return !(std::fabs(x[sp] - from) <= kLeftBehind * noise);
 }
 

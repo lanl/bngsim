@@ -4,7 +4,7 @@ the state, the scans, the batches, and the steady states of a batch.
 ``Simulator(model, switches="held")`` runs a copy of the model, so a call that wrote on the copy,
 or read it between runs, would give a wrong number and no error. Each call is checked here against
 a closed form, on a model with a switch on the time, one with a switch on the state and one with
-events, and against today's engine where there is no closed form.
+events, and against the previous engine where there is no closed form.
 """
 
 from __future__ import annotations
@@ -346,7 +346,8 @@ def test_a_call_refused_leaves_the_model_as_it_was(tmp_path):
         lambda: sim.parameter_scan("no_such", [1.0]),
         lambda: sim.parameter_scan("c", [1.0], reset_to="no such label"),
     ):
-        with pytest.raises(Exception):  # noqa: B017 - each its own, as today's engine raises it
+        # Each its own, as the previous engine raises it.
+        with pytest.raises(Exception):  # noqa: B017
             call()
     assert sim.current_time == 1.0
     np.testing.assert_array_equal(sim.get_state(), np.asarray(a.species)[-1])
@@ -637,8 +638,8 @@ def test_a_row_does_not_turn_on_the_rows_its_worker_ran_before(n, tmp_path):
 @workers
 def test_a_row_on_a_repeating_schedule_takes_the_runs_own_steps(n):
     """The SBML loader bounds the step of a model that reads a sawtooth of the time, so that
-    today's engine steps over none of its edges. The held engine stops on each, and a run is given
-    no bound; the rows of a batch were, and took more steps than the run."""
+    the previous engine steps over none of its edges. The held engine stops on each, and
+    a run is given no bound; the rows of a batch were, and took more steps than the run."""
     model = bngsim.Model.from_antimony_string(
         "model m\n species X; X = 1; k = 2; d = 0.7; P = 0.5;\n"
         " phase := time/P - floor(time/P);\n J1: -> X; k*phase;\n J2: X -> ; d*X;\nend"

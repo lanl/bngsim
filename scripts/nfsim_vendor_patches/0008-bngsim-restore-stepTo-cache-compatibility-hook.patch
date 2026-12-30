@@ -1,0 +1,40 @@
+From 6dab71b8d38c11c75ba25036f6ebad0b0cab34d8 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Tue, 9 Jun 2026 12:36:15 -0600
+Subject: [PATCH 08/21] bngsim: restore stepTo cache compatibility hook
+
+---
+ src/NFcore/NFcore.hh | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/src/NFcore/NFcore.hh b/src/NFcore/NFcore.hh
+index 27f93fa..480f744 100644
+--- a/src/NFcore/NFcore.hh
++++ b/src/NFcore/NFcore.hh
+@@ -799,6 +799,11 @@ namespace NFcore
+ 			 * will not output anything to file (so must be done manually) and returns the current time
+ 			 * of the simulation, which will always be less than the stopping time */
+ 			double stepTo(double stoppingTime);
++			void invalidateStepToCache() {
++				pendingStepEventValid = false;
++				pendingStepEventTime = 0.0;
++				pendingStepHazard = 0.0;
++			}
+ 
+ 			void singleStep();
+ 
+@@ -1178,11 +1183,6 @@ namespace NFcore
+ 			void checkFiniteAtot() const;
+ 			double getNextRxn();
+ 			double getMaxCpuTime() const { return max_cpu_time; };
+-			void invalidateStepToCache() {
+-				pendingStepEventValid = false;
+-				pendingStepEventTime = 0.0;
+-				pendingStepHazard = 0.0;
+-			}
+ 
+ 
+ 			///////////////////////////////////////////////////////////////////////////
+-- 
+2.53.0
+

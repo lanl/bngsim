@@ -299,7 +299,7 @@ def bn_sens(
     sens_params: list[str],
     method: str,
     max_steps: int = DEFAULT_SENS_MAX_STEPS,
-    switches: str = "live",
+    switches: str = "held",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str], dict]:
     """One bngsim forward-sensitivity run.
 

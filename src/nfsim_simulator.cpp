@@ -2118,7 +2118,7 @@ static void edit_with_held_observable_rates(::NFcore::System *system,
         system->endDeferredFiringPropensityUpdates();
         // The counts are settled: take again the local-function values an
         // edit left behind, and refuse a rate one leaves negative here, at
-        // the edit (bngsim/carry-negative-local-rate), not at the next step.
+        // the edit, not at the next step.
         system->refreshDirtyGlobalLocalFunctions();
     });
 }

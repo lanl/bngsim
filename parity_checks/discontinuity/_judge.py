@@ -22,21 +22,25 @@ every column's at most its ``k_sens``.
   is zero but whose run is not (a stray jump, a NaN) is resolved by the run's
   own values, and judged.
 * An error inside ``FLOOR_FACTOR`` of the reference's own floor is no error.
-* On a row taken exactly at a crossing time, the side the run matches better
-  is used, and the counts are reported. Which side is owed is #1916's to say.
+* On a row taken exactly at a crossing time the values just before and just
+  after it differ. Where the crossing's instant is known to the bit
+  (``Case.exact``, passed here as ``right_only``), the value just after it is
+  owed (the contract's D1 (a)). Elsewhere the run locates the crossing itself,
+  to its own accuracy, and may put the row on either side: the side the run
+  matches better is used. The counts of both are reported.
 
 **Convergence.** For one row, grid and set of columns, take the point ratios
 across the rtol axis. A correct run's error tracks its tolerance roughly: in
-the seed cases' healthy groups a ratio grows at most fourfold per hundredfold
-tightening, and stays under 100x even at rtol 1e-12. An error stuck at a
+a healthy group a ratio stays under 100, even at rtol 1e-12, where every solver
+meets a floor (the contract's G11). An error stuck at a
 crossing does not fall, and its ratio grows a hundredfold per hundredfold
 tightening; that is how #1227's columns showed. The row fails when, for any
 two of its tolerances, the tighter run's ratio is past ``CONVERGE_FLOOR`` and
 past the looser one's times ``(rtol_loose/rtol_tight)**CONVERGE_ORDER``: an
 error that falls slower than the square root of the tolerance anywhere along
-the axis. The floor keeps a small ratio's noise at loose tolerances from
-counting: with it, every healthy seed group sits at under half of its
-allowance, so the rule catches a plateau or a spike and is not on a knife edge.
+the axis. The floor keeps a loose run that came out far better than it was asked
+to, 0.4 times its tolerance, say, from failing the ordinary runs after it, at 30
+to 90 times theirs.
 """
 
 from __future__ import annotations
@@ -49,7 +53,7 @@ from _reference import Band, Solution
 from bngsim import _check
 
 FLOOR_FACTOR = 10.0
-CONVERGE_FLOOR = 30.0
+CONVERGE_FLOOR = 100.0
 CONVERGE_ORDER = 0.5
 
 
@@ -89,12 +93,14 @@ def judge(
     k_state: float,
     k_sens: float,
     window_peak: tuple[np.ndarray, np.ndarray | None] | None = None,
+    right_only: np.ndarray | None = None,
 ) -> Verdict:
     """One point: the run's species ``x`` (n_t, n_obs) and columns ``S``
     (n_t, n_obs, n_cols) against ``sol``. ``window_peak`` (a case whose
     ``Judge.peak`` is ``"window"``) is each column's peak over the whole window,
     from ``_reference.window_peak``; a column is then scaled by the larger of it
-    and its peak over the samples."""
+    and its peak over the samples. ``right_only`` marks the rows that owe the
+    value just after a crossing, one bool per row."""
     x = np.asarray(x, dtype=float)
     n_t, n_obs = x.shape
     have_s = bool(sens)
@@ -129,7 +135,8 @@ def judge(
 
     dr, er = scaled("right")
     dl, el = scaled("left")
-    # Choose a side per row (only rows at a crossing have two).
+    # Choose a side per row (only rows at a crossing have two), but where the
+    # one after the crossing is owed.
     sides = {"left": 0, "right": 0, "both": 0}
     d, e = dr.copy(), None if er is None else er.copy()
     for i in np.flatnonzero(sol.at_crossing):
@@ -139,6 +146,8 @@ def judge(
             sides["both"] += 1
         elif row_l < row_r:
             sides["left"] += 1
+            if right_only is not None and right_only[i]:
+                continue
             d[i] = dl[i]
             if e is not None:
                 e[i] = el[i]

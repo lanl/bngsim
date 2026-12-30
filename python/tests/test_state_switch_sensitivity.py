@@ -1318,9 +1318,10 @@ end groups
 """
         model = _model(tmp_path, text, name="crawl.net")
         sim = bngsim.Simulator(model, method="ode", sensitivity_params=["k", "thr1", "kb"])
-        with pytest.raises(SimulationError, match="rides that surface") as err:
+        with pytest.raises(
+            SimulationError, match="crosses there has no derivative.*in function 'fY'"
+        ):
             sim.run(sample_times=[0.0, 15.0, 100.0], rtol=1e-8, atol=1e-12)
-        assert "crosses another switch's surface" in str(err.value)
 
     @pytest.mark.parametrize("B0", [1e3, 3e6])
     def test_a_clamp_crossed_just_before_a_jump_leaves_the_jump_its_own_dtstar(self, tmp_path, B0):
@@ -1540,6 +1541,7 @@ end groups
         ):
             _model(tmp_path, text, name="mm_kcat.net")
 
+    @pytest.mark.previous_engine
     def test_a_reader_the_map_does_not_list_is_judged_as_before(self, tmp_path):
         """A rate that is a table indexed by a function that holds the
         condition, ``g() = tfun([0,1],[0,3], h)`` with ``h() = if(Aobs<thr,1,0)``,
@@ -1676,7 +1678,7 @@ end groups
         want_thr2 = (b_end(0.5, 2.0 + h) - b_end(0.5, 2.0 - h)) / (2 * h)
         np.testing.assert_allclose(got, [want_a, 0.0, want_thr2], rtol=1e-5, atol=1e-6)
 
-    @pytest.mark.parametrize("k", [1, 100, 300, 1000, -10, -100])
+    @pytest.mark.parametrize("k", [1, 100, 300, 1000, 10**9, -10, -100, -(10**9)])
     def test_a_switch_under_its_floor_whose_crossing_the_jump_moves_has_to_agree(
         self, tmp_path, k
     ):
@@ -1690,8 +1692,9 @@ end groups
         ulps main gives (3, 0), silently.
 
         With thr2 a hair ABOVE thr1 it is crossed first, the change in A's decay
-        comes after it, and (0, 3) is right. That was refused too, since the
-        rule did not ask which of the two is crossed first (tenth review)."""
+        comes after it, and (0, 3) is right. Within a thousand doubles the previous
+        engine takes the two for one instant and refuses them; a billion apart it
+        runs them in their order."""
         thr2 = float(2.0 * (1 - k * EPS))
         text = f"""begin parameters
     1 A0 10
@@ -1726,7 +1729,7 @@ end groups
         try:
             run = sim.run(t_span=(0.0, 6.0), n_points=3, rtol=1e-10, atol=1e-12)
         except SimulationError as e:
-            assert k > 0 and "cross at the same instant" in str(e)
+            assert abs(k) <= 1000 and "switches cross together there" in str(e)
             return
         names = list(run.species_names)
         s = np.asarray(run.sensitivities)[-1]
@@ -2206,7 +2209,7 @@ end groups
             match="come to rest on the surface.*set by rounding, not by the model",
         ) as info:
             sim.run(t_span=(0.0, 30.0), n_points=5, rtol=1e-8, atol=1e-12)
-        assert "'(Aobs)-(thr1)'" in str(info.value)
+        assert "'thr1-Aobs'" in str(info.value)
         assert "thr2" not in str(info.value)
 
     def test_the_trajectory_was_never_the_problem(self, tmp_path):
@@ -2441,6 +2444,7 @@ class TestWhatIsMergedIsOneCrossingTime:
         assert past.sum() >= 5
         np.testing.assert_allclose(w[past], -8.0, rtol=1e-6)
 
+    @pytest.mark.previous_engine
     def test_coincident_crossings_that_move_apart_are_refused(self, tmp_path):
         """``ku`` moves U's crossing and leaves V's exactly where it was, so
         the pair splits under the perturbation into two crossings with two
@@ -2898,6 +2902,7 @@ class TestACrossingWithNoJumpStillResumesPastTheSurface:
             f"by {jump!r}"
         )
 
+    @pytest.mark.previous_engine
     def test_it_resumes_past_the_surface_by_more_than_a_rounding_step(self, tmp_path):
         """…and the shared place is the after side, by the verified nudge.
 

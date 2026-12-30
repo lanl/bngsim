@@ -41,6 +41,8 @@ class CvodeSimulator::Impl::HeldMarch {
     bool step(double tout);
     // Starts again where it stands, with no history.
     void restart();
+    // Whether a rate that is not finite is read again with what is below 0 at 0.
+    void clamp_nonfinite(bool on) { user_data_.clamp_retries = on; }
     void allow_error_test_failures(int n) { CVodeSetMaxErrTestFails(cvode_mem_, n); }
 
     bool stepped() const { return stepped_; }

@@ -368,13 +368,13 @@ def test_the_workflow_runs_each_leg_on_its_flag():
 
 
 # --------------------------------------------------------------------------- #
-# A manual run under switches: held (issue #2053)
+# A manual run under switches: live (issues #2053, #2060)
 # --------------------------------------------------------------------------- #
-def test_a_held_run_runs_the_ode_legs_and_the_corpus_they_read():
-    out = _run([], "--held")
-    assert {leg for leg in pr_legs.LEGS if out[leg]} == set(pr_legs.HELD_LEGS)
+def test_a_live_run_runs_the_ode_legs_and_the_corpus_they_read():
+    out = _run([], "--ode")
+    assert {leg for leg in pr_legs.LEGS if out[leg]} == set(pr_legs.ODE_LEGS)
     assert out["corpus"]  # rr-ode and amici-sens read it
-    assert pr_legs.HELD_LEGS < ALL
+    assert pr_legs.ODE_LEGS < ALL
 
 
 def _steps(block: str) -> list[str]:
@@ -384,8 +384,8 @@ def _steps(block: str) -> list[str]:
     return [re.sub(r"^\s*#.*\n", "", s.replace("\\\n", " "), flags=re.M) for s in steps]
 
 
-def test_every_run_of_a_held_legs_runner_takes_the_workflows_switches():
-    """Each time a held leg's job runs one of its runners it passes
+def test_every_run_of_an_ode_legs_runner_takes_the_workflows_switches():
+    """Each time an ODE leg's job runs one of its runners it passes
     ``--switches "$PARITY_SWITCHES"``, but DSMTS, which is stochastic; no other
     leg's job passes it."""
     flag = '--switches "$PARITY_SWITCHES"'
@@ -395,19 +395,19 @@ def test_every_run_of_a_held_legs_runner_takes_the_workflows_switches():
                 m = re.search(r"uv run --no-sync python (\S+\.py)", line)
                 if not m or m.group(1).startswith("parity_checks/nightly/"):
                     continue
-                wants = job in pr_legs.HELD_LEGS and m.group(1) != "harness/run_dsmts.py"
+                wants = job in pr_legs.ODE_LEGS and m.group(1) != "harness/run_dsmts.py"
                 assert (flag in line) is wants, (job, line)
 
 
-def test_a_held_run_skips_dsmts_opens_no_issue_and_cannot_record():
+def test_a_live_run_skips_dsmts_opens_no_issue_and_cannot_record():
     jobs = _jobs()
-    live_only = "env.PARITY_SWITCHES == 'live'"
+    default_only = "env.PARITY_SWITCHES == 'held'"
     dsmts = [s for s in _steps(jobs["sbml"]) if "dsmts" in s.lower()]
-    assert len(dsmts) == 3 and all(live_only in s for s in dsmts)
+    assert len(dsmts) == 3 and all(default_only in s for s in dsmts)
     (issue,) = [s for s in _steps(jobs["report"]) if "tracking issue" in s.split("\n")[0]]
-    assert live_only in issue
+    assert default_only in issue
     plan = jobs["plan"]
-    assert 'elif [ "$PARITY_SWITCHES" = held ]; then\n' in plan
-    assert "python3 parity_checks/nightly/pr_legs.py --held" in plan
-    assert '[ "$mode" = record ] && [ "$PARITY_SWITCHES" != live ]' in plan
-    assert "PARITY_SWITCHES: ${{ inputs.switches || 'live' }}" in WORKFLOW.read_text()
+    assert 'elif [ "$PARITY_SWITCHES" = live ]; then\n' in plan
+    assert "python3 parity_checks/nightly/pr_legs.py --ode" in plan
+    assert '[ "$mode" = record ] && [ "$PARITY_SWITCHES" != held ]' in plan
+    assert "PARITY_SWITCHES: ${{ inputs.switches || 'held' }}" in WORKFLOW.read_text()

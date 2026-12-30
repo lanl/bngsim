@@ -61,6 +61,7 @@ def _columns(model, t_span=(0, 8)):
     return np.asarray(result.sensitivities)[-1, list(result.species_names).index("Y()"), :]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("cond", ["Bobs==0", "Bobs!=0"])
 def test_an_equality_the_state_sits_on_is_refused_by_name(tmp_path, cond):
     with pytest.raises(
@@ -75,6 +76,7 @@ def test_the_same_switch_written_as_its_crossing_is_exact(tmp_path):
     np.testing.assert_allclose(_columns(_model(tmp_path, "if(Aobs>q,kb,0)")), EXACT, rtol=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_the_same_switch_written_as_an_inequality_is_refused_at_its_tangency(tmp_path):
     """`Bobs<=0` names the same surface and is refused, as before: B leaves 0
     with no first-order motion. The equality now agrees with it."""
@@ -162,6 +164,7 @@ def test_a_leaving_a_switch_inside_the_equality_jumps_at_runs(tmp_path, q, a):
     np.testing.assert_allclose(_columns(bngsim.Model.from_net(str(path))), want, rtol=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_a_held_equality_is_read_at_the_run_start_time(tmp_path):
     """B is made at once before t = 1, so a run from 0 leaves `Bobs==0` at once
     and runs, while a run from 5 holds B at 0 until A falls to q and is
@@ -179,6 +182,7 @@ def test_a_held_equality_is_read_at_the_run_start_time(tmp_path):
         _columns(_model(tmp_path, "if(Bobs==0,kb,0)", f_b=f_b), t_span=(5, 20))
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("entry", ["run_batch", "compute_all_sensitivities"])
 def test_every_entry_point_refuses_it_typed(tmp_path, entry):
     """compute_all_sensitivities retried the refused chunk column by column and
@@ -262,6 +266,7 @@ def test_a_leaving_at_once_after_a_clock_stop_no_column_moves_runs(tmp_path):
     np.testing.assert_allclose(_clocked(tmp_path, ["kp", "kb"]), [0.0, 5.0], atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_leaving_at_once_after_a_clock_stop_a_column_moves_is_refused(tmp_path):
     """With t3 requested, the #48 jump at t3 reads Y's flow after the stop with
     B still on the surface: dY/dt3 would be 0 for 1. It stays refused."""

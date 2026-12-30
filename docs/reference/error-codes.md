@@ -267,16 +267,16 @@ Read the message for what does.
 (code-held-slide)=
 ### `held.slide`
 
-Raised as `NotSupportedError`. ``switches='held'`` reached a slide (the flows on both sides of a switch's surface point into it) that it cannot follow: a rate has no value on the surface itself, or the surface moves with the switch, as that of ``if(X < 1, 0, 1) + Y > 1.5`` does.
+Raised as `NotSupportedError`. The held engine reached a slide (the flows on both sides of a switch's surface point into it) that it cannot follow: a rate has no value on the surface itself, or the surface moves with the switch, as that of ``if(X < 1, 0, 1) + Y > 1.5`` does.
 
-Read the message: it names the switches and the instant. Leave ``switches`` out, or replace the switch by a smooth function.
+Read the message: it names the switches and the instant. Replace the switch by a smooth function, or pass ``switches='live'``.
 
 (code-held-not-supported)=
 ### `held.not_supported`
 
-Raised as `NotSupportedError`. ``switches='held'`` was asked of a model or an option the held engine does not take: another method than ODE, ``jacobian='jax'``, or a switch in an algebraic equation, among others.
+Raised as `NotSupportedError`. The held engine, the default for ODE runs, does not take the model or an option: a switch in an algebraic equation, or more crossings than one run can stop at, among others. ``switches='held'`` asked for beside another method than ODE or ``jacobian='jax'`` is refused too.
 
-Read the message, or leave ``switches`` out.
+Read the message, or pass ``switches='live'``.
 
 (code-usage-span-out-of-reach)=
 ### `usage.span_out_of_reach`
@@ -407,7 +407,7 @@ Read the message: it names the rate law, its denominator and the time. Keep the 
 (code-solver-branch-not-finite)=
 ### `solver.branch_not_finite`
 
-Raised as `SimulationError`. A rate law's branch was held past the surface where its switch flips, and that branch is not finite on the surface (a log or a negative power of what reaches 0 there), so it was refused by name; or the held engine set a branch at an instant where the right-hand side is not finite on it (``switches='held'``).
+Raised as `SimulationError`. A rate law's branch was held past the surface where its switch flips, and that branch is not finite on the surface (a log or a negative power of what reaches 0 there), so it was refused by name; or the held engine set a branch at an instant where the right-hand side is not finite on it (the held engine, the default).
 
 Read the message: it names the switch, the side held and the operation that is not finite. Write the rate law so the branch is finite on its surface, or keep the state off that surface.
 
@@ -421,21 +421,21 @@ Read the message: it names the switches and the instant. Separate the thresholds
 (code-solver-branches-not-settled)=
 ### `solver.branches_not_settled`
 
-Raised as `SimulationError`. ``steady_state(method='newton')`` of a model whose state comes to rest on the surface of a switch, held there by the rates on its two sides. The root of the rates on each side lies on the other, so Newton's method, which solves on one side at a time, settles on neither (``switches='held'``).
+Raised as `SimulationError`. ``steady_state(method='newton')`` of a model whose state comes to rest on the surface of a switch, held there by the rates on its two sides. The root of the rates on each side lies on the other, so Newton's method, which solves on one side at a time, settles on neither (the held engine, the default).
 
 Pass ``method='integration'``, which follows the state along the surface to its rest. The message names the switch.
 
 (code-solver-slide-not-unique)=
 ### `solver.slide_not_unique`
 
-Raised as `SimulationError`. The state slides along two or more switches' surfaces at once, and a rate law or a function reads two of the conditions together, as ``if(A < 1 && B < 2, k, 0)`` does. The slide fixes how much of the time each condition holds, not how much of it both do, so the value has no single answer (``switches='held'``).
+Raised as `SimulationError`. The state slides along two or more switches' surfaces at once, and a rate law or a function reads two of the conditions together, as ``if(A < 1 && B < 2, k, 0)`` does. The slide fixes how much of the time each condition holds, not how much of it both do, so the value has no single answer (the held engine, the default).
 
 Read the message: it names the switches, the instant and what reads them. Write the rate as a sum of terms that read one condition each, or replace the switches by smooth functions.
 
 (code-solver-chattering)=
 ### `solver.chattering`
 
-Raised as `SimulationError`. One switch's crossings go on without end: they come closer together than the run can tell apart, a thousand or more in a row, or close in on an instant that no run can reach by taking them one by one. ``sin(1/(5 - time())) > 0`` does so at ``t = 5``, and so does a state that a switch turns back towards its threshold again and again (``switches='held'``).
+Raised as `SimulationError`. One switch's crossings go on without end: they come closer together than the run can tell apart, a thousand or more in a row, or close in on an instant that no run can reach by taking them one by one. ``sin(1/(5 - time())) > 0`` does so at ``t = 5``, and so does a state that a switch turns back towards its threshold again and again (the held engine, the default).
 
 ``details`` gives the switch, the time and the number of crossings. End the run before that time, or replace the switch by a smooth function.
 
@@ -539,14 +539,14 @@ A run's warnings and fallbacks are kept on `result.notices`, and on the error of
 | `scan.dose_dropped` | A parameter scan cannot move the species the scanned parameter seeds: each point starts them at the state the scan started from, not at their dose. | Set each seeded species in `on_point`, as the message shows. For a scan that is not a sensitivity scan, `model.reset()` before it doses from the initial conditions instead. |
 | `sens.chain_rule_dropped` | A derived parameter's expression could not be differentiated; sensitivities through it read zero along that path. | Read sensitivities through that parameter as missing, not zero; check them by finite differences. |
 | `sens.chunk_split` | A group of sensitivity columns failed together and each was solved on its own. | Nothing to fix: the columns stand, at more cost. |
-| `sens.crossing_jump_dropped` | The analytic sensitivity right-hand side was declined in a model with a condition whose crossing time moves; CVODES' difference quotient, which carried the columns, drops the jump at that crossing, so the columns can be wrong from it on. | Check the columns against a finite difference of the trajectory before relying on them. The message names what declined the analytic right-hand side; where it says that removing the decline restores the jump, remove it. |
+| `sens.crossing_jump_dropped` | The analytic sensitivity right-hand side was declined in a model with a condition whose crossing time moves; CVODES' difference quotient, which carried the columns, drops the jump at that crossing, so the columns can be wrong from it on (``switches='live'`` only). | Check the columns against a finite difference of the trajectory before relying on them. The message names what declined the analytic right-hand side; where it says that removing the decline restores the jump, remove it. |
 | `sens.detection_failed` | Finding the switch, event or state crossings a sensitivity depends on failed; a gradient may miss the jump at one. | Check gradients across the model's switches and events by finite differences. |
 | `sens.nan_rows` | Rows of the sensitivity tensor are NaN or infinite where the chain rule they need is not available. | Leave those rows out: they mark derivatives BNGsim cannot give. |
 | `sens.one_sided` | Sensitivity columns are one-sided derivatives at a switch time that shares its instant with another or with the event that sets it, or that the run starts on. | Read those columns as one-sided derivatives at that instant. |
 | `sens.output_budget` | Deriving expression output sensitivities ran past its time budget; the functions not reached refuse when selected. | Raise or disable the budget with `BNGSIM_SENS_DERIV_BUDGET_S`, as the message says, or select only the expression outputs derived in time. |
 | `sens.parameters_skipped` | Parameters were left out of a sensitivity request because their columns could not mean what they say. | The message names the parameters left out and why; the result has no sensitivities for them. |
 | `sens.rhs_difference_quotient` | The analytic sensitivity right-hand side was declined; CVODES' difference quotient carried the sensitivity columns. | Nothing to fix: the sensitivities stand, computed more slowly. |
-| `smooth_pulse.event_reset` | A smooth bump on a variable an event assigns is placed from the variable's start and rate. | Check the pulse's placement where the event assigns the variable. |
+| `smooth_pulse.event_reset` | A smooth bump on a variable an event assigns is placed from the variable's start and rate (``switches='live'`` only). | Check the pulse's placement where the event assigns the variable. |
 | `solver.roundoff_steps` | The ODE solver took steps too small to move its clock (t + h == t); the rows after them can be wrong. | Call `result.check()`, which runs again at a tenth of the tolerance and says whether the answer moved, and read the rows from the time the message names on as suspect until it passes. Where the model allows it, run nearer t = 0, where the doubles are finer; tighter tolerances take smaller steps and make it worse. |
 | `ssa.negative_count` | A species count went negative in a stochastic run. | Fix the rate laws that let a count go negative; the trajectory past it is not a stochastic process. |
 | `ssa.reverse_fire` | A reaction fired in reverse because its rate law evaluated negative. | Nothing to fix if the negative rate is meant: the reaction runs in reverse so the mean tracks the ODE. Otherwise fix the rate law so it cannot go negative. |

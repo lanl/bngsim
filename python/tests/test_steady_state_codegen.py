@@ -187,6 +187,7 @@ class TestSensitivityUsesAnalyticalRhs:
         # against a re-solve at kcat, Km ± h, which agrees to solver noise.
         assert np.max(np.abs(np.asarray(ss.sensitivity))) < 1e-8
 
+    @pytest.mark.previous_engine
     def test_a_model_that_still_declines_differences_dfdp_and_says_so(
         self, tmp_path, caplog, monkeypatch
     ):

@@ -566,6 +566,7 @@ def test_a_long_rest_on_a_latch_is_refused_on_the_held_engine(data_dir, tmp_path
         sim.run(t_span=(0.0, 1000.0), n_points=n_points, rtol=10**-10.5, atol=10**-10.5)
 
 
+@pytest.mark.previous_engine
 def test_a_grazed_root_does_not_restart_the_run(data_dir, tmp_path):
     """``moving``'s threshold dips to touch Voltage within the tolerance near
     t = 147.5 and rises off it again. Where an output lands near the touch the
@@ -930,6 +931,7 @@ def test_a_residual_too_deep_to_print_keeps_every_root(tmp_path):
     assert _final_Y(model, 1e-10) == pytest.approx(_gate_exact(0.01), rel=1e-5)
 
 
+@pytest.mark.previous_engine
 def test_a_batch_scans_once_for_all_its_rows(tmp_path, monkeypatch):
     """Every row runs on a clone, which inherits the scan only if the parent
     has made it. The parent had not, so each row scanned again, and the next
@@ -1012,7 +1014,8 @@ end groups
 """
 
 
-def test_a_residual_that_starts_at_zero_prints_nothing(tmp_path):
+@pytest.mark.parametrize("switches", ["held", "live"])
+def test_a_residual_that_starts_at_zero_prints_nothing(tmp_path, switches):
     """``E`` starts at 0 and nothing produces it, so the residual of ``E>0`` is
     identically zero and CVODE warns about it on stdout. A discontinuity root
     already had its warnings routed to the null sink; a state-switch root makes
@@ -1027,7 +1030,7 @@ def test_a_residual_that_starts_at_zero_prints_nothing(tmp_path):
     script = textwrap.dedent(f"""
         import bngsim
         m = bngsim.Model.from_net({str(path)!r})
-        r = bngsim.Simulator(m).run(t_span=(0.0, 10.0), n_points=11)
+        r = bngsim.Simulator(m, switches={switches!r}).run(t_span=(0.0, 10.0), n_points=11)
         print("Y", float(r.species[-1][1]))
     """)
     done = subprocess.run(
@@ -1086,6 +1089,7 @@ def _within_budget(rooted, unrooted, **run):
     return bngsim.Simulator(rooted).run(**run, timeout=budget), reference
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("n_points", [None, 401])
 def test_a_slide_is_stepped_along_its_surface(tmp_path, n_points):
     """The issue's model ran 7.6 times as long as the same model with no
@@ -1941,6 +1945,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine
 def test_a_held_residual_leaving_its_band_is_no_root(tmp_path):
     """Where a held residual's band runs out, CVODE returns a root of what it
     is shown, which is not a crossing and must not be handled as one: taken
@@ -2027,6 +2032,7 @@ _HOLD_CASES = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", list(_HOLD_CASES))
 def test_holding_takes_the_steps_main_takes(tmp_path, monkeypatch, case):
     """Holding a residual changes which crossings CVODE locates, never what
@@ -2052,7 +2058,8 @@ def test_holding_takes_the_steps_main_takes(tmp_path, monkeypatch, case):
     assert units.max() <= 2.0, units.max()
 
 
-def test_a_held_slide_prints_nothing(tmp_path):
+@pytest.mark.parametrize("switches", ["held", "live"])
+def test_a_held_slide_prints_nothing(tmp_path, switches):
     """A held slide no longer returns at every step, so CVODE's calls end on
     their batch limit, and CVODE logs each end as an error: 132 lines of
     "mxstep steps taken before reaching tout" on this run. A run that holds a
@@ -2063,7 +2070,8 @@ def test_a_held_slide_prints_nothing(tmp_path):
     script = textwrap.dedent(f"""
         import bngsim
         m = bngsim.Model.from_net({str(path)!r})
-        r = bngsim.Simulator(m).run(sample_times=[0.0, 4.25], rtol=1e-5, atol=1e-5)
+        r = bngsim.Simulator(m, switches={switches!r}).run(
+            sample_times=[0.0, 4.25], rtol=1e-5, atol=1e-5)
         print("S", float(r.species[-1][0]))
     """)
     done = subprocess.run(
@@ -2088,8 +2096,8 @@ def _batch_ends_between(path, hold, start, stop, *, pulse_stops=True):
         if not {pulse_stops!r}:
             spm.smooth_pulse_stops = lambda *a, **k: []
         m = bngsim.Model.from_net({str(path)!r})
-        bngsim.Simulator(m).run(sample_times=[0.0, 4.0], rtol=1e-6, atol=1e-8,
-                                max_step=0.05, max_steps=20)
+        bngsim.Simulator(m, switches="live").run(
+            sample_times=[0.0, 4.0], rtol=1e-6, atol=1e-8, max_step=0.05, max_steps=20)
     """)
     env = dict(os.environ, BNGSIM_STATE_SWITCH_HOLD=hold, BNGSIM_LOG_SPENT_BATCHES="1")
     done = subprocess.run(
@@ -2099,6 +2107,7 @@ def _batch_ends_between(path, hold, start, stop, *, pulse_stops=True):
     return [t for t in times if start < float(t) < stop]
 
 
+@pytest.mark.previous_engine
 def test_a_released_hold_logs_what_main_logs(tmp_path):
     """While a run holds a residual, CVODE's error log is in the null sink; once
     nothing is held it goes back. Kept in the sink for the rest of the run, the
@@ -2150,7 +2159,8 @@ def _scaled_slide(tmp_path, H, cond, hold):
     script = textwrap.dedent(f"""
         import bngsim
         m = bngsim.Model.from_net({str(path)!r})
-        r = bngsim.Simulator(m).run(sample_times=[0.0, 28.0, 29.5], rtol=1e-3, atol=1e-5)
+        r = bngsim.Simulator(m, switches="live").run(
+            sample_times=[0.0, 28.0, 29.5], rtol=1e-3, atol=1e-5)
         print("RUN", r.solver_stats["n_steps"], float(r.species[-1][0]).hex())
     """)
     env = dict(os.environ)

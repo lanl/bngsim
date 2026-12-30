@@ -26,7 +26,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 #: The families phase 0 builds (#1781's list). A case names one.
@@ -353,6 +353,14 @@ class Case:
     * ``slice``: the points the PR slice runs, at most ``SLICE_CAP``.
     * ``steady_mask``: for ``SteadyState`` points, the species the convergence
       test reads (``steady_state(mask=...)``); empty for all of them.
+    * ``exact``: which of the reference's crossings happen at an instant known to
+      the bit: one on time alone, one a clock carries, or a fixed-time event. A
+      sample on such a crossing owes the value just after it (the contract's D1
+      (a)); on any other, the run's own located crossing may fall on either side
+      of the sample, and either value passes. True is all of them, False none,
+      and a function of the parameters gives their times. None, the default, is
+      all of them where every switch reads time only, and none otherwise, so a
+      clock's case asks for it.
     * ``spec_rows``: the parameter rows the spec check reads, every row when
       None. The spec is one model whatever the row, and the check moves every
       parameter it reads anyway, so a case whose rows stall a plain run (#1779,
@@ -383,6 +391,7 @@ class Case:
     known: Mapping[str, Known] = field(default_factory=dict)
     timeout: float = 60.0
     steady_mask: tuple[str, ...] = ()
+    exact: bool | Callable[[dict[str, float]], Sequence[float]] | None = None
     spec_rows: tuple[Mapping[str, float], ...] | None = None
     exclude: Mapping[str, str] = field(default_factory=dict)
     note: str = ""
@@ -402,6 +411,15 @@ class Case:
         span = self.t_span(dict(values or self.values())) if callable(self.t_span) else self.t_span
         t0, t1 = span
         return float(t0), float(t1)
+
+    def exact_instants(
+        self, values: Mapping[str, float], crossings: Sequence[float]
+    ) -> tuple[float, ...]:
+        """Which of ``crossings`` are at an instant known to the bit (``exact``)."""
+        if callable(self.exact):
+            return tuple(float(t) for t in self.exact(dict(values)))
+        every = all(s.reads == "time" for s in self.switches) if self.exact is None else self.exact
+        return tuple(float(t) for t in crossings) if every else ()
 
     @property
     def steady(self) -> bool:

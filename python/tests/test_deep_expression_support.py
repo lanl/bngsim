@@ -123,17 +123,28 @@ def _dS_dk(path: str) -> float:
 
 #: Depths below and past the old collector's limit. Case a failed from 197
 #: levels, case b (in the form the SBML loader writes it) from about 80.
-CASES = [("a", 10), ("a", 197), ("a", 250), ("b", 10), ("b", 80), ("b", 100)]
+#: Case a's event puts S on its own trigger's threshold, where the flow makes the
+#: trigger true again at once: the previous engine refuses it as Zeno behaviour.
+_A = pytest.mark.previous_engine
+CASES = [
+    pytest.param("a", 10, marks=_A),
+    pytest.param("a", 197, marks=_A),
+    pytest.param("a", 250, marks=_A),
+    ("b", 10),
+    ("b", 80),
+    ("b", 100),
+]
+TWO = [pytest.param("a", 250, marks=_A), ("b", 100)]
 
 
-@pytest.mark.parametrize("case, depth", CASES, ids=[f"{c}-{d}" for c, d in CASES])
+@pytest.mark.parametrize("case, depth", CASES)
 def test_sensitivity_matches_closed_form(tmp_path, case, depth):
     """Before the fix: -2.257698 for deep (a) (dt*/dp dropped) and -3.678795
     for deep (b) (jump sensitivity zeroed), with no warning."""
     assert _dS_dk(_sbml(tmp_path, case, depth)) == pytest.approx(EXPECTED, abs=1e-4)
 
 
-@pytest.mark.parametrize("case, depth", [("a", 250), ("b", 100)], ids=["a-250", "b-100"])
+@pytest.mark.parametrize("case, depth", TWO)
 def test_sensitivity_matches_finite_difference(tmp_path, case, depth):
     """The closed form, checked independently of the code under test."""
     path = _sbml(tmp_path, case, depth)
@@ -143,7 +154,7 @@ def test_sensitivity_matches_finite_difference(tmp_path, case, depth):
     assert _dS_dk(path) == pytest.approx(fd, abs=1e-4)
 
 
-@pytest.mark.parametrize("case, depth", [("a", 250), ("b", 100)], ids=["a-250", "b-100"])
+@pytest.mark.parametrize("case, depth", TWO)
 def test_trajectory_was_never_the_problem(tmp_path, case, depth):
     """S(1) = 20 e^-1 at every depth; only the dependency set was lost."""
     assert _s_at_1(_sbml(tmp_path, case, depth)) == pytest.approx(20 * math.exp(-1), rel=1e-5)

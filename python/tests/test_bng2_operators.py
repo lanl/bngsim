@@ -146,6 +146,7 @@ def test_an_expression_without_the_operators_is_not_touched(tmp_path, text):
     assert next(p[2] for p in parsed["parameters"] if p[0] == "p") == text
 
 
+@pytest.mark.previous_engine
 def test_a_switch_written_with_the_operators_is_seen(tmp_path):
     """The held engine and the sensitivities find a clock switch by the text of
     its condition. Under ``~`` it is the switch its engine spelling is, and one

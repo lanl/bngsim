@@ -25,6 +25,7 @@ import bngsim
 import numpy as np
 import pytest
 
+CANNOT = "CVODE cannot integrate over"
 DECAY = "species A = 1, B = 0; k = 1; J1: A -> B; k*(1 + 0*time)*A;"  # reads the clock
 EVENT = DECAY + " E1: at time > 2e17: A = 1;"
 
@@ -63,7 +64,8 @@ def test_an_output_inside_the_band_where_the_model_moves_is_refused(text, times)
     sim = _sim(text)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        with pytest.raises(bngsim.UsageError, match="CVODE cannot integrate over") as info:
+        says = "too coarse to place a switch or an event" if text is EVENT else CANNOT
+        with pytest.raises(bngsim.UsageError, match=says) as info:
             sim.run(**times, start="initial")
     assert info.value.code == "usage.span_out_of_reach"
     assert "nearer t = 0" in str(info.value)
@@ -137,6 +139,7 @@ def test_a_sample_a_double_after_a_dose_keeps_its_row(t_dose, t_end, n_points):
     np.testing.assert_allclose(np.delete(s, i + 1, axis=0), on_grid, rtol=1e-5, atol=1e-3)
 
 
+@pytest.mark.previous_engine
 def test_an_output_inside_the_band_after_a_step_where_the_model_moves_is_refused():
     # The cold loop's other exit: a delayed bolus executes 32 before an output
     # at 1e17, where the doubles are 16 apart, and the row there was the state
@@ -146,7 +149,7 @@ def test_an_output_inside_the_band_after_a_step_where_the_model_moves_is_refused
         "E1: at 2048 after (time >= 1e17 + 2048): A = 1;"
     )
     t0 = 1e17
-    with pytest.raises(bngsim.UsageError, match="CVODE cannot integrate over") as info:
+    with pytest.raises(bngsim.UsageError, match=CANNOT) as info:
         _sim(text).run(sample_times=[t0, t0 + 4096 + 32, t0 + 8192], start="initial")
     assert info.value.code == "usage.span_out_of_reach"
     # 64 after it, outside the band, the output is integrated to.
@@ -180,6 +183,6 @@ def test_a_slow_model_far_out_is_refused_where_its_row_is_past_tolerance():
     # time scale, 1e7. On main its row was the start state, B = 0, where B is
     # 1 - e^-1.6e-6 = 1.6e-6, 160 times atol.
     slow = DECAY.replace("k = 1;", "k = 1e-7;")
-    with pytest.raises(bngsim.UsageError, match="CVODE cannot integrate over") as info:
+    with pytest.raises(bngsim.UsageError, match=CANNOT) as info:
         _sim(slow).run(sample_times=[1e17, 1e17 + 16, 1e17 + 64], start="initial")
     assert info.value.code == "usage.span_out_of_reach"

@@ -68,9 +68,17 @@ std::vector<double> flows_with(Integrator &integ, Host &host, double t, const do
     return f;
 }
 
+std::vector<int> Jump::named(const std::vector<int> &beside) const {
+    std::vector<int> out = slots_of(flips_);
+    for (const int slot : beside)
+        add_unique(out, slot);
+    return out;
+}
+
 std::vector<double> Jump::after(double t, const double *x, const std::vector<double> &f_after,
                                 const std::vector<int> &extra_at_a_tie,
-                                const std::vector<int> &extra_no_tau) {
+                                const std::vector<int> &extra_no_tau,
+                                const std::vector<int> &beside) {
     std::vector<double> s = s_before_;
     std::vector<int> at_a_tie;
     std::vector<int> no_tau;
@@ -119,7 +127,7 @@ std::vector<double> Jump::after(double t, const double *x, const std::vector<dou
         std::copy(got.begin(), got.end(), s.begin() + static_cast<std::ptrdiff_t>(j * n_));
     }
     if (!at_a_tie.empty() || !no_tau.empty())
-        host_.columns().refuse_columns(t, at_a_tie, no_tau);
+        host_.columns().refuse_columns(t, at_a_tie, no_tau, {{}, named(beside)});
     if (!one_sided.empty() && place_ != FlipsAt::kGoneOver)
         host_.columns().note_one_sided(t, one_sided);
     return s;
@@ -797,6 +805,34 @@ void watch_columns_past_surfaces(Integrator &integ, Host &host, const HeldPlan &
     }
 }
 
+// Whether the surface's rate of change along the flows, `gdot` at the crossing, turns or changes by
+// half within `dt` of it on either side.
+static bool turns_within(Integrator &integ, Host &host, int surface, const Arrival &at, double gdot,
+                         double dt) {
+    const std::size_t n = at.x.size();
+    const auto rate_at = [&](double h) {
+        std::vector<double> x(n);
+        for (std::size_t i = 0; i < n; ++i)
+            x[i] = at.x[i] + h * at.f[i];
+        std::vector<double> f(n, 0.0);
+        integ.flows(at.t + h, x.data(), f.data());
+        if (!all_finite(f))
+            return std::numeric_limits<double>::quiet_NaN();
+        std::vector<int> sp;
+        std::vector<double> gx;
+        double rate = 0.0;
+        host.eval_root_grad(surface, at.t + h, x.data(), sp, gx, rate);
+        for (std::size_t k = 0; k < sp.size(); ++k)
+            rate += gx[k] * f[static_cast<std::size_t>(sp[k])];
+        return rate;
+    };
+    const auto turned = [&](double rate) {
+        return std::isfinite(rate) &&
+               (rate * gdot <= 0.0 || std::fabs(rate - gdot) >= 0.5 * std::fabs(gdot));
+    };
+    return turned(rate_at(dt)) || turned(rate_at(-dt));
+}
+
 RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan, int surface,
                              bool grazing_near_miss, const Arrival &at) {
     const double t = at.t;
@@ -809,6 +845,11 @@ RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan
     out.surface = surface;
     out.reads_state = root.reads_state;
     out.grazing_near_miss = grazing_near_miss;
+    out.tau.assign(static_cast<std::size_t>(nc), 0.0);
+    if (host.lifted(surface)) {
+        host.eval_root_grad(surface, t, x, out.sp, out.gx, out.gt);
+        return out; // no column jumps there by more than the tolerances
+    }
     for (const HeldRootSlot &sl : root.slots) {
         if (sl.in_rhs && sl.is_jump) {
             out.has_rhs_jump = true;
@@ -820,8 +861,6 @@ RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan
     host.columns().eval_root_gp(surface, t, x, gp);
     if (static_cast<int>(gp.size()) < nc)
         gp.resize(static_cast<std::size_t>(nc), 0.0);
-
-    out.tau.assign(static_cast<std::size_t>(nc), 0.0);
 
     // Near-miss grazing dip (e.g. `graze_exact` undershooting by 1e-15): any
     // column whose numerator has a nonzero term moves the graze.
@@ -854,40 +893,7 @@ RootTauInfo compute_root_tau(Integrator &integ, Host &host, const HeldPlan &plan
         if (out.has_rhs_jump && tol_g > 0.0) {
             const double span_cap = (at.t_span > 0.0) ? (0.1 * at.t_span) : 0.1;
             const double dt_unc = std::min(held::kHeldRestBand * out.sigma_t, span_cap);
-            if (dt_unc > 0.0) {
-                auto probe_gdot = [&](double dir, double &val) -> bool {
-                    const double tp = t + dir * dt_unc;
-                    std::vector<double> xp(static_cast<std::size_t>(n));
-                    for (int i = 0; i < n; ++i)
-                        xp[static_cast<std::size_t>(i)] =
-                            x[i] + dir * dt_unc * at.f[static_cast<std::size_t>(i)];
-                    std::vector<double> fp(static_cast<std::size_t>(n), 0.0);
-                    integ.flows(tp, xp.data(), fp.data());
-                    if (!all_finite(fp))
-                        return false;
-                    std::vector<int> spp;
-                    std::vector<double> gxp;
-                    double gtp = 0.0;
-                    host.eval_root_grad(surface, tp, xp.data(), spp, gxp, gtp);
-                    double gd = gtp;
-                    for (std::size_t k = 0; k < spp.size(); ++k)
-                        gd += gxp[k] * fp[static_cast<std::size_t>(spp[k])];
-                    if (!std::isfinite(gd))
-                        return false;
-                    val = gd;
-                    return true;
-                };
-                double gd_p = 0.0, gd_m = 0.0;
-                const bool ok_p = probe_gdot(+1.0, gd_p);
-                const bool ok_m = probe_gdot(-1.0, gd_m);
-                const double ag = std::fabs(gdot.value);
-                if ((ok_p &&
-                     (gd_p * gdot.value <= 0.0 || std::fabs(gd_p - gdot.value) >= 0.5 * ag)) ||
-                    (ok_m &&
-                     (gd_m * gdot.value <= 0.0 || std::fabs(gd_m - gdot.value) >= 0.5 * ag))) {
-                    near_graze = true;
-                }
-            }
+            near_graze = dt_unc > 0.0 && turns_within(integ, host, surface, at, gdot.value, dt_unc);
         }
     }
 

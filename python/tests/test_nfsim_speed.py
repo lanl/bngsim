@@ -4,8 +4,7 @@ Each run goes in its own process, so that a return of the slow path fails the
 test at a time limit instead of holding up the suite. The test holds the CPU
 time the run takes to a bound far below the slow path's, as a wall-clock limit
 alone would pass the slow path on a fast enough machine and fail the fast one on
-a loaded one. The carries that keep these fast are listed in
-``scripts/vendor_nfsim.py``.
+a loaded one. bngsim carried the fixes for both until NFsim v2.0.3 took them.
 
 ``gel_without_compartments.xml``: NFsim v2.0.2 finds a molecule's species
 compartment by walking the molecule's whole complex in search of a 2-D
@@ -46,10 +45,10 @@ with bngsim.NfsimSession(sys.argv[1]) as s:
     print(cpu, *(int(r.observables[name][-1]) for name in sys.argv[3:]))
 """
 
-# Both runs take under a second of CPU on macOS arm64; without their carries
-# the gel took 11 s to reach t = 5 (117 s to t = 50), and the kinase model 90 s
-# to reach t = 50. The CPU bound is more than ten times what the fast path takes
-# and a sixth of the slow path; the wall-clock limit only keeps a slow run from
+# Both runs take under a second of CPU on macOS arm64; in v2.0.2 the gel took
+# 11 s to reach t = 5 (117 s to t = 50), and the kinase model 90 s to reach
+# t = 50. The CPU bound is more than ten times what the fast path takes and a
+# sixth of the slow path; the wall-clock limit only keeps a slow run from
 # holding up the suite.
 # The sanitizer job's build runs this code several times slower (17 s of CPU for
 # the kinase model there), and it sets BNGSIM_TEST_TIMEOUT_SCALE for such

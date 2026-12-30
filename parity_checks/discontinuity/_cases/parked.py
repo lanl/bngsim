@@ -1,13 +1,11 @@
 """Parked cases: a state held on a surface, or crawling up to one (issue #1913:
-filed bugs in #1781's area, each a strict expected failure until its fix
-lands).
+filed bugs in #1781's area).
 
-* #1796: ``steady_state()`` stalls one ulp short of a threshold the state
-  approaches slowly, and returns that state with ``converged=False``.
-* #1991: ``run()`` of #1796's model refuses the slow approach as "at rest"
-  when an output row falls inside the tolerance band short of the threshold.
+* #1796: ``steady_state()`` past a threshold the state approaches slowly.
+* #1991: ``run()`` of #1796's model, with an output row inside the tolerance
+  band short of the threshold.
 * #1798: a rate law gated on a window of zero width that the state sits on,
-  ``if(Bobs<=0 && Bobs>=0, kb, 0)``, loses the exit time's columns.
+  ``if(Bobs<=0 && Bobs>=0, kb, 0)``, and the exit time's columns.
 """
 
 from __future__ import annotations
@@ -15,7 +13,7 @@ from __future__ import annotations
 import dataclasses as _dc
 
 from _branchwise import Spec, Surface
-from _case import Axes, Case, Judge, Known, SteadyState, Switch, Uniform, point
+from _case import Axes, Case, Judge, SteadyState, Switch, Uniform, point
 from _closed_forms import (
     parked_asymptote,
     parked_event_onto,
@@ -26,7 +24,6 @@ from _closed_forms import (
 from _reference import Limit, Permitted
 
 from _cases import _families as _F
-from _cases.pulse import _known
 from _cases.residual import _net
 from _cases.step import STATE_GRIDS
 
@@ -139,22 +136,11 @@ CASES = (
             converge=False,
             why="a steady state's error is set by steady_state's tol, not its rtol",
         ),
-        known={
-            f"steady_slow_threshold|rtol={r},grid=steady-{m},sens=none": Known(
-                1796,
-                AssertionError,
-                "steady_state() stalls one ulp short of a slowly approached threshold",
-            )
-            for r in ("1e-08", "1e-10")
-            for m in ("integration", "newton")
-        },
         spec_rows=({"r": 1e-6},),
         note=(
             "#1796: A rises at r to a threshold at 5, which it reaches at t = 1000, and past "
-            "it relaxes to 6. The steady state is A = 6, Y = 0. At r = 1e-9 the march stalls "
-            "one ulp short of 5 and returns that state with converged=False, from rtol 1e-8 "
-            "on; at rtol 1e-6, and at r = 1e-6, it crosses and is right. The spec check reads "
-            "r = 1e-6, as a plain run at r = 1e-9 meets #1991."
+            "it relaxes to 6. The steady state is A = 6, Y = 0. At r = 1e-9 the previous engine's "
+            "march stalled one ulp short of 5 from rtol 1e-8 on, and returned that state."
         ),
     ),
     Case(
@@ -182,30 +168,11 @@ CASES = (
             point(1e-10, Uniform(31), r=1e-7),
         ),
         judge=Judge(),
-        known={
-            "slow_threshold_run|rtol=1e-08,grid=u31,sens=none": Known(
-                1991,
-                "SimulationError",
-                "a slow approach is refused as at rest when a row falls inside its band",
-            ),
-            "slow_threshold_run[r=1e-07]|rtol=1e-06,grid=u31,sens=none": Known(
-                1991,
-                "SimulationError",
-                "the same refusal at r = 1e-7, where rtol 1e-6 leaves a wider band",
-            ),
-            "slow_threshold_run|rtol=1e-10,grid=u31,sens=none": Known(
-                1989,
-                AssertionError,
-                "the slowly crossed switch is taken 1.3e-3 late, A(1026.7) 2.5e-6 low",
-            ),
-        },
         note=(
             "#1991, on #1796's model as a time course: at r = 1e-9 and rtol 1e-8, the row at "
-            "t = 880 falls while A is 1.2e-7 short of 5, inside the 2.8e-7 band, and the run "
-            "refuses it as come to rest, though r carries A onto the surface at t = 1000. "
-            "Two rows run to A = 6, and so does r = 1e-7 but at rtol 1e-6, whose wider band "
-            "it lands in at t = 880 too. At rtol 1e-10 the 31 rows also show #1989: the "
-            "switch is taken 1.3e-3 late."
+            "t = 880 falls while A is 1.2e-7 short of 5, inside a band of 2.8e-7, and the "
+            "previous engine refused it as come to rest, though r carries A onto the surface at "
+            "t = 1000."
         ),
     ),
     Case(
@@ -225,18 +192,10 @@ CASES = (
             point(1e-10, Uniform(81)),
         ),
         judge=Judge(),
-        known={
-            f"parked_zero_window|rtol={r},grid=u81,sens=a+q+kb": Known(
-                1798,
-                AssertionError,
-                "a zero-width window the state sits on loses the exit time's columns",
-            )
-            for r in ("1e-08", "1e-10")
-        },
         note=(
             "#1798: Y is made at kb while B sits at exactly 0, gated on "
-            "if(Bobs<=0&&Bobs>=0,kb,0), so Y(8) = kb*t* with t* = ln(10/q)/a. The run gives "
-            "dY/da = dY/dq = 0 for -6.44 and -1. The == spelling is refused."
+            "if(Bobs<=0&&Bobs>=0,kb,0), so Y(8) = kb*t* with t* = ln(10/q)/a. The previous "
+            "engine gave dY/da = dY/dq = 0 for -6.44 and -1."
         ),
     ),
 )
@@ -323,6 +282,7 @@ CASES = (
             point(1e-12, _F.Uniform(4), (), tp=25.0),
         ),
         judge=Judge(),
+        exact=lambda p: (p["tp"],),
         note=(
             "X starts exactly on its surface, X = th, where its own branch's flow is 0, so it stays "
             "there while Y is made at kb; a time switch at tp lifts it off. Which branch holds on "
@@ -364,7 +324,14 @@ CASES = (
             point(1e-6, _F.Uniform(31), ONTO_COLS, q=1.0),
             point(1e-12, _F.Uniform(4), (), kb=3.0),
         ),
-        judge=Judge(),
+        judge=Judge(
+            converge=False,
+            why=(
+                "at q = 1 a plain run's error goes from 11 times its tolerance at rtol 1e-10 to "
+                "11 or 117 at 1e-12, by its step sequence, where the convergence rule allows 114"
+            ),
+        ),
+        exact=lambda p: (p["te"],),
         note=(
             "#1279's first row: an event sets B = 0 onto the equality B == 0 that Y's rate reads, "
             "and B sits on it until A falls through q. Y = kb*(min(t, t*) - te); #1279 found its "
@@ -410,7 +377,6 @@ CASES = (
             point(1e-8, _F.Uniform(31), (), k=2.0, dl=0.0),
             point(1e-6, _F.Uniform(4), (), dl=1e-12),
         ),
-        judge=Judge(),
         note=(
             "#1451's mechanism without its model: X approaches th - dl from below and never reaches "
             "the step, so Y = k2*t. With dl at 0 or 1e-12 the state rests inside every tolerance of "
@@ -418,21 +384,4 @@ CASES = (
             "branch."
         ),
     ),
-)
-
-#: What parked_event_onto's marks fail with.
-ONTO_SHORT = (
-    AssertionError,
-    "#2020: Y, made while B sits on B == 0, comes back short in a plain run, as if B left 0 "
-    "before A reached q",
-)
-_ONTO_MARKS = {
-    (2020, ONTO_SHORT): [
-        ({}, (), ("1e-08",), ("u4",)),
-        ({"a": 0.2}, (), ("1e-10",), ("aligned2",)),
-        ({"kb": 3.0}, (), ("1e-08",), ("aligned31", "u31")),
-    ],
-}
-CASES = tuple(
-    _F.with_marks(c, _known(c, _ONTO_MARKS)) if c.name == "parked_event_onto" else c for c in CASES
 )

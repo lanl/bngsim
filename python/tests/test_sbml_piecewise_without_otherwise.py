@@ -128,8 +128,8 @@ def test_a_rate_law_past_its_pieces_fails_there_and_says_what_it_reads(sim):
     with pytest.raises(SimulationError) as info:
         _run(_model(), **sim)
     message = str(info.value)
-    assert info.value.code == "solver.failed"
-    assert "non-finite value at t=5" in message
+    assert info.value.code == "solver.branch_not_finite"
+    assert "not finite at t = 5" in message
     assert "read _piecewise_undefined" in message
     assert "if the run reached such a time or state" in message
 
@@ -208,7 +208,7 @@ def test_an_event_assignment_with_no_piece_that_holds_is_not_zero():
     # At t = 2 the assignment's only piece (time > 8) fails. y2, which an event
     # sets, is a state; NaN there stops the run at t = 2, where main set 0.
     model = _model(rate="2", event=("time >= 2", "piecewise(5, time > 8)"))
-    with pytest.raises(SimulationError, match="CV_CONV_FAILURE"):
+    with pytest.raises(SimulationError, match="not finite at t = 2.*y2 = nan"):
         bngsim.Simulator(model).run(t_span=(0, 4), n_points=3)
 
 
@@ -478,6 +478,7 @@ def test_a_stoichiometry_math_is_named_by_the_warning():
     ]
 
 
+@pytest.mark.previous_engine
 def test_the_retry_warning_says_what_the_expressions_read(caplog):
     with caplog.at_level(logging.WARNING, logger="bngsim"), pytest.raises(SimulationError):
         _run(_model())

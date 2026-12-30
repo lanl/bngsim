@@ -253,6 +253,7 @@ def test_a_clone_that_moves_another_rate_does_not_rescan(net, monkeypatch):
     assert scans == [] and roots_scans == []
 
 
+@pytest.mark.previous_engine
 def test_a_batch_at_another_verdict_scans_it_once(net, monkeypatch):
     """Rows whose clock rate sits at another verdict than the parent's share
     one scan of it: the memo is the model's and its clones'. Kept in one slot
@@ -270,6 +271,7 @@ def test_a_batch_at_another_verdict_scans_it_once(net, monkeypatch):
     assert len(roots_scans) == 1
 
 
+@pytest.mark.previous_engine
 def test_a_run_probes_for_its_clocks_once(net, monkeypatch):
     """The stops and the roots of one run read one key: the roots are asked
     beside the conditions the stops were placed for, not after a second probe

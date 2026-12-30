@@ -1658,8 +1658,8 @@ static int cvode_ss_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void *
     });
 }
 
-// Today's engine under the march: CVODE, one internal step at a time, on the right-hand side as it
-// is, whose switches read the state live.
+// The previous engine under the march: CVODE, one internal step at a time, on the right-hand side
+// as it is, whose switches read the state live.
 class LiveStepper final : public SteadyStepper {
   public:
     // How many crossings of a rate-law condition one session restarts on
@@ -1742,11 +1742,7 @@ class LiveStepper final : public SteadyStepper {
             // every solve. This context's warnings go to the null sink, unless
             // the caller set SUNLOGGER_WARNING_FILENAME (issue #1680); errors
             // still come back as flags.
-            SUNLogger logger = nullptr;
-            if (!caller_routes_sundials_warnings() &&
-                SUNContext_GetLogger(ctx_, &logger) == SUN_SUCCESS && logger != nullptr) {
-                SUNLogger_SetWarningFilename(logger, bngsim::null_device);
-            }
+            drop_sundials_warnings(ctx_);
         }
     }
 

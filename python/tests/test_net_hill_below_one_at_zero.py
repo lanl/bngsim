@@ -149,6 +149,7 @@ def test_a_run_that_drains_s_reaches_the_absorbing_state(tmp_path, lhs):
     np.testing.assert_allclose(got[:2], [0.0, 20.0], rtol=0, atol=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_s_held_at_zero_by_a_saturated_flux(tmp_path):
     """An influx of 1 against S + E -> P + E whose flux is about 1.5 at the
     smallest positive S when h = 0.001: S slides along 0 and P gains the whole
@@ -281,6 +282,7 @@ def test_what_must_not_change(tmp_path, h):
         assert m.rhs([-1e-9, 0.0, 1.0, 3.0])[1] == 0.0
 
 
+@pytest.mark.previous_engine
 def test_the_native_jacobian_still_takes_the_rewrite(tmp_path):
     """The rewrite is in the saturable family #151 differentiates without
     SymPy, so a guarded Hill model keeps that path: one native derivation, no
@@ -352,6 +354,7 @@ def test_an_h_known_outside_the_interval_is_guarded_but_not_rooted(tmp_path, cap
     assert not _roots_a_run_logs(m, caplog)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "h", ["0.5", "0.999", "1/2", "h_base*2"], ids=["0.5", "0.999", "1/2", "h_base*2"]
 )

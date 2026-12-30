@@ -160,6 +160,13 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
     }
     double root_tolerance(int r, const double *x, const std::vector<int> &species,
                           const std::vector<double> &gx) override;
+    void lift_surfaces(double t, const double *x) override {
+        restore_nominal();
+        held_lift_surfaces(solver_, roots_, t, x);
+    }
+    bool lifted(int r) const override {
+        return roots_->roots[static_cast<std::size_t>(r)].lift != 0.0;
+    }
     void check_rest(double t, double t_prev, double t_end, const double *x,
                     bool from_root) override;
     // Has a state at rest on a surface go on, on the branch it is on: a solve for a steady state

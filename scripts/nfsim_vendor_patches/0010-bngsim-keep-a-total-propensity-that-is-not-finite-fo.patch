@@ -1,0 +1,103 @@
+From 29559f971a49814d8b6403833a7a695077c6ef63 Mon Sep 17 00:00:00 2001
+From: Bill Hlavacek <hlavacek@lanl.gov>
+Date: Fri, 11 Dec 2026 15:13:01 -0700
+Subject: [PATCH 10/21] bngsim: keep a total propensity that is not finite for
+ the host to report
+
+DirectSelector keeps its total propensity as a running sum, and since
+RuleWorld/nfsim#128 and #131 (7501f675, 49ce807) it sums it afresh from
+the propensities it holds when the total falls below 2^-10 of its peak,
+falls below 0, or has taken 4096 updates. A total that is not finite is
+the model's own: a rate law of sqrt(-1), or one that divides by an
+observable in a state where it is 0. Summed afresh on the count, it can
+be finite again before the embedding host reads it, and the run goes on
+with no error; bngsim reads it after each step and reports it (GH #1818,
+#1788). getCheckedAtot() now returns a total that is not finite as it is.
+
+On the 9b00d42 base this carry (bngsim/carry-exact-total-propensity) was
+bngsim's own version of the whole fix (GH #1666, #1672). Upstream's now
+does the rest of it, and three ways the carry differed go:
+
+- The peak is kept where the total is read, as upstream keeps it, not at
+  every update. The carry named no case where the two differ.
+- The total is tested before a waiting time is drawn, not before a pick
+  too. Nothing changes a propensity between a draw and its pick: the
+  host invalidates the stepTo cache after any edit.
+- On an empty pick, stepTo goes to the stopping time and sim lets the
+  time pass, as upstream's do. A pick finds nothing only where the total
+  summed afresh is 0, and upstream's time-table branch (#143) draws again
+  where a table's breakpoint can turn a rate on.
+---
+ src/NFcore/reactionSelector/directSelector.cpp | 9 +++++++++
+ src/NFcore/system.cpp                          | 7 ++++---
+ 2 files changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/src/NFcore/reactionSelector/directSelector.cpp b/src/NFcore/reactionSelector/directSelector.cpp
+index 50f161e..616acdd 100644
+--- a/src/NFcore/reactionSelector/directSelector.cpp
++++ b/src/NFcore/reactionSelector/directSelector.cpp
+@@ -14,6 +14,8 @@
+ #include <intrin.h>
+ #endif
+ 
++#include <cmath>
++
+ using namespace std;
+ using namespace NFcore;
+ 
+@@ -324,6 +326,13 @@ double DirectSelector::getCheckedAtot()
+ {
+ 	static const double fallFraction = 1.0 / 1024.0;
+ 	static const unsigned int resumInterval = 4096;
++	// A total that is not finite is never summed afresh here. It is the
++	// model's own (a rate law of sqrt(-1), or one that divides by an
++	// observable where it is 0), and the embedding host reports it after the
++	// step: summed afresh every resumInterval updates, it could be finite
++	// again before the host looks, and the run would go on with no error
++	// (bngsim GH #1818, #1788).
++	if (!std::isfinite(Atot)) return Atot;
+ 	if (Atot > peakAtot) peakAtot = Atot;
+ 	if (updatesSinceSum >= resumInterval ||
+ 			!std::isfinite(Atot) ||
+diff --git a/src/NFcore/system.cpp b/src/NFcore/system.cpp
+index eee823c..8cd1889 100644
+--- a/src/NFcore/system.cpp
++++ b/src/NFcore/system.cpp
+@@ -1662,7 +1662,6 @@ bool System::advanceTimeTables(double tStop)
+ 		const double panelCap = timeTablePanelCap(current_time, nextBreak);
+ 		if (panelCap < inf) {
+ 			a_tot = selector->getCheckedAtot();
+-			checkFiniteAtot();
+ 			if (!pendingStepEventValid) {
+ 				pendingStepHazard = -log(rng_.random_open());
+ 				pendingStepEventValid = true;
+@@ -1684,7 +1683,6 @@ bool System::advanceTimeTables(double tStop)
+ 
+ 		if (!pendingStepEventValid) {
+ 			a_tot = selector->getCheckedAtot();
+-			checkFiniteAtot();
+ 			if (a_tot > 0) {
+ 				pendingStepEventTime = current_time + (-log(rng_.random_open()) / a_tot);
+ 				pendingStepEventValid = true;
+@@ -1714,6 +1712,10 @@ bool System::advanceTimeTables(double tStop)
+ 	return false;
+ }
+ 
++// bngsim: a total that is not finite is not refused here, or in the
++// integration of a time table above, as sim() refuses it: stepTo() returns and
++// leaves the total for the host, which checks it after every step and says
++// which rules made it so (carry-exact-total-propensity).
+ double System::stepTo(double stoppingTime)
+ {
+ 	refreshDirtyGlobalLocalFunctions();
+@@ -1738,7 +1740,6 @@ double System::stepTo(double stoppingTime)
+ 			// Preserve the pending waiting-time draw across output boundaries so
+ 			// repeated stepTo() calls consume the same RNG stream as sim().
+ 			a_tot = selector->getCheckedAtot();
+-			checkFiniteAtot();
+ 			if(a_tot > 0) {
+ 				pendingStepEventTime =
+ 					current_time + (-log(rng_.random_open()) / a_tot);
+-- 
+2.53.0
+

@@ -261,6 +261,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("threshold", ["2thr", "2.5thr", "1e0thr"])
 def test_a_number_written_against_a_parameter_names_it(tmp_path, threshold, caplog):
     """ExprTk reads `2thr` as `2*thr`, so the crossing at `time()<2thr` moves
@@ -293,6 +294,7 @@ def test_the_parameters_a_condition_names_are_listed_sorted(tmp_path):
 PLAIN = DECLINED.replace("*abs(Atot)", "*Atot")
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("glued", "product"),
     [("floor(2thr)+0.5", "floor(2*thr)+0.5"), ("0thr+0.5", "0*thr+0.5")],

@@ -121,6 +121,7 @@ def _worst(model, result, exact) -> dict[str, float]:
     }
 
 
+@pytest.mark.previous_engine
 def test_the_cells_handed_to_sympy_never_have_one_value_twice_in_a_row(tmp_path, monkeypatch):
     """The cheap guard, and the one that fails on main at once: neighbouring
     cells with one value are joined before ``Piecewise`` sees them. On main the

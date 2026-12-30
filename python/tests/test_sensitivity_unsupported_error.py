@@ -281,6 +281,7 @@ class TestRunDoesNotWrapTheRefusal:
         b.add_reaction([], [x_idx], "functional", "rate_X")
         return bngsim.Model(_core=b.build())
 
+    @pytest.mark.previous_engine
     def test_the_refusal_is_not_rewrapped_as_a_solver_failure(self, monkeypatch):
         # The dual-role refusal now fires only on CVODES' difference quotient
         # (issue #358): with an analytic sensitivity RHS the two terms are summed

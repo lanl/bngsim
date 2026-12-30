@@ -1,6 +1,6 @@
 name: forced-jit re-run
 
-# Re-runs, once, the forced-jit jobs GitHub never started (#1488).
+# Re-runs, up to three times, the forced-jit jobs GitHub never started (#1488, #2472).
 #
 # GitHub sometimes has no hosted runner to give a job: the job ends cancelled
 # with "The job was not acquired by Runner of type hosted even after multiple
@@ -13,10 +13,13 @@ name: forced-jit re-run
 # that never started, and the Report job that depends on them (the jobs that
 # passed keep their results). Verified on run 43257949998: `gh run rerun
 # --failed` re-runs a job that never started. forced-jit's Report holds the
-# tracking issue on a first attempt like this one, so the re-run's Report is
-# what reports: green, or a comment on the issue as before.
+# tracking issue on an attempt that this re-runs, so the last attempt's Report
+# is what reports: green, or a comment on the issue as before.
 #
-# Only once (a first attempt), only scheduled or dispatched runs (a pull
+# Up to the fourth attempt: GitHub gives a waiting job up after a quarter of an
+# hour to an hour and a half, and in December 2026 a single re-run met the same
+# shortage on three of the ten nights that needed one. forced-jit.yml's Report
+# holds the issue on the attempts this re-runs. Only scheduled or dispatched runs (a pull
 # request's run reports to the pull request), and only when every job that did
 # not pass never started (ci/unstarted_jobs.py): a run with a real failure is
 # reported as it stands. When this cannot read the run's jobs or cannot re-run
@@ -38,7 +41,7 @@ jobs:
     name: Re-run the jobs GitHub never started
     if: >-
       github.event.workflow_run.conclusion == 'failure'
-      && github.event.workflow_run.run_attempt == 1
+      && github.event.workflow_run.run_attempt < 4
       && github.event.workflow_run.event != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -55,9 +58,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           set -euo pipefail
-          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" \
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
             | python3 ci/unstarted_jobs.py --prefix "Python suite")
           if [ -z "$jobs" ]; then
             echo "Run $RUN_ID failed for a reason of its own; nothing to re-run."

@@ -201,6 +201,7 @@ def test_codegen_forward_reference_integrates_correctly(monkeypatch):
     assert float(np.max(np.abs(s - exact))) < 1e-5
 
 
+@pytest.mark.previous_engine
 def test_codegen_engages_for_forward_reference_model(monkeypatch):
     """Guard: with the threshold forced to 1, the decay model is codegen-
     compiled — so the matching/forward-reference tests above exercise the

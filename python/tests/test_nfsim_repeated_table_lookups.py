@@ -291,7 +291,7 @@ def _unparseable(tmp_path, source, name="r&d.xml", *edits):
 def test_a_file_python_cannot_parse_is_read_from_its_text(tmp_path):
     """NFsim ran this file's two-call function at 20 for 110."""
     path = _unparseable(tmp_path, TWO.with_suffix(".xml"))
-    assert repeated_table_lookups(path) == []
+    assert repeated_table_lookups(path) == [("f", 2)]
     with pytest.raises(ModelError, match=r"more than one tfun\(\) call: 'f' \(2 calls\)"):
         refuse_lost_tables(path, "nfsim")
     refuse_lost_tables(path, "rulemonkey")  # which refuses two calls itself

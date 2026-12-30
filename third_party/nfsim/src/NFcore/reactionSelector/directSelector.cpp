@@ -8,6 +8,7 @@
 
 
 #include "reactionSelector.hh"
+#include <cmath>
 
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -361,6 +362,7 @@ double DirectSelector::getCheckedAtot()
 	if (!std::isfinite(Atot)) return Atot;
 	if (Atot > peakAtot) peakAtot = Atot;
 	if (updatesSinceSum >= resumInterval ||
+			!std::isfinite(Atot) ||
 			Atot < peakAtot * fallFraction || Atot < 0)
 		resumAtotFromCache();
 	return Atot;

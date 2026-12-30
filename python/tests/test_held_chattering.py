@@ -99,7 +99,7 @@ J3: P -> ; P
 
 
 def test_the_refusal_comes_soon():
-    """Today's engine takes the run's whole time over it, or millions of steps."""
+    """The previous engine takes the run's whole time over it, or millions of steps."""
     # 1,000 crossings too close to tell apart, after the 25,000 that are not.
     assert _refusal(_sim(ON_TIME), 6.0).details["crossings"] < 27_000
 

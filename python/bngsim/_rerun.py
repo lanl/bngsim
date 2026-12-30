@@ -392,10 +392,10 @@ def _simulator_options(
         solver = backend.get("linear_solver_requested")
         opts["force_dense_linear_solver"] = solver == "dense"
         opts["force_sparse_linear_solver"] = solver == "sparse"
-    if method == "ode" and run.get("switches") == "held":
-        # The engine that made the run (issue #2052): a held run is made
-        # again on the held engine, never on today's.
-        opts["switches"] = "held"
+    if method == "ode" and same:
+        # The engine that made the run (issue #2052). A record that names none
+        # is of a run made before there were two.
+        opts["switches"] = run.get("switches") or "live"
     if method == "ode" and (run.get("sensitivity_params") or run.get("sensitivity_ic")):
         opts["sensitivity_params"] = list(run["sensitivity_params"]) or None
         opts["sensitivity_ic"] = list(run["sensitivity_ic"]) or None
@@ -406,6 +406,8 @@ def _simulator_options(
     for key in _SIMULATOR:
         if key in changes and key not in ("method", "linear_solver"):
             opts[key] = changes[key]
+    if opts.get("jacobian") == "jax":
+        opts.pop("switches", None)  # the Simulator picks the engine that takes it
     if "linear_solver" in changes:
         dense, sparse = LINEAR_SOLVERS[changes["linear_solver"]]
         opts["force_dense_linear_solver"] = dense

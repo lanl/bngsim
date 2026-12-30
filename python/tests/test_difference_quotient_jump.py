@@ -126,6 +126,7 @@ def _threshold_exact(t: np.ndarray, x0: float) -> np.ndarray:
     return np.where(t <= t5, x0 * np.exp(-0.04 * t), 5.0 * np.exp(-0.02 * (t - t5)))
 
 
+@pytest.mark.previous_engine("declined-law")
 @pytest.mark.parametrize(
     ("declined", "kw"),
     [
@@ -144,6 +145,7 @@ def test_a_run_that_starts_on_a_threshold(tmp_path: Path, declined: bool, kw: di
     assert _worst(s[:, 0], _threshold_exact(t, 5.0)) < OK
 
 
+@pytest.mark.previous_engine("True-kw1")
 @pytest.mark.parametrize(("declined", "kw"), [(False, {"jacobian": "fd"}), (True, {})])
 def test_a_run_that_leaves_the_threshold_it_starts_on(
     tmp_path: Path, declined: bool, kw: dict
@@ -231,6 +233,7 @@ def _ceil_exact(t: float, x: float = 10.0, at: float = 0.0) -> float:
         x, at = leaves, jump
 
 
+@pytest.mark.previous_engine("True-kw1")
 @pytest.mark.parametrize(("declined", "kw"), [(False, {"jacobian": "fd"}), (True, {})])
 def test_a_run_that_starts_on_a_step_of_ceil(tmp_path: Path, declined: bool, kw: dict) -> None:
     """X0 = 10 is on a step of ceil(0.4·X). Main: 3.4e-2 with "fd", 4.9e-2 with a
@@ -263,6 +266,7 @@ def _held_inhibitor(tmp_path: Path, **kw) -> bngsim.Model:
     )
 
 
+@pytest.mark.previous_engine("True-kw1")
 @pytest.mark.parametrize(
     ("declined", "kw"),
     [(False, {"jacobian": "fd"}), (True, {})],
@@ -311,6 +315,7 @@ def _gate(tmp_path: Path, **kw) -> bngsim.Model:
     )
 
 
+@pytest.mark.previous_engine("True-kw1")
 @pytest.mark.parametrize(("declined", "kw"), [(False, {"jacobian": "fd"}), (True, {})])
 def test_a_gate_held_at_zero(tmp_path: Path, declined: bool, kw: dict) -> None:
     """Main: Y went to 1 for 0.5, 100% off, with "fd" and with a declined law."""
@@ -362,6 +367,7 @@ def test_the_steady_state_of_a_gate_held_at_zero(
     assert abs(c[1] / 0.5 - 1.0) < OK
 
 
+@pytest.mark.previous_engine
 def test_a_run_that_starts_on_a_threshold_between_basins(tmp_path: Path) -> None:
     """X' = a(X) - 0.1·X, a = 1.1 above 5, 0.1 on [0.5, 5] and 0 below 0.5: from
     X0 = 5 the run falls to the middle steady state, X = 1 + 4·exp(-0.1 t). Main,

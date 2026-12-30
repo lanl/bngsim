@@ -1187,9 +1187,9 @@ class Result:
         A result with sensitivities also says why the code it ran on has no
         analytic sensitivity right-hand side, where it has none, though that
         was said once, when the code was compiled:
-        ``sens.rhs_difference_quotient``, or ``sens.crossing_jump_dropped``
-        where the columns can be wrong. The error of such a run that is refused
-        or fails says it too.
+        ``sens.rhs_difference_quotient``, or, on ``switches="live"``,
+        ``sens.crossing_jump_dropped`` where the columns can be wrong. The error of
+        such a run that is refused or fails says it too.
 
         Not here: the Simulator's SSA validation, which reads the state when
         it is built, not a run's start; what a protocol says of its actions as
@@ -2634,9 +2634,10 @@ class Result:
         One ``(t, {parameter: direction})`` entry for each instant at which the
         run sits on a kink: two or more switch times fall together there, as
         ``t0`` and ``t0 + delay`` do at ``delay = 0``, and their order matters;
-        or, on ``switches="held"``, the run starts on a switch time, or a switch
-        time falls on the event that sets it.
-        ``direction`` is ``"increasing"`` or ``"decreasing"``: the column of
+        or the run starts on a switch time, or a switch time falls on the event
+        that sets it.
+        ``direction`` is ``"increasing"``, or on ``switches="live"`` it may be
+        ``"decreasing"``: the column of
         that parameter in :attr:`sensitivities` is the derivative for a step of
         the parameter in that direction. In the other direction the derivative
         is another number. A column of :attr:`sensitivities_ic` is listed by

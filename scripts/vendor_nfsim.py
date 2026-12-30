@@ -62,7 +62,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "2d4eaca500894b3d0ae2609af880333bb84ad0b2",
+                "commit": "07e4d02a11de606374df72b9f6c4b80e1d840ceb",
                 "summary": "bngsim: add NFsim v1.14.3 selector compat toggle",
             },
         ],
@@ -73,7 +73,7 @@ CARRY_QUEUE = (
         "status": "Raise an exception instead of terminating when the global molecule limit is exceeded.",
         "commits": [
             {
-                "commit": "1042e3f009ecbfced0e220852fa5afb95e3c1634",
+                "commit": "8427f58aebf030f9240e099e4b8e99919d9be76b",
                 "summary": "bngsim: throw when molecule limit is exceeded",
             },
         ],
@@ -87,7 +87,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "1b618f739593054df12940ae7829925101ca6de0",
+                "commit": "ce3495db33c1cd738ddc050e02ff5789bec497d6",
                 "summary": "bngsim: don't force universal macOS arch in subprojects",
             },
         ],
@@ -104,7 +104,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "a5d1dd6311802496b9e0b8d576da9318c58c9f5d",
+                "commit": "046ce77a88311f40e3bfec5e04d0c78a8e9d64b4",
                 "summary": "bngsim: convert exit(1) calls to throw std::runtime_error",
             },
         ],
@@ -134,25 +134,8 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "313600e31d6d0a5c2a47871843572c777af4af06",
+                "commit": "809d1c9e59dbd2583ea1fb0acfcfa2782955199c",
                 "summary": "bngsim: forward the ExprTk shim's BNG compatibility to the host single source",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-products-selector-hard-stop",
-        "kind": "local",
-        "status": (
-            "Restore the pre-PR-85 hard load failure for include_products()/exclude_products(). "
-            "Upstream origin/master now parses product-side selector blocks, but BNGsim's "
-            "regression contract is still to fail loudly rather than silently change semantics "
-            "mid-refresh; keep the clear 'not yet enforced in NFsim' abort until the products-side "
-            "selector implementation is finished and validated deliberately."
-        ),
-        "commits": [
-            {
-                "commit": "21799d12725baa6e5c28883dbe1bfdc2562244a4",
-                "summary": "bngsim: restore hard stop for include_products/exclude_products",
             },
         ],
     },
@@ -167,7 +150,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "1f113d7ab2a8cfd411272d58b7f3763e3738187e",
+                "commit": "8ee91e1f9221c1237ff92b2ce7cf21bb1665ce35",
                 "summary": "bngsim: prune NFtest headers from vendored facade",
             },
         ],
@@ -183,7 +166,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "74ecb2498bb323d5b0be5178543d805c86f3715c",
+                "commit": "026ea2fe044211b33c1c72a42d618555aad021bd",
                 "summary": "bngsim: trim CLI sources from library-only NFsim build",
             },
         ],
@@ -201,7 +184,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "86e41a03ddd7c6100ab81452e86c887671172ac8",
+                "commit": "6dab71b8d38c11c75ba25036f6ebad0b0cab34d8",
                 "summary": "bngsim: restore stepTo cache compatibility hook",
             },
         ],
@@ -221,7 +204,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "00bde8f7e882f3e3ae0d583bdf72ef7c0484a72c",
+                "commit": "e08b5ba7d1fd137cede751067b361437cc5f9a26",
                 "summary": "bngsim: throw instead of exit(1) where a BNG-written function cannot be built",
             },
         ],
@@ -240,53 +223,16 @@ CARRY_QUEUE = (
             "#1788). getCheckedAtot() returns such a total as it is. The rest of the old carry is "
             "upstream's now; the peak kept at every update, the test before a pick, and stepTo's "
             "and sim's redraw on an empty pick went in the refresh to 1c45c85 (reasons in the "
-            "commit). Fixtures under tests/data/nfsim/ (slow_channel_beside_fast, "
+            "commit). Since v2.0.3 upstream throws on a total that is not finite itself "
+            "(System::checkFiniteAtot()); the calls in stepTo() and in the integration of a time "
+            "table are taken out, since the host names every rule at fault and the time. "
+            "Fixtures under tests/data/nfsim/ (slow_channel_beside_fast, "
             "tiny_total_propensity, nan_once_the_fast_channel_empties, drifting_flip)."
         ),
         "commits": [
             {
-                "commit": "6ede5c005fb7de1f5e8ef6d9798437b9d6ac266e",
+                "commit": "29559f971a49814d8b6403833a7a695077c6ef63",
                 "summary": "bngsim: keep a total propensity that is not finite for the host to report",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-evaluate-molecule-scope-on-every-molecule",
-        "kind": "local",
-        "status": (
-            "Evaluate a local function no rule reads with species scope on every molecule of the "
-            "connected set ReactionClass::fire() refreshes without complex bookkeeping. Evaluated "
-            "on one molecule, a function read with molecule scope only updated that molecule's "
-            "rates and no other: a B flip without complex bookkeeping left the A that reads it "
-            "stale (373 A's left where the network leaves 228; GH #519). Since v2.0.2 upstream "
-            "does this in System::evaluateAllLocalFunctions() (RuleWorld/nfsim#176), which the "
-            "carry also did; fire() still evaluates such a function on the one molecule. Keep it "
-            "until upstream changes that."
-        ),
-        "commits": [
-            {
-                "commit": "26e72919b7883c660965e641e059ae5fa5bfc8f8",
-                "summary": "bngsim: evaluate a molecule-scope function on every molecule of a complex",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-system-name-at-file",
-        "kind": "local",
-        "status": (
-            "Check the System name where NFsim builds a file name from it (the command-line "
-            "program's default output file and the propensity dump), not in the System "
-            "constructors. Upstream 3527edb throws 'Path traversal detected in System name.' when "
-            "a System is built with a name holding '..', '/', '\\' or ':', and NFinput names it "
-            "for the model's id, which BioNetGen writes from the model's file name: "
-            "egfr.v1..2.bngl did not load (GH #519). bngsim never writes a file named for the "
-            "System. v2.0.1 and master (1c45c85) still check in the constructors; keep it until "
-            "upstream moves the check."
-        ),
-        "commits": [
-            {
-                "commit": "000e17f6db56d06a68059ed83eb56007f8f2bd14",
-                "summary": "bngsim: check the System name where it names a file, not when the System is built",
             },
         ],
     },
@@ -305,7 +251,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "065bd2fcaee8ed6399f3f53e43864a142e8ef17b",
+                "commit": "f1e3d29b02cb82b00ba30f70e3893f057d0ca6a8",
                 "summary": "bngsim: throw instead of exit(1) where a firing or a time table cannot go on",
             },
         ],
@@ -336,7 +282,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "f3f4827f74c03a4e29c38ada297ab23d2e8f9814",
+                "commit": "ced9e0af7f0547eee7cc36c94d521994e2ac57dc",
                 "summary": "bngsim: test the products as the rule writes them whatever complex bookkeeping says",
             },
         ],
@@ -355,48 +301,8 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "699802d1ea7391723d15cdf2a19fdbd2d970adb3",
+                "commit": "10c25d91573a75dea5fb6d9c7f537e2696700d07",
                 "summary": "bngsim: throw, not exit(1), on a rate constant a setParameter makes negative",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-local-function-refresh",
-        "kind": "local",
-        "status": (
-            "Mark the local functions of a composite rate law that reads a global function or a "
-            "table counter that can change, so ruleworld/nfsim#104's refresh evaluates the "
-            "composite again on each molecule: fB(x)*g() with g() reading MAB, and "
-            "fB(x)*tfun(..., MAB), kept stale values (z = 11 and 58 against the network). Lets "
-            "bngsim run a local function that reads a changing observable outside its argument "
-            "(#1062). Since v2.0.2 the refresh walks the type I molecules (RuleWorld/nfsim#195), "
-            "which the carry also did. Keep it until upstream marks such composites."
-        ),
-        "commits": [
-            {
-                "commit": "e9d282203b85752a3b52619ac457259dce3db333",
-                "summary": "bngsim: mark a composite rate law's local functions for the refresh",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-local-function-refresh-trigger",
-        "kind": "local",
-        "status": (
-            "Walk the local functions that read a count outside their argument only when a count "
-            "such a function depends on (read directly, or through the global functions and table "
-            "counter of a composite rate law) moved since the last refresh, or changed after a "
-            "value that reads one was taken, as a firing takes rates before it puts a fixed "
-            "species back at its count; setup, and with it a snapshot restore, takes the counts "
-            "again. ruleworld/nfsim#104's fix walked every molecule at every firing, since a "
-            "firing takes each molecule it changes out of every observable and counts it back: a "
-            "local function that read a constant total took 125 s with 10000 A and B, where it "
-            "took 0.06 s before the refresh."
-        ),
-        "commits": [
-            {
-                "commit": "00b834a718361a36446f3b66ed05e28ed6084169",
-                "summary": "bngsim: refresh local functions only when a count they read changes",
             },
         ],
     },
@@ -416,24 +322,8 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "1751f4f0563b20955bfe69f4e07ccf2e725cd2b7",
+                "commit": "ecd27a60b3d192a0e271883e88340649a957b0a6",
                 "summary": "bngsim: give a molecule added to a running system its local-function values",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-negative-local-rate",
-        "kind": "local",
-        "status": (
-            "Refuse a rate factor a local function gives a reactant that makes the rule's "
-            "propensity negative, as a negative rate law that is a global function is refused. It "
-            "went into the rule's sum as it was, and once the total propensity fell to zero or "
-            "below the run jumped to its end with no error. Keep it until upstream refuses one."
-        ),
-        "commits": [
-            {
-                "commit": "541825039f33b9618ac90fc981ddbc0ccba8c330",
-                "summary": "bngsim: refuse a local function that gives a reactant a negative rate",
             },
         ],
     },
@@ -451,7 +341,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "6b345622b9d5592ade746f93be3f18d63892e022",
+                "commit": "086f07d2b1543307d27e3431ae0cafb8b94543a8",
                 "summary": "bngsim: hold a fixed species at the count an edit of a running system sets",
             },
         ],
@@ -472,11 +362,12 @@ CARRY_QUEUE = (
             "the mark fits where padding was, so a run takes no more memory. Every list keeps "
             "its order: each corpus model and fixture gives the "
             "same output at seed 1, complex bookkeeping on and off. Keep it until upstream "
-            "drops the allocations."
+            "drops the allocations. v2.0.3's product filters test copies of the molecules "
+            "a firing would change, and the constructor of a copy sets the mark too."
         ),
         "commits": [
             {
-                "commit": "34a1e0ec022a010c4a52206a54886d0c419e2fd6",
+                "commit": "b95d34842c96b825eba814a5854a63ee16d993fa",
                 "summary": "bngsim: fire a reaction without allocating on the heap",
             },
         ],
@@ -500,7 +391,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "76e6deb9723b20be2641adb143dd02f646fa8f04",
+                "commit": "08319dfc3bc1afbd86ef8220b7da1f7ac9ea968c",
                 "summary": "bngsim: list no matches for a rule while its rate is 0",
             },
         ],
@@ -519,71 +410,8 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "80b8744b31651c97622e2766ba473a86a949fb61",
+                "commit": "af5787558b3cfe5ce2650317d440f0fe679f2226",
                 "summary": "bngsim: throw instead of exit(1) at the stops v2.0.2 added that a model can reach",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-species-compartment-without-a-walk",
-        "kind": "local",
-        "status": (
-            "v2.0.2's Molecule::getSpeciesCompartment() walks the molecule's whole complex "
-            "whenever the molecule has a bond and is not on a surface, and checkMolecularity() "
-            "asks it for each reactant on every attempt to fire a rule with two reactant "
-            "patterns, compartments or not: a gel of 500 molecules in a model without "
-            "compartments ran 200 times as long as at v2.0.1 (BNG 2.9.6's NFsim too). The walk "
-            "can change the answer only when the system has a 2-D compartment, or when the "
-            "molecule has none and a partner may; otherwise the molecule's own compartment is "
-            "returned at once. Reported upstream as RuleWorld/nfsim#213. Keep the carry until "
-            "upstream does the same or keeps the answer per complex."
-        ),
-        "commits": [
-            {
-                "commit": "e0ad89d9b534443449e7ced74d49ee260c15b6dc",
-                "summary": "bngsim: find a molecule's species compartment without a walk when no walk can change it",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-observable-pattern-split-once",
-        "kind": "local",
-        "status": (
-            "v2.0.2's TemplateMolecule::countMatches() walks an observable's whole pattern into a "
-            'fresh vector on every call to learn whether it has a "." that no bond in it joins, '
-            "and when it has one, walks it again to split it into its bonded components. A local "
-            "function that counts an observable on a complex did that on every molecule at every "
-            "firing (BLBR_immobilization_simple ran 7 times as long as at v2.0.1), and an "
-            "observable such as Rec().Rec() on every molecule a firing touches (fceri_ji ran a "
-            "quarter longer than on the NFsim vendored before). The pattern is fixed once it is "
-            "built, so how to count it and its components are now worked out on the first call "
-            "and kept. Keep the carry until upstream does the same."
-        ),
-        "commits": [
-            {
-                "commit": "676fafbc27f3221cd4c61cabc97f08bc8880e896",
-                "summary": "bngsim: split an observable's pattern into its components once",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-distinct-complexes-until-a-merge",
-        "kind": "local",
-        "status": (
-            "v2.0.2 refreshes each rule with a per-complex context reactant after any merge or "
-            "split, which fixes counts that went stale beyond the traversal limit, and marks its "
-            "lists as holding matches that may share a complex. The mark never cleared, so every "
-            "propensity update after the first bond sorted the whole list: Model_ZAP ran 19 "
-            "times as long as at v2.0.1. The refresh stays, but the mark goes: a scan that finds "
-            "every match in a complex of its own holds until a merge moves a molecule of the "
-            "matched type into another complex, since a split cannot put two matches in one "
-            "complex. Keep the carry until upstream stops sorting lists whose matches cannot "
-            "share a complex."
-        ),
-        "commits": [
-            {
-                "commit": "396c8daf9ba03dc256978622582cc2f83ca0d637",
-                "summary": 'bngsim: let a scan clear a list\'s "matches may share a complex" mark',
             },
         ],
     },
@@ -601,153 +429,8 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "f1b27078b31aa34e3f6f6235ca2b9cd4b0052375",
+                "commit": "89b88e0a418b328026a7c90a6cacf71bef6a5b26",
                 "summary": "bngsim: count a TotalRate reactant outside getCorrectedReactantCount()",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-nested-function-refresh",
-        "kind": "local",
-        "status": (
-            "Since v2.0.2 a function can call another (RuleWorld/nfsim#200), which 1c45c85 refused "
-            "at load. bngsim/carry-local-function-refresh marked a composite rate law's local "
-            "functions for the refresh only from the rate law's own global functions and local "
-            "functions, so a rate law that read a count through a function it calls "
-            "(fB(x)*c(), c() = 2*g()), or reached its local functions through one "
-            "(h(x)*g(), h(x) = 2*fB(x)), kept a stale rate: z = -8.9 against the network. The "
-            "marking now follows the functions a rate law calls. A rule tagged on a molecule "
-            "whose rate law passes the tag to a function that reads no local function "
-            "(hh(x) = k*2*g()) has nothing to refresh, and no count or parameter change reached "
-            "its rate; it is refused at load, as 1c45c85 refused it. So is a cycle of calls, "
-            "which BioNetGen refuses and on which every walk over the calls overflowed the stack. "
-            "Keep it with bngsim/carry-local-function-refresh."
-        ),
-        "commits": [
-            {
-                "commit": "89d5c1860da1f0a4470c70fd43700162fc40dd0b",
-                "summary": (
-                    "bngsim: mark the local functions a rate law reaches through a function it "
-                    "calls"
-                ),
-            },
-            {
-                "commit": "064d2bf12f4a2bc37e9b0fbd63ff939c0bca8636",
-                "summary": (
-                    "bngsim: refuse a tagged rate law that reads no local function, and a call "
-                    "cycle"
-                ),
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-pick-as-the-rate-counts",
-        "kind": "local",
-        "status": (
-            "v2.0.2 counts a reactant a rule does not change once per complex in the rule's rate "
-            "(RuleWorld/nfsim#156), but the default picks still worked once per match. "
-            "DORRxnClass::pickMappingSets() scaled the tree it draws the tagged reactant from by "
-            "that reactant's count once per match, so where each complex holds m matches only "
-            "the first 1/m of the tree's weight could be drawn: with a local function that "
-            "differs between substrates, the rule fired on the wrong ones (z = +41 against the "
-            "network on a ring of three). And BasicRxnClass, DORRxnClass and DOR2RxnClass picked "
-            "a context reactant uniformly over its matches, and a tagged one over its whole tree, "
-            "so a pick that fire() rejects (the other reactant in the picked complex, or an "
-            "include_reactants / exclude_reactants filter) was rejected as often as the matches "
-            "say: a substrate inside a homodimer catalyst beside one free catalyst turned over "
-            "at 2/3 of the network's rate, under an elementary rate law too. Both now pick as "
-            "update_a() counts; where every match sits in a complex of its own, the picks and "
-            "the random numbers are those of before. Keep the carry until upstream does the same."
-        ),
-        "commits": [
-            {
-                "commit": "bf004bef8e1b532f888e0421928c13d1d31e8393",
-                "summary": (
-                    "bngsim: draw a tagged reactant with the counts update_a() multiplies by"
-                ),
-            },
-            {
-                "commit": "f7096c3dfd0dc7ad45c9d8ca6702b66a379b4c48",
-                "summary": "bngsim: pick a reactant the rule does not change once per complex",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-species-scope-refresh",
-        "kind": "local",
-        "status": (
-            "fire() evaluated a local function read with complex scope (%y:E(s~0) -> E(s~1) "
-            "f(y), f counting the A in E's complex) again only when a molecule it counts was "
-            "among the products, the molecules the traversal limit reaches from the reaction "
-            "center. With the A farther away than that, an E that left a hub kept the hub's fast "
-            "rate and an E that bound a hub kept its slow rate: z = -60 and +16 against closed "
-            "forms on upstream's v2.0.2, where -utl 50 gives the right numbers. A firing that can "
-            "change what a complex holds now evaluates every such function again on each product "
-            "complex that holds a molecule carrying one's value; one that only changes states is "
-            "untouched. Keep the carry until upstream does the same."
-        ),
-        "commits": [
-            {
-                "commit": "fa4fc05b8fd6357d2a5f2a74ea2d9da6cf840297",
-                "summary": (
-                    "bngsim: refresh a species-scope function when a firing changes its complex"
-                ),
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-unseeded-population",
-        "kind": "local",
-        "status": (
-            "A rule that makes a molecule of a population type the seed species do not list "
-            "made MoleculeCreator::map_molecule() print a hint and call exit(1) when the model "
-            "was read, which ended the process that embeds NFsim (upstream's v2.0.2 still "
-            "does). BioNetGen's network starts such a species at 0. map_molecule() now makes "
-            "the population itself at 0, as a seed species of count 0 would, and two seed "
-            "species that both match what a rule makes throw where they exited. Keep the carry "
-            "until upstream does the same."
-        ),
-        "commits": [
-            {
-                "commit": "784498f4d4363ef4a159806ae64c8dae6dcdb274",
-                "summary": "bngsim: start a population no seed species lists at 0",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-population-snapshot",
-        "kind": "local",
-        "status": (
-            "SystemSnapshot recorded each molecule's states and bonds but not the count a "
-            "population-type molecule stands for, and a restore takes the molecule back from "
-            "its type's pool with the count it had at the restore. So restoring a saved state "
-            "(bngsim's restore_concentrations(), NFsim's resetConcentrations) left every "
-            "population where the run had taken it. The snapshot now records the count and the "
-            "restore sets it. Keep the carry until upstream does the same."
-        ),
-        "commits": [
-            {
-                "commit": "688a09efabf221d32a030f93723b7f2ba4ca513a",
-                "summary": "bngsim: save and restore a population's count with the snapshot",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-context-reactant-bookkeeping",
-        "kind": "local",
-        "status": (
-            "ReactionClass counts a reactant the rule does not transform once per complex, as "
-            "BNG's network does, but only while the System tracks complexes. Under -no-bscb "
-            "(bngsim's block_same_complex_binding=False), with no Species observable and no "
-            "pattern that needs bookkeeping, NFsim counted each match instead, so a complex "
-            "that holds the pattern twice gave the rule twice the rate. The reader now turns "
-            "complex tracking on for a model with such a reactant. Keep the carry until "
-            "upstream does the same."
-        ),
-        "commits": [
-            {
-                "commit": "a59fafec666dafed1fb16f4019a98cc577127fd4",
-                "summary": "bngsim: track complexes for a reactant a rule does not transform",
             },
         ],
     },
@@ -766,121 +449,11 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "451294b83b84e3318f6c6f4b445e107eded8b77f",
+                "commit": "64a171b93f29e1e111817e8b8980dd6455cc4d3f",
                 "summary": (
                     "bngsim: rebuild the compact partner-pool coefficient sums when the total "
                     "is summed afresh"
                 ),
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-reactant-tree-resum",
-        "kind": "local",
-        "status": (
-            "A ReactantTree keeps its total and left sums as running sums. After a large "
-            "total falls, what is left carries the rounding of the largest totals the sums "
-            "held. Energy rules with a strong cooperativity give rate factors e^50 apart, and "
-            "the small ones were lost: a lone partner never bound, or a pick walked into an "
-            "empty leaf and the process crashed. The tree now bounds its rounding by the sum "
-            "of the totals its updates left and sums itself afresh from its leaves once the "
-            "bound reaches 2^-32 of the total, and after it grows. A total of exactly zero "
-            "with every leaf zero is left alone, so a tree that empties and refills is not "
-            "summed afresh at each emptying. Keep the carry until upstream takes it."
-        ),
-        "commits": [
-            {
-                "commit": "2d8a9f13735fa299152916e4305bead838418c4e",
-                "summary": (
-                    "bngsim: sum a reactant tree afresh when its rounding could reach 2^-32 of "
-                    "its total"
-                ),
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-refuse-unjoined-energy-pattern",
-        "kind": "local",
-        "status": (
-            "An energy pattern whose molecules its bonds do not join, such as B().C(), "
-            "matches wherever its molecules share a complex, so a binding or unbinding "
-            "changes its count whether or not it names the sites that bind. The 2.0.2 "
-            "expansion picks the patterns a binding rule sees by the sites they name and left "
-            "such a pattern out of the energy change: with B().C() at 0.7 the rates were wrong "
-            "with no error (a z score of 44 against network SSA). Such a pattern is now "
-            "refused at load for every binding rule, as multi-hop patterns are. Keep the "
-            "carry until upstream either takes it or counts the pattern."
-        ),
-        "commits": [
-            {
-                "commit": "6f6fed5942088e9806cf71ca53a6c2914a93f817",
-                "summary": (
-                    "bngsim: refuse an energy pattern whose molecules its bonds do not join, "
-                    "for a binding rule"
-                ),
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-state-change-unbound-condition",
-        "kind": "local",
-        "status": (
-            "An energy pattern A(y~P) holds only while y is free. For a state-change rule on "
-            "y, the 2.0.2 expansion kept the bond condition on the changing site and dropped "
-            "the unbound one, so a rule that changes y while y is bound counted the pattern "
-            "anyway (a z score of 115 against network SSA). The unbound condition is now "
-            "kept. Keep the carry until upstream takes it."
-        ),
-        "commits": [
-            {
-                "commit": "16dfb7b9c2f7ccf1fff0128f47044f4a0acd973a",
-                "summary": (
-                    "bngsim: keep the unbound condition on a state-change site an energy "
-                    "pattern writes unbound"
-                ),
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-refuse-miscounted-energy-shapes",
-        "kind": "local",
-        "status": (
-            "Four Arrhenius shapes ran on the 2.0.2 expansion with a wrong rate and no "
-            "error: a binding of one site of one type to itself whose patterns give it a "
-            "context (mirrored variants doubled the rate; z scores up to 107 against network "
-            "SSA), the same binding where the type has that site more than once (about 1.5 "
-            "times the rate; up to 65), a site with a state written unbound on a molecule "
-            "next to the reaction center where the model can bind it (the expansion dropped "
-            '"unbound"; up to 90), and a pattern that writes the binding site both bound and '
-            "free or !+ (one embedding left out; up to 125). "
-            "Each is now refused at load with its reason. Keep the carry until upstream "
-            "takes it or counts these shapes."
-        ),
-        "commits": [
-            {
-                "commit": "f2aafa910c5d5292ca6267fd9a9990747412ed7e",
-                "summary": "bngsim: refuse four Arrhenius shapes the energy expansion counts wrong",
-            },
-        ],
-    },
-    {
-        "topic": "bngsim/carry-bond-compartment-adjacency",
-        "kind": "local",
-        "status": (
-            "v2.0.2 tests only the reactant species' compartments before a binding. A "
-            "molecule in CP inside a PM complex has the species compartment PM, which "
-            "touches EC, so a binding rule that writes no compartment bound it to a "
-            "molecule in EC, a reaction BioNetGen's network does not have (z = -35 on A-C "
-            "bonds within EC), and the same held where the rule moves or creates the "
-            "molecule it binds. A rule that moved a molecule also kept its other bonds "
-            "wherever they then led (z = 190). The carry tests the two molecules of each "
-            "bond a rule makes or keeps, where the rule leaves them. Keep it until upstream "
-            "tests bonds the same way."
-        ),
-        "commits": [
-            {
-                "commit": "8f75a5d45f7d543be772a9447e05564ce80a5ea3",
-                "summary": "bngsim: keep every bond between compartments that touch",
             },
         ],
     },
@@ -892,11 +465,12 @@ CARRY_QUEUE = (
             "-> C(l!1).A(b!1) + B(a) the new bond came before the old one was broken. NFsim "
             "leaves out a bond whose site is occupied, so A-B broke and C-A was never made, "
             "with no message (0 A.C where the network has 9.9). Such a rule now breaks its "
-            "old bonds first; others keep their order. Keep the carry until upstream takes it."
+            "old bonds first; others keep their order. Upstream took it after v2.0.3 "
+            "(RuleWorld/nfsim#218, #219), so drop the carry at the next refresh."
         ),
         "commits": [
             {
-                "commit": "bd7178b4d12cfb6f5da2f3ad62db1fb13c057567",
+                "commit": "db043d36d2f988f292b4a97a2e7dfa8c32b4b65a",
                 "summary": (
                     "bngsim: break a rule's old bonds before it makes new ones on their sites"
                 ),
@@ -910,13 +484,13 @@ CARRY_QUEUE = (
 # ends the Python process bngsim runs in. The exit-to-exception carries turn the
 # calls a model can reach into throws. The calls counted here are the ones left.
 # Upstream adds calls of its own (168 at 1a54f387, 174 at 9b00d42, 183 at
-# 4041fbd and at 1c45c85, 193 at v2.0.2, counted the way this check counts them
-# over the files vendored here), so a refresh can bring one back where no carry covers it, and
-# the byte-match check would not notice. `--verify-clean` fails
-# when a file's count changes either way. A new call is turned into a throw in
-# a carry, or, if bngsim cannot reach it, recorded here with the reason in the
-# pull request. A call that went away is recorded here too, so the count stays
-# exact.
+# 4041fbd and at 1c45c85, 193 at v2.0.2, 191 at v2.0.3, counted the way this
+# check counts them over the files vendored here), so a refresh can bring one
+# back where no carry covers it, and the byte-match check would not notice.
+# `--verify-clean` fails when a file's count changes either way. A new call is
+# turned into a throw in a carry, or, if bngsim cannot reach it, recorded here
+# with the reason in the pull request. A call that went away is recorded here
+# too, so the count stays exact.
 EXIT_CALL_COUNTS: dict[str, int] = {
     "src/NFcore/NFcore.hh": 3,
     "src/NFcore/molecule.cpp": 5,

@@ -30,11 +30,10 @@ from _closed_forms import (
 )
 from _reference import Limit, Owed
 
-from _cases import _families as F
 from _cases import _flips
 from _cases.gap2 import JOINT_NET
 from _cases.pulse import ALL as WINDOW_COLS
-from _cases.pulse import WINDOW_NET, WINDOW_SPEC, _known
+from _cases.pulse import WINDOW_NET, WINDOW_SPEC
 from _cases.step import STATE_STEP_NET, STATE_STEP_SPEC
 
 # ── G12: the compiled code's plain runs beside the interpreter's ─────────────
@@ -84,7 +83,7 @@ def with_twins(case: Case) -> Case:
     # sweep's.
     plain = [p for p in (*case.slice, *case.points()) if not p.sens and p.engine == "ode"]
     first = next(
-        p for p in plain if twinned.key(dataclasses.replace(p, engine=TWIN)) not in _flips.ALL
+        p for p in plain if twinned.key(dataclasses.replace(p, engine=TWIN)) not in _flips.FLIPS
     )
     return dataclasses.replace(
         twinned, known=known, slice=(*case.slice, dataclasses.replace(first, engine=TWIN))
@@ -250,6 +249,18 @@ def many_net(n: int) -> str:
 #: batch of n crossings.
 MANY_ROWS = ({}, {"s": 0.0})
 MANY_COLS = ("k", "th")
+#: At n = 300. The other two keep the default: 30 copies reach 143 times their
+#: tolerance, and 3,000 run at rtol 1e-8 alone, at 218.
+MANY_JUDGE = Judge(
+    k_state=5e3,
+    k_sens=5e3,
+    converge=False,
+    why=(
+        "each crossing's error is carried by every copy still to cross, so the last copy's grows "
+        "with the crossings before it: on the spread row to 743 times its tolerance at rtol 1e-8, "
+        "though 14 at 1e-6, which the convergence rule reads as an error that does not fall"
+    ),
+)
 MANY_TIMEOUT = {30: 20.0, 300: 60.0, 3000: 600.0}
 
 
@@ -265,13 +276,10 @@ def _many(n: int) -> Case:
     grids = (Uniform(4), Uniform(31)) if full else (Uniform(4),)
     sens = ((),) if plain_only else ((), MANY_COLS)
     slice_ = (
-        # The batch row: about 26 s a run, where the spread row's 91 s would cost every PR.
         (point(1e-8, Uniform(4), (), s=0.0),)
         if plain_only
         else (
-            # At n = 300 the spread row's rtol 1e-6 points carry its convergence
-            # rows (the flip table's carrier_many_low): the batch row takes 1e-6.
-            point(1e-6, Uniform(4), (), **({} if full else {"s": 0.0})),
+            point(1e-6, Uniform(4), ()),
             point(1e-8, grids[-1], MANY_COLS),
             point(1e-10, Uniform(4), (), **({"s": 0.0} if full else {})),
             point(1e-12, grids[-1], MANY_COLS, s=0.0),
@@ -289,6 +297,7 @@ def _many(n: int) -> Case:
         reference=many_switches(n),
         axes=Axes(params=MANY_ROWS, rtol=rtol, grids=grids, sens=sens),
         slice=slice_,
+        judge=MANY_JUDGE if n == 300 else Judge(),
         timeout=MANY_TIMEOUT[n],
         note=(
             f"{n} independent copies of one step switch (#1781's 'many switches' risk, "
@@ -297,8 +306,8 @@ def _many(n: int) -> Case:
             "at once, at 3.47, one batch of n crossings. Its run times are the record phase "
             "3.12 (#2059) compares the new engine's against."
             + (
-                " Plain runs at one rtol only: on main each takes about 26 s (s = 0) and 91 s "
-                "(s = 4), medians of 480 runs twelve at a time."
+                " Plain runs at one rtol only: the previous engine took about 26 s (s = 0) and 91 s "
+                "(s = 4) for each."
                 if plain_only
                 else ""
             )
@@ -383,7 +392,7 @@ INTEGRATION, NEWTON = SteadyState("integration"), SteadyState("newton")
 SWITCH_PARAMS = {"th": 1.5, "s_hi": 1.0, "s_lo": 0.5, "kd": 1.0}
 SWITCH = (Switch("X<th", "state", "jump"),)
 
-_CASES = (
+CASES = (
     Case(
         name="diffrax_window",
         family="pulse",
@@ -583,99 +592,14 @@ _CASES = (
             "switch with the other on the branch the rule gives has two solutions (X on and Z "
             "back, or Z on and X back), and the condition as written, both below, carries both "
             "across. No one answer: every point owes a refusal by name, solver.branch_not_unique "
-            "(D16, as D5 for two slides' joint branch). The run is cut at 1 s: on main it chatters at the corner "
-            "until its budget runs out."
+            "(D16, as D5 for two slides' joint branch). The run is cut at 1 s, as one that chatters at the "
+            "corner would not end."
         ),
     ),
 )
 
-for _c in _CASES:
+for _c in CASES:
     if _c.name == "zeno_state":
         for _r in _c.rows():
             if not twisting_tinf(_c.values(_r)) < TWIST_END:
                 raise ValueError(f"zeno_state: {_c.row_id(_r)} ends before its t_inf")
-
-
-# ── The marks: what each fails with on main, and the issue whose fix flips it ─
-
-ALL = ("1e-06", "1e-08", "1e-10", "1e-12")
-STEADY = ("1e-06", "1e-08")
-
-ZENO_RESTED = (
-    "SimulationError",
-    "#2057: Zeno behaviour on a state switch is refused as come to rest on the surface "
-    "(run.failed, #1548's rest) as its crossings accumulate, where D6 owes solver.chattering",
-)
-ZENO_COLS = (
-    "SensitivityRefusedForParametersError",
-    "#2057: at rtol 1e-12, a's and b's columns are refused by parameters before the run "
-    "comes to rest, the state held within a few ulp of the surface it approaches too slowly "
-    "for any step, where D6 owes solver.chattering",
-)
-SLIDE_REST = (
-    AssertionError,
-    "#2058: steady state by integration comes to the slide's rest, right, but reports "
-    "converged=False, where the rest is owed (D4 (a), G12)",
-)
-NEWTON_REST = (
-    AssertionError,
-    "#2058: Newton returns the slide's rest with converged=False, where D9 owes a refusal by "
-    "name: the branches its root's signs give never settle",
-)
-
-CORNER_STALL = (
-    "SimulationTimeout",
-    "#2055: at the joint corner, where reading the two switches together has two answers, the "
-    "run chatters until the case's 1 s runs out, where D16 owes solver.branch_not_unique",
-)
-CORNER_COLS = (
-    "SensitivityRefusedForParametersError",
-    "#2055: c1's and c2's columns are refused by parameters, the two switches read as crossing "
-    "at one instant (sens.refused_for_parameters), where D16 owes the run's own refusal, "
-    "solver.branch_not_unique",
-)
-CORNER_RETURNED = (
-    AssertionError,
-    "#2055: the run returns one of the corner's two answers (Z on and X back) with no warning, "
-    "where D16 owes solver.branch_not_unique",
-)
-CORNER_ROW = {"p": -2.0, "q": -0.5}
-LOOSE = ("1e-06", "1e-08", "1e-10")
-
-MARKS = {
-    "joint_corner": {
-        (2055, CORNER_STALL): [({}, sens, ALL, ("u4", "u31")) for sens in ((), ("p", "q"))]
-        + [
-            ({}, ("c1", "c2"), ("1e-06",), ("u4",)),
-            ({}, ("c1", "c2"), ("1e-08",), ("u31",)),
-        ],
-        (2055, CORNER_COLS): [
-            ({}, ("c1", "c2"), ("1e-06",), ("u31",)),
-            ({}, ("c1", "c2"), ("1e-08",), ("u4",)),
-        ],
-        (2055, CORNER_RETURNED): [
-            (CORNER_ROW, (), ALL, ("u4", "u31")),
-            (CORNER_ROW, ("p", "q"), LOOSE, ("u4", "u31")),
-            (CORNER_ROW, ("c1", "c2"), LOOSE, ("u4", "u31")),
-        ],
-    },
-    "zeno_state": {
-        (2057, ZENO_RESTED): [(row, (), ALL, ("u4", "u31")) for row in TWIST_ROWS]
-        + [(row, ("a", "b"), ALL[:3], ("u4", "u31")) for row in TWIST_ROWS],
-        (2057, ZENO_COLS): [(row, ("a", "b"), ("1e-12",), ("u4", "u31")) for row in TWIST_ROWS],
-    },
-    "steady_slide": {
-        (2058, SLIDE_REST): [(row, (), STEADY, ("steady-integration",)) for row in SLIDE_ROWS]
-    },
-    "steady_slide_newton": {
-        (2058, NEWTON_REST): [(row, (), STEADY, ("steady-newton",)) for row in SLIDE_ROWS]
-    },
-}
-
-
-def _marked(case: Case) -> Case:
-    table = MARKS.get(case.name)
-    return F.with_marks(case, _known(case, table)) if table else case
-
-
-CASES = tuple(_marked(c) for c in _CASES)

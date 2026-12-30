@@ -54,6 +54,7 @@ def _columns(model, t_span=(0, 8)):
     return np.asarray(result.sensitivities)[-1, list(result.species_names).index("Y"), :]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "event", ["1): B = 0", "0), t0=false: B = 0"], ids=["mid-run", "at the start"]
 )
@@ -69,6 +70,7 @@ def test_a_state_an_event_puts_on_the_equality_is_refused_where_it_leaves(event)
         _columns(_model(event))
 
 
+@pytest.mark.previous_engine
 def test_a_state_on_the_equality_for_an_instant_at_a_moving_time_is_refused():
     """The event's jump reads Y's flow f⁺ on the surface, where B leaves it at
     once: main gave dY/dte = -1 for 0 by difference (te = 4, after A < q)."""
@@ -114,6 +116,7 @@ def test_a_fixed_event_on_the_stop_at_its_trigger_time_runs():
     np.testing.assert_allclose(_y_columns(_set_on_its_stop(), ["kb"]), [4.0], rtol=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_a_moving_event_on_the_stop_at_its_trigger_time_is_refused():
     """`time > te` fires on the stop the run places at te. Taken for a fixed
     restart, that stop covered the leaving, and dY/dte came back -1 for 0 by
@@ -149,7 +152,9 @@ def test_a_leaving_at_a_fixed_event_beside_a_moving_clock_switch_is_refused():
     """With t3 requested, the #48 jump at t3 reads Y's flow with B still on the
     surface. The fixed event's record covered the leaving, and dY/dt3 came
     back 0 for 1 by difference (on main too, before issue #1445)."""
-    with pytest.raises(SensitivityUnsupportedError, match=r"'B==0.*leaves it at t=5"):
+    with pytest.raises(
+        SensitivityUnsupportedError, match="at t = 5 for the column of t3.*event 'E1'"
+    ):
         _y_columns(_clock_switch_beside_an_event(), ["kp", "kb", "t3"])
 
 
@@ -250,6 +255,7 @@ def test_a_run_without_sensitivities_is_unaffected():
     assert y == pytest.approx(KB * (t_star - 1), rel=1e-6)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "entry", ["run_batch", "run_batch in threads", "compute_all_sensitivities"]
 )
@@ -274,6 +280,7 @@ def test_every_entry_point_refuses_it_typed(entry):
             )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "fails", ["state_switch_reactions", "state_switch_conditions", "_surface_key"]
 )

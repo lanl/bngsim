@@ -170,6 +170,11 @@ void Result::add_one_sided_switch(OneSidedSwitch entry) {
     one_sided_switches_.push_back(std::move(entry));
 }
 
+void Result::move_one_sided_switches(const std::function<double(double)> &moved) {
+    for (OneSidedSwitch &entry : one_sided_switches_)
+        entry.t = moved(entry.t);
+}
+
 const std::vector<Result::OneSidedSwitch> &Result::one_sided_switches() const {
     return one_sided_switches_;
 }

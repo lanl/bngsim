@@ -7,9 +7,7 @@ counts it that way only while the System tracks complexes, and under
 ``-no-bscb`` (``block_same_complex_binding=False``) the reader turned tracking
 on only for a Species observable or a pattern that needs it. Without either,
 NFsim counted each match, so a complex holding the pattern twice gave the rule
-twice the rate. bngsim carries a fix (bngsim/carry-context-reactant-bookkeeping
-in ``scripts/vendor_nfsim.py``) that turns tracking on for a rule with such a
-reactant.
+twice the rate. NFsim v2.0.3 turns tracking on for a rule with such a reactant.
 
 In ``tests/data/nfsim/context_reactant_twice_in_a_complex.bngl`` four hubs hold
 two catalysts C each and two C are free. ``C() + S(s~0) -> C() + S(s~1)`` does

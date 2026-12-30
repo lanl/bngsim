@@ -82,6 +82,7 @@ class TestGH78Premise:
         residual = float(np.linalg.norm(f) / len(f))
         assert residual < 1e-9, f"the reported saddle is not a root: ||f||/n = {residual:g}"
 
+    @pytest.mark.previous_engine
     def test_the_saddle_is_unstable_and_the_attractor_is_not(self):
         """And it is a state no trajectory can rest on: +0.406 against -0.863."""
         sim, model = _toggle()

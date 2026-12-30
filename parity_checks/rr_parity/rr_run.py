@@ -724,7 +724,7 @@ def _worker(spec: dict, q) -> None:
             p["rtol"],
             p["atol"],
             force_dense_linear_solver=spec.get("force_dense", False),
-            switches=spec.get("switches", "live"),
+            switches=spec.get("switches", "held"),
         )
         bn_wall = time.perf_counter() - t0
         # bn_ode now returns (time, species, names, timing)
@@ -952,7 +952,7 @@ def _bngsim_config_meta(args) -> dict:
         "codegen_threshold": int(os.environ.get("BNGSIM_CODEGEN_THRESHOLD", "256")),
         "env": env,
         "force_dense_linear_solver": bool(spec["force_dense"]),
-        "switches": getattr(args, "switches", "live"),
+        "switches": getattr(args, "switches", "held"),
         "rtol": args.rtol,
         "atol": args.atol,
     }

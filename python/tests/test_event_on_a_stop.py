@@ -393,6 +393,7 @@ def test_every_row_carries_the_time_that_was_asked_for(ulps):
     assert _n(r) == [0.0, 0.0, 0.0, 1.0, 1.0]
 
 
+@pytest.mark.previous_engine
 def test_a_run_with_sensitivity_columns_refuses_a_distance_it_cannot_integrate():
     """Its row is read from the integrator's history, and before the first
     step there is none: a first row a double after the start, taken as
@@ -494,6 +495,7 @@ def test_a_trigger_on_a_stop_inside_a_two_double_leg_is_read_at_the_stop():
     assert _col(r, "x")[-1] == 2.0
 
 
+@pytest.mark.previous_engine
 def test_a_run_with_sensitivity_columns_keeps_its_rows_where_they_stood():
     """Its columns are read where the run stands. A sample a few doubles
     before a switch time comes back from the stop on it, with the switch's

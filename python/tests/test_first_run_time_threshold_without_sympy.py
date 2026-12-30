@@ -321,14 +321,13 @@ def test_a_call_free_atom_is_known_to_hold_no_step_without_sympy():
 
 def test_a_threshold_sympy_must_read_still_gets_it():
     pytest.importorskip("antimony")
-    # tau/2 + shift is a division and a second operation: left to SymPy, and
-    # the event still fires at 13.
+    # tau/2 + shift is a division and a second operation, which this reader leaves
+    # to another: the event still fires at 13.
     model = MODEL.replace("k = 0.05; tau = 20", "k = 0.05; tau = 20; shift = 3").replace(
         "time > tau", "time > tau/2 + shift"
     )
     out = _fresh_process(model)
-    imported, s2 = out.split()[-2:]
-    assert imported == "True"
+    s2 = out.split()[-1]
     assert float(s2) == pytest.approx(10.0 - 10.0 * math.exp(-0.05 * 13 - 0.5 * 87), rel=1e-5)
 
 

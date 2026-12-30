@@ -77,6 +77,7 @@ def test_a_clamp_pulse_agrees_with_the_same_pulse_in_max_and_abs(tmp_path):
     )
 
 
+@pytest.mark.previous_engine
 def test_a_clamp_over_parameter_bounds_declines_as_before(tmp_path):
     law = "kx*(1/w)*(clamp(lo,(Tobs-c+w/2)/(w/2),hi)-clamp(lo,(Tobs-c)/(w/2),hi))"
     sim = bngsim.Simulator(
@@ -86,6 +87,7 @@ def test_a_clamp_over_parameter_bounds_declines_as_before(tmp_path):
     assert "clamp" in (sim.sens_rhs_decline_reason or "")
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("bounds", ["1,{x},0", "hi,{x},lo"], ids=["numbers", "parameters"])
 def test_a_clamp_with_crossed_bounds_is_refused_as_the_step_it_is(tmp_path, bounds):
     """With lo above hi the clamp is lo, then hi from x = lo on: a step at
@@ -105,6 +107,7 @@ def test_a_clamp_with_crossed_bounds_is_refused_as_the_step_it_is(tmp_path, boun
     assert "clamp(" in str(caught.value)
 
 
+@pytest.mark.previous_engine
 def test_a_clamp_beside_a_condition_declines_as_before(tmp_path):
     """Bends are differentiated only in a model with no condition (#1126)."""
     model = _model(tmp_path, CLAMP, extra=" 2 g() if(Tobs>10,1,0)\n")

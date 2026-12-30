@@ -1,5 +1,5 @@
-- **The held engine (`Simulator(model, switches="held")`) no longer refuses some models that the default engine gets right (issue #2059).**
+- **The held engine (`Simulator(model, switches="held")`) no longer refuses some models that the previous engine gets right (issue #2059).**
   - A long run could stop with "the state has come to rest on the surface" in a model whose steady state sits at the threshold of an `if`, though both sides of the `if` give the same rate there. The published model Lander2009 did this. Such a run now finishes.
   - Parameter sensitivities are now given in that same case, where two rates that change over without a jump, such as `max(A - 1, 0)`, do so together, where one event reads what another event wrote at the same instant, where the state settles on the threshold of an event that only sets a flag, and the flag multiplies a rate that is 0 there (the published model BIOMD0000000148), and where a rate starts as a small power of the time, such as `(t - on)^0.05`.
-  - Where a net rate is split into `if(v > 0, v, 0)` and `if(v < 0, -v, 0)`, `v` is a quotient such as `A/B - 1`, and the state settles exactly at `v = 0`, the held engine still refuses the sensitivity. The default engine returns a wrong one there with no warning.
-  - The default engine is not affected.
+  - Where a net rate is split into `if(v > 0, v, 0)` and `if(v < 0, -v, 0)`, `v` is a quotient such as `A/B - 1`, and the state settles exactly at `v = 0`, the held engine still refuses the sensitivity. The previous engine returns a wrong one there with no warning.
+  - The previous engine is not affected.

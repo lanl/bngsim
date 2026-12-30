@@ -5,7 +5,7 @@ Phase 3.4 of [#1781](https://github.com/lanl/bngsim/issues/1781)
 copy of a model whose switches read a branch vector `b` instead of comparing the
 live state ([held branches](../../docs/development/held-branches.md)). These two
 checks ask whether that copy is right: `oracle.py` against the discontinuity
-suite's specs, and `corpus.py` against today's right-hand side on every model we
+suite's specs, and `corpus.py` against the previous engine's right-hand side on every model we
 have. Neither is in a CI leg; `python/tests/test_held_branches.py` runs the
 oracle on five cases on every pull request.
 
@@ -41,14 +41,14 @@ surface that reads one of the spec's states is also read from states reflected
 across it: the three nearest the surface and five spread over the rest
 ("mirrored").
 
-At each state on its own side of every surface, `b` is filled from today's
+At each state on its own side of every surface, `b` is filled from the previous engine's
 comparisons there, and the oracle checks:
 
-- **today**: the held copy's flows are today's, bit for bit;
+- **the previous engine** (`today` in the report): the held copy's flows are the previous engine's, bit for bit;
 - **spec**: they are the spec's on the branches the state's own signs give
   (relative 1e-9, `_sweep.SPEC_RTOL_MATCH`);
 - **c**: generated C, built with `-ffp-contract=off` as `bngsim._codegen` builds
-  it, gives the interpreter's flows bit for bit. Where it does not, today's
+  it, gives the interpreter's flows bit for bit. Where it does not, the previous engine's
   model, its own C and its own interpreter, are read at the same state; a
   difference they show too, value for value, is counted as **c_as_today**. The
   13 such states are the Gaussian pulse cases, where ExprTk evaluates
@@ -89,17 +89,17 @@ the suite's marked surfaces is; `test_held_branches.py` checks the projection);
 cases with no spec (`floor_state`, `mod_state`, `graze_exact`, `zeno_time`,
 `state_event_tie`, `surface_event`, `joint_corner`, `many_switches_*`,
 `steady_slide`, `steady_slide_newton`, `zeno_state`), which `corpus.py --suite`
-reads against today's right-hand side; and nothing that moves `b`, which no
+reads against the previous engine's right-hand side; and nothing that moves `b`, which no
 engine does yet (#2052).
 
-## `corpus.py`: the held copy against today's right-hand side
+## `corpus.py`: the held copy against the previous engine's right-hand side
 
 For every `.net` and SBML file under the directories given, the check builds the
 model's held copy and reads it at ten states: the model's start and nine drawn
 about it (a species at 0, at a small value, or at its start times a lognormal
 factor; time at 0, near or far), seeded by the file's name. At each it fills `b`
-from today's comparisons and compares the held copy's right-hand side with
-today's, bit for bit, NaN matching NaN and the sign of 0 counted.
+from the previous engine's comparisons and compares the held copy's right-hand side with
+the previous engine's, bit for bit, NaN matching NaN and the sign of 0 counted.
 
 With `--suite`, each of the discontinuity suite's cases is read the same way at
 its first six parameter rows, at the 401 states a plain run passes through
@@ -113,13 +113,13 @@ Oracle, 2026-12-11: 71 cases, 0 problems.
 |---|---:|
 | states read (plain run) | 55,480 |
 | states read (reflected) | 7,830 |
-| flows equal today's | 63,310 |
+| flows equal the previous engine's | 63,310 |
 | flows equal the spec's | 88,036 |
 | past a surface, held branch read | 24,726 |
 | of which read at the surface (D8) | 801 |
 | refused by name (D8) | 104 |
 | generated C equal to the interpreter | 88,023 |
-| generated C one ulp off, as today's own (`c_as_today`) | 13 |
+| generated C one ulp off, as the previous engine's own (`c_as_today`) | 13 |
 | generated Jacobian equal to its central difference | 83,604 |
 | generated sensitivity right-hand side equal to its central difference | 83,604 |
 | interpreter's Jacobian equal to its central difference | 23,037 |
@@ -133,7 +133,7 @@ is read at the surface for `a` = 1.2 and refused for `a` moved to 0.996.
 Corpus, 2026-12-11: 4,813 files. 210 do not load, on main as on this branch (SBML
 files that are BioNetGen's XML, parameters with no value). 967 models hold
 switches, 17,117 slots in all, and every one's held copy was built. At 9,670
-states no model's held right-hand side differs from today's. 208 models hold a
+states no model's held right-hand side differs from the previous engine's. 208 models hold a
 branch D8 reads at the surface or refuses. By construct: comparisons in 724
 models, `max` in 113, tables in 109, `min` 61, `abs` 42, `floor` 38, `rint` 32,
 `ceil` 13, a value read as a truth value 5, `clamp` 4. The slowest copy took
@@ -141,6 +141,6 @@ models, `max` in 113, tables in 109, `min` 61, `abs` 42, `floor` 38, `rint` 32,
 
 Suite (`--suite`), 2026-12-11: 102 cases, 92 of which hold switches (3,472 slots),
 and every held copy was built. At 129,954 states no case's held right-hand side
-differs from today's, `floor_state` and `mod_state` among them. 30 rows' runs
+differs from the previous engine's, `floor_state` and `mod_state` among them. 30 rows' runs
 failed (slides that stall, the Zeno cases, `many_switches_3000` past 20 s) and
 were read at their start alone.

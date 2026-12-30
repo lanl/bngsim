@@ -109,6 +109,7 @@ def test_the_enumeration_is_the_one_the_sensitivity_path_lists(tmp_path):
 
 
 # ── Past the budget ─────────────────────────────────────────────────────────
+@pytest.mark.previous_engine
 def test_a_schedule_past_the_budget_bounds_the_step(tmp_path, budget, caplog):
     budget(1000)
     model = _model(tmp_path)
@@ -159,6 +160,7 @@ def test_beside_anything_else_its_own_spacing_bounds_nothing():
         bound(_Options(), [sw.StopsOverBudget("c", 4000, 0.1)], 0.0, 2000.0, alone=False)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "beside",
     [
@@ -175,6 +177,7 @@ def test_a_schedule_past_the_budget_beside_another_switch_is_refused(tmp_path, b
         _x_end(model, 2000.0)
 
 
+@pytest.mark.previous_engine
 def test_a_schedule_past_the_budget_beside_an_event_is_refused(budget):
     budget(1000)
     model = bngsim.Model.from_antimony_string(
@@ -186,6 +189,7 @@ def test_a_schedule_past_the_budget_beside_an_event_is_refused(budget):
         bngsim.Simulator(model, method="ode").run(t_span=(0.0, 2000.0), n_points=3)
 
 
+@pytest.mark.previous_engine
 def test_a_condition_with_no_known_spacing_is_refused(tmp_path, budget):
     budget(1000)
     model = _model(tmp_path, dose=_FLOORS)
@@ -193,6 +197,7 @@ def test_a_condition_with_no_known_spacing_is_refused(tmp_path, budget):
         _x_end(model, 2000.0)
 
 
+@pytest.mark.previous_engine
 def test_it_names_the_condition_and_what_to_pass(tmp_path, budget):
     budget(1000)
     model = _model(tmp_path, dose=_FLOORS)
@@ -216,6 +221,7 @@ def test_the_callers_step_bound_stands_for_it(tmp_path, budget):
 _TWO = "if(mod(time(), P) < w, 1, 0) + if(mod(time(), 1.25*P) < 2*w, 1, 0)"
 
 
+@pytest.mark.previous_engine
 def test_one_budget_is_shared_by_every_condition(tmp_path, budget):
     """Two schedules of 600 and 480 edges do not both fit in 1000. The first
     is stopped at, the second is not, and the run is refused."""
@@ -263,6 +269,7 @@ def test_a_stochastic_run_past_the_budget_is_refused(tmp_path, budget):
         _x_end(model, 2000.0, method="ssa", seed=1)
 
 
+@pytest.mark.previous_engine
 def test_a_condition_no_resolver_reads_is_counted_too(tmp_path, budget):
     budget(1000)
     model = _model(tmp_path, dose="if(frac(time()/P) < w, 1, 0)")
@@ -271,6 +278,7 @@ def test_a_condition_no_resolver_reads_is_counted_too(tmp_path, budget):
     assert _x_end(model, 2000.0, max_step=0.04) == pytest.approx(200.0, rel=1e-4)
 
 
+@pytest.mark.previous_engine
 def test_a_run_inside_the_budget_is_not_refused_after_one_that_was_not(tmp_path, budget):
     """The memo holds the refusal against the window it was made for."""
     budget(1000)
@@ -326,6 +334,7 @@ def test_a_bound_wider_than_half_the_mean_stretch_cannot_stand_for_the_stops():
 
 
 # ── What the second review found ────────────────────────────────────────────
+@pytest.mark.previous_engine
 def test_a_sinusoid_past_the_budget_is_not_stepped_over(tmp_path, budget):
     """`sin(50 t) > 0.5` is true a third of the time. Past the budget its
     resolver warned in the log and returned no stops, and nothing else was

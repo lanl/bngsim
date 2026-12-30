@@ -264,10 +264,12 @@ class RuleMonkeySession:
             refuse_context_tags,
             refuse_lost_tables,
             refuse_rulemonkey_compartments,
+            refuse_rulemonkey_filtered_rates,
             rulemonkey_clock,
         )
 
         refuse_rulemonkey_compartments(self._xml_path)
+        refuse_rulemonkey_filtered_rates(self._xml_path)
         refuse_context_tags(self._xml_path, "rulemonkey")
         refuse_lost_tables(self._xml_path, "rulemonkey")
         # The functions that read the clock, for which a segment's labels must

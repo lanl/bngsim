@@ -426,6 +426,7 @@ STEPPED_CONDITIONS = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("name", list(STEPPED_CONDITIONS))
 def test_a_condition_that_compares_a_step_is_refused(tmp_path, name):
     from bngsim._switch_sensitivity import UncompensatedCrossingReason
@@ -576,6 +577,7 @@ def _sbml_with_condition(condition: str) -> str:
 """
 
 
+@pytest.mark.previous_engine
 def test_an_sbml_quotient_of_the_state_in_a_condition_is_refused(tmp_path):
     """The loader writes quotient(A, 0.1) as an if() of ceil() and floor().
     dB/dk1 came back 0.347417 for 0.354186, with nothing logged."""

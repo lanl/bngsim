@@ -172,6 +172,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine
 def test_difference_quotient_sensitivities_keep_the_scalar(tmp_path):
     """The quotient sizes its increment from the state's error weights, so a
     species held tighter is perturbed by less and carries more roundoff. A run

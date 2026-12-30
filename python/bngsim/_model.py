@@ -1872,7 +1872,10 @@ class Model:
         if bool(self._core.analytical_jacobian_complete):
             return "complete"
         if not self._jac_attempted:
-            return "pending"
+            solved = self._held_kept
+            if solved is None:
+                return "pending"
+            return solved.held.as_given(solved.model.analytical_jacobian_status, self._core)
         return f"declined: {(self._jac_decline or _NO_DECLINE_RECORD)['reason']}"
 
     @property
@@ -1895,8 +1898,16 @@ class Model:
         values, and its wording changes. A clone carries it, as it carries the
         status.
         """
-        if bool(self._core.analytical_jacobian_complete) or not self._jac_attempted:
+        if bool(self._core.analytical_jacobian_complete):
             return None
+        if not self._jac_attempted:
+            solved = self._held_kept
+            if solved is None or (why := solved.model.analytical_jacobian_decline) is None:
+                return None
+            return {
+                k: solved.held.as_given(v, self._core) if isinstance(v, str) else v
+                for k, v in why.items()
+            }
         return dict(self._jac_decline or _NO_DECLINE_RECORD)
 
     # ─── Load-phase timing accessors ──────────────────────────────────────

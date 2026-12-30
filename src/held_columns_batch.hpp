@@ -97,6 +97,7 @@ class ColumnsBatch {
     void find_event_crossing_speeds();
     // Finds the surfaces the state stands just short of, for an event to be checked against.
     void find_crossings_ahead();
+    Crossers who_crosses() const; // for a refusal to name
     void apply_with_events();
     void fire();
     // Finds what fires or turns because a switch does, here or just before (Followers).
@@ -115,6 +116,8 @@ class ColumnsBatch {
     // Sets every slot to what the run goes on with, after a probe.
     void set_back();
     void check_events_nearby();
+    // The columns `tied` depend on whether the events of `last` come before what is here.
+    void name_beside(const RecentEvents &last, const std::vector<int> &tied);
     void check_crossed_after(const RecentEvents &last);
     void check_fires_nearby();
     void check_fired_after(const RecentEvents &last);
@@ -160,6 +163,7 @@ class ColumnsBatch {
     std::vector<int> at_a_tie; // the columns with no derivative here, by why (Host::refuse_columns)
     std::vector<int> no_tau;
     std::vector<int> one_sided; // ColumnsHost::note_one_sided
+    Crossers beside; // what crossed just before or after, and ties with what crosses here
 
     // The events.
     std::map<int, HeldEventRootTau> event_crossings;

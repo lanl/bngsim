@@ -668,6 +668,7 @@ def test_a_counter_that_starts_ahead_crosses_earlier(tmp_path):
     assert _counter_final_A(path) == pytest.approx(4.0, rel=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_the_counter_is_landed_on_its_threshold_at_the_stop(tmp_path):
     """Issue #82, and the reason a counter stop is not a plain time.
 
@@ -874,6 +875,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine
 def test_a_root_that_does_not_read_the_clock_leaves_the_landing_alone(tmp_path):
     """Standing down on *any* root would be simple and wrong.
 

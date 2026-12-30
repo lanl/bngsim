@@ -73,6 +73,7 @@ def _dA_dk(k):
     return -10.0 * T * np.exp(-k * T)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("params", [["kd"], ["kd", "k0"], ["k0", "kd"]], ids="-".join)
 def test_a_derived_parameters_column_on_the_quotient(tmp_path, params):
     """The column for kd was exactly 0 in every order it was asked for in."""
@@ -93,6 +94,7 @@ def test_what_reads_the_moved_parameter_moves_with_it(tmp_path):
     np.testing.assert_allclose(got[:, 0], 3 * _dA_dk(3.0), rtol=2e-5, atol=1e-7)
 
 
+@pytest.mark.previous_engine
 def test_a_primarys_column_on_the_quotient(tmp_path):
     """Control. k0 has no expression to go back to: dA/dk0 = 2·dA/dkd."""
     sim, got = _columns(tmp_path, DECLINED, ["k0"])

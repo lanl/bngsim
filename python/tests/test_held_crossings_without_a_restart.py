@@ -204,6 +204,23 @@ def test_a_burst_that_begins_at_the_crossing_is_not_gone_over(rate, within):
     assert _final(_run(model, 20.0), "Y") == pytest.approx(1.0, abs=within)
 
 
+@pytest.mark.parametrize("rate", [1, 100, 10000])
+def test_a_burst_that_grows_from_nothing_at_the_crossing_is_not_gone_over(rate):
+    """f crosses 0 at t0 = 3.37, where the run has stood still up to there and its step goes on to
+    t = 206. This burst is 0 at the crossing too and grows from there, as one that ``max(0, ...)``
+    lets through does, and is over a few times ``1/rate`` later (issue #2060). It shows a
+    ten-millionth of the way to the end of the step."""
+    t0 = 3.3677432180846512
+    f = "(1 - exp(-time/7.61) - 2^(-time/2.27))"
+    model = _antimony(
+        f"species Y = 0; Y' = piecewise({rate}*{f}*exp(-{rate}*(time - {t0})), {f} >= 0, 0);"
+    )
+    t = t0 + np.linspace(0.0, 60.0 / rate, 200001)
+    burst = rate * (1 - np.exp(-t / 7.61) - 2 ** (-t / 2.27)) * np.exp(-rate * (t - t0))
+    got = _final(_run(model, 600.0, rtol=1e-9, atol=1e-13), "Y")
+    assert got == pytest.approx(np.trapezoid(burst, t), rel=1e-5)
+
+
 @pytest.mark.parametrize("back", [0.25, 0.225], ids=["zero at the end", "zero in the middle"])
 def test_what_a_crossing_changes_is_read_over_the_rest_of_the_step(tmp_path, back):
     """X = t to within 1e-9, and P takes (X - 0.2)·(back - X) from X = 0.2 on. The step that

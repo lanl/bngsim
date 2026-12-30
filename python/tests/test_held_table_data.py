@@ -54,7 +54,7 @@ def _b(result) -> float:
 
 def test_a_run_is_made_again_from_its_record(tmp_path):
     held = _held(_model(tmp_path)).run(**SPAN)
-    live = bngsim.Simulator(_model(tmp_path)).run(**SPAN)
+    live = bngsim.Simulator(_model(tmp_path), switches="live").run(**SPAN)
     assert held.record["model"] == live.record["model"]
     assert held.record["model"]["tables_sha256"] is not None
     again = held.rerun()

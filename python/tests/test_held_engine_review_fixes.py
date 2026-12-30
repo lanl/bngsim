@@ -1,7 +1,7 @@
 """Held engine (``switches='held'``): six bugs a reading of the whole engine
 found, before its clean-up (#2428).
 
-Each case was right on today's engine and not on the held one:
+Each case was right on the previous engine and not on the held one:
 
 - an event that fires in the same instant as a compartment's size jump had the
   jump left out of the sensitivities its values read: dB/dk came back -4.39
@@ -21,7 +21,7 @@ Each case was right on today's engine and not on the held one:
   CVODE's "tout too close to t0".
 
 Expected values are closed forms, finite differences of runs without
-sensitivities, and today's engine.
+sensitivities, and the previous engine.
 """
 
 from __future__ import annotations

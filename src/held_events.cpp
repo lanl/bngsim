@@ -16,8 +16,7 @@ CvodeSimulator::Impl::HeldEventRuntime::HeldEventRuntime(Impl &impl, const HeldS
                                                          double t_end, bool with_columns)
     : impl_(impl), t_start_(t_start),
       run_(solver.data, held::SolverSteps{solver.mem, solver.ctx, &impl.closed_segments.steps},
-           plan, opts.event_seed, t_start, t_end,
-           held::Tolerances{solver.rtol, solver.atol, solver.atol_v}, with_columns) {}
+           plan, opts.event_seed, t_start, t_end, solver.tolerances(), with_columns) {}
 
 void CvodeSimulator::Impl::HeldEventRuntime::attach_roots(HeldRootRuntime *roots) {
     run_.roots.runtime = roots;

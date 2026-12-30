@@ -135,6 +135,7 @@ def test_a_declined_model_runs_as_fd(n):
     np.testing.assert_array_equal(_y(sim), _y(fd))
 
 
+@pytest.mark.previous_engine
 def test_a_law_under_the_limit_keeps_its_analytical_jacobian():
     """Control: at 10 rules the law writes out to 18 thousand characters, under
     the limit, and is derived as before."""

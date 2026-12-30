@@ -400,7 +400,7 @@ def _first_to_say(sim: Any, flag: str) -> bool:
 def _undefined_piecewise_named(message: str, core: Any) -> str:
     """The loader's undefined-piecewise parameter (issue #2114) where a CVODE
     failure's non-finite expressions read it, else ``""``."""
-    if "non-finite" not in message:
+    if "non-finite" not in message.lower():
         return ""
     names = getattr(core, "param_names", ())
     internal = getattr(core, "param_is_internal", ())
@@ -724,6 +724,16 @@ def normalize_method(requested: str) -> tuple[str, str]:
     }[canonical]
 
     return canonical, dispatch
+
+
+def _runs_held(
+    model: Any = None, method: Any = "ode", *_: Any, jacobian: Any = "auto", **__: Any
+) -> bool:
+    """Whether ``Simulator(model, method, jacobian=...)`` that names no engine
+    is one on the held engine (issue #2060): every ODE run but one whose
+    Jacobian JAX makes, which the held engine does not take. A method that is no
+    method is left to the constructor to refuse."""
+    return isinstance(method, str) and method.strip().lower() == "ode" and jacobian != "jax"
 
 
 # ─── When codegen=None compiles (issue #2167) ────────────────────────────────
@@ -1305,24 +1315,31 @@ class Simulator:
         the analytical Jacobian and raises with ``jacobian="fd"``. f(y) ≡ 0
         makes such a model a steady state that solves immediately, as it did
         before #128.
-    switches : {"live", "held"}, optional
-        Only used for ``method="ode"``. Default ``"live"``, today's engine,
-        which reads each switch (an ``if()`` or a ``floor()`` on the time, say)
-        where the solver evaluates it. ``"held"`` runs the held engine (issue
-        #2052, phase 3.5 of the integrator refactor #1781): it holds each
-        switch's branch between the instants where the switch flips, stops on
-        each instant exactly, sets the branch that holds just after it, and
-        restarts there. It takes switches on the time, on parameters, on
-        a counter clock (a species no reaction consumes, made at constant
-        rates) and on the state, and events, in plain runs and with
-        forward-sensitivity columns, which jump at each instant by how its
-        time moves with each parameter and with the state the run starts
-        from. Every other call of the Simulator runs on it too. A model it does
-        not take is refused by name, a :class:`bngsim.NotSupportedError` with a
-        ``held.*`` code, and never run on today's engine instead. The Simulator
-        runs a held copy of ``model``: what is set on ``model`` is carried into
-        the copy at each :meth:`run`, and ``model`` is left where the run ended.
-        ``docs/development/held-engine.md`` says what it owes.
+    switches : {"held", "live"}, optional
+        The engine an ODE run is made on. Leave it out for the default, the
+        held engine (issue #2060). For each switch of the model (an ``if()`` or
+        a ``floor()`` on the time, say) it holds the branch the switch is on,
+        stops exactly where the switch flips, sets the branch that holds just
+        after, and goes on from there. It takes switches on the time, on
+        parameters, on a counter clock (a species no reaction consumes, made at
+        constant rates) and on the state, and events, in plain runs and with
+        forward-sensitivity columns, which jump at each switch by how its time
+        moves with each parameter and with the state the run starts from.
+
+        ``"live"`` is the engine that was the default before, which reads each
+        switch where the solver evaluates it. It is kept for one release, as a
+        way back for a model whose results got worse with the change, and is
+        then removed (issue #2064): if you need it, please report the model.
+        A run with ``jacobian="jax"`` is made on it whatever the default is.
+
+        A model the held engine does not take is refused by name, a
+        :class:`bngsim.NotSupportedError` with a ``held.*`` code, and is never
+        run on the other engine instead. The Simulator runs a held copy of
+        ``model``: what is set on ``model`` is carried into the copy at each
+        :meth:`run`, and ``model`` is left where the run ended. Which engine
+        made a run is in its :attr:`Result.record`, under ``run`` as
+        ``switches``. A subclass of :class:`Simulator` runs on ``"live"``.
+        ``docs/development/held-engine.md`` says what the held engine owes.
 
     Examples
     --------
@@ -1491,9 +1508,12 @@ class Simulator:
     #: Set by :func:`bngsim._notices.building` (issue #2410).
     _built_notices: tuple[_notices.Notice, ...]
 
-    def __new__(cls, *args: Any, switches: str = "live", **kwargs: Any) -> Simulator:
-        # Issue #2052: switches="held" is a Simulator on the held engine.
-        if cls is Simulator and switches == "held":
+    def __new__(cls, *args: Any, switches: str | None = None, **kwargs: Any) -> Simulator:
+        # Issues #2052, #2060: a Simulator of an ODE run is one on the held
+        # engine, unless the caller asks for the other.
+        if cls is Simulator and (
+            switches == "held" or (switches is None and _runs_held(*args, **kwargs))
+        ):
             cls = HeldSimulator
         return super().__new__(cls)
 
@@ -1523,15 +1543,16 @@ class Simulator:
         sensitivity_method: str = "staggered",
         strict_ssa: bool = True,
         reaction_stats: bool = False,
-        switches: str = "live",
+        switches: str | None = None,
     ) -> None:
         if not isinstance(model, Model):
             # Simulator(path) failed inside this constructor, with "'str' object has
             # no attribute '_want_output_sens'" (issue #1700).
             _require_model(model)
-        # Issue #2052: the engine for the model's switches. "held" builds a
-        # HeldSimulator (__new__), whose __init__ comes here with the held copy.
-        if switches not in _held_engine.SWITCHES:
+        # Issue #2052: the engine for the model's switches. "held", the default
+        # of an ODE run, builds a HeldSimulator (__new__), whose __init__ comes
+        # here with the held copy.
+        if switches is not None and switches not in _held_engine.SWITCHES:
             raise UsageError(
                 f"switches must be one of {_held_engine.SWITCHES}, got {switches!r}",
                 code="usage.invalid_argument",
@@ -1843,6 +1864,7 @@ class Simulator:
                 refuse_context_tags,
                 refuse_lost_tables,
                 refuse_rulemonkey_compartments,
+                refuse_rulemonkey_filtered_rates,
                 rulemonkey_clock,
             )
             from bngsim._network_free_params import xml_parameter_names, xml_seed_species
@@ -1854,6 +1876,7 @@ class Simulator:
             )
 
             refuse_rulemonkey_compartments(xml_path)
+            refuse_rulemonkey_filtered_rates(xml_path)
             refuse_context_tags(xml_path, "rulemonkey")
             refuse_lost_tables(xml_path, "rulemonkey")
             # Elapsed time, which keeps event times small at a large t_start. A
@@ -9583,7 +9606,7 @@ class Simulator:
 
     def _slot_sides(self) -> Any:
         """What a run that goes on from an earlier one needs beside the model's
-        own carry-over: ``None`` on today's engine, which reads each switch
+        own carry-over: ``None`` on the previous engine, which reads each switch
         again at its start. The held engine keeps the side each switch on a
         counter clock was left on (:class:`HeldSimulator`)."""
         return None
@@ -10263,7 +10286,7 @@ class Simulator:
     ) -> Iterator[tuple[Simulator, Model]]:
         """What runs a batch's row, a sensitivity chunk or a batch's steady
         state from *clone*, a clone of the model made for it: a Simulator, and
-        the model it runs. This one and *clone*, on today's engine, which each
+        the model it runs. This one and *clone*, on the previous engine, which each
         thread shares. The held engine gives each thread a Simulator of its own
         (:class:`HeldSimulator`). *goes_on*: from where the last run left the
         model, as a chunk does, and not from its initial conditions."""
@@ -11674,8 +11697,8 @@ class Simulator:
           any model in the benchmark corpus, but at ``max_time=1e3`` several
           models flip.
 
-        On ``Simulator(model, switches="held")`` (issue #2058) the march stops
-        at each switch a clock or the state turns on the way, and follows a
+        The march stops at each switch a clock or the state turns on the way
+        (issue #2058), and follows a
         state that slides along a switch's surface to its rest there. A state
         at rest only until a clock turns a switch is not at rest. Newton's root
         is taken only where each switch reads there as it was solved with, and
@@ -13955,29 +13978,24 @@ class Simulator:
         of the form ``lhs < rhs`` (or ``<=``, ``>``, ``>=``), or a number,
         starts to hold between two samples, over arithmetic of what it
         reads: the crossing is found as an event's trigger is, and the
-        result's last row is at its time (issue #2018); one that reads the
-        time, in a run integrated on the time since a start far from zero, is
-        asked at the samples alone. A long span met early
+        result's last row is at its time (issue #2018). A long span met early
         costs the short run, and a model that fails after the condition holds
         stops before it fails.
 
         A callable, a condition that reads a species whose reported value is
         set after the run (an assignment rule's target, a species in a
         compartment whose size changes), and the conditions of a network-free
-        run, and of an ODE run of a ``.net`` model whose rate law switches on
-        its state (an ``if`` that reads a species or an observable; such a
-        run can record a sample again once it finds the switch's crossing),
-        are asked of the whole result instead: that run goes to its end, the
-        model is left there, and the result is cut at the first sample a
+        run, are asked of the whole result instead: that run goes to its end,
+        the model is left there, and the result is cut at the first sample a
         condition holds at.
 
-        With ``switches="held"`` an expression condition is also asked at the
-        time of each event, dose and switch between two samples, once
-        everything there has happened: a dose at 2.5 that makes it hold ends
-        the run at 2.5, where the default engine ends it at the next sample,
-        and only if it holds there. A model whose rate law switches on its
-        state, and one that starts far from zero, ends where the condition
-        holds, like any other (issue #2489).
+        An ODE run also asks an expression condition at the time of each
+        event, dose and switch between two samples, once everything there has
+        happened: a dose at 2.5 that makes it hold ends the run at 2.5 (issue
+        #2489). With ``switches="live"`` it does not: such a run ends at the
+        next sample, and only if the condition holds there. A ``.net`` model
+        whose rate law switches on its state is asked of the whole result
+        there.
 
         A result that meets a condition is cut at the first sample any
         condition holds at; where several hold there, the one added first
@@ -14613,7 +14631,7 @@ class Simulator:
         # what it drew.
         snap["event_seed_next"] = getattr(self._model, "_event_seed_next", None)
         # ...and the side the held engine left its switches on. None from
-        # today's engine, whose snapshots either engine takes.
+        # the previous engine, whose snapshots either engine takes.
         sides = self._slot_sides()
         if sides is not None:
             snap["slot_sides"] = sides
@@ -15205,14 +15223,14 @@ class Simulator:
 
 
 class HeldSimulator(Simulator):
-    """A :class:`Simulator` on the held engine (issue #2052), as
-    ``Simulator(model, switches="held")`` builds it.
+    """A :class:`Simulator` on the held engine (issue #2052), which
+    ``Simulator(model)`` builds for an ODE model.
 
     It runs the held copy of ``model`` (:class:`bngsim._held_engine.HeldEngine`):
     each :meth:`run` carries what was set on ``model`` into the copy first,
-    runs the copy's plan on the held engine's loop in place of today's, and
-    leaves ``model`` where the run ended. What the engine does not take yet is
-    refused by name, never run on today's engine. A model with no species has
+    runs the copy's plan on the held engine's loop, and leaves ``model`` where
+    the run ended. What the engine does not take is
+    refused by name, never run on the previous engine. A model with no species has
     nothing to hold, and is run as it is (:class:`bngsim._held_engine.RulesAlone`)."""
 
     _SWITCHES = "held"
@@ -15227,7 +15245,9 @@ class HeldSimulator(Simulator):
         "_built_with",
     )
 
-    def __init__(self, model: Model, method: str = "ode", *, switches: str = "held", **kwargs):
+    def __init__(
+        self, model: Model, method: str = "ode", *, switches: str | None = "held", **kwargs
+    ):
         if not isinstance(model, Model):
             _require_model(model)
         _, dispatch = normalize_method(method)
@@ -15236,7 +15256,8 @@ class HeldSimulator(Simulator):
         engine = _held_engine.RulesAlone if rules_alone else _held_engine.HeldEngine.of
         self._held = engine(model, dispatch, jacobian=kwargs.get("jacobian", "auto"))
         self._built_with = kwargs
-        super().__init__(self._held.model, method, switches=switches, **kwargs)
+        with _held_engine.in_the_models_words(self._held):
+            super().__init__(self._held.model, method, switches=switches, **kwargs)
         self._held.keep()
         # Between runs, the model given: what sets, reads or saves where the
         # simulation stands acts on it, and each run carries it into the copy.
@@ -15351,16 +15372,17 @@ class HeldSimulator(Simulator):
         return isinstance(e, BngsimError) and _held_engine.refuses_by_name(e)
 
     # The loader bounds the step of a model with a periodic floor() schedule, so
-    # that today's engine does not step over one of its times. The held engine
+    # that the previous engine does not step over one of its times. The held engine
     # stops on each.
     def _resolve_max_step(self, max_step: float | None) -> float | None:
         return None if max_step is None else super()._resolve_max_step(max_step)
 
-    # The plan places the stops: today's engine's stops and roots for its
+    # The plan places the stops: the previous engine's stops and roots for its
     # switches are not the held engine's.
     def _apply_crossing_stops(self, opts, t_start, t_end, model=None, sensitivities=None):
         if isinstance(self._held, _held_engine.RulesAlone):
-            # No plan refuses a column here, so today's check of the rules' steps does.
+            # No plan refuses a column here, so the previous engine's check of the rules'
+            # steps does.
             return super()._apply_crossing_stops(opts, t_start, t_end, model, sensitivities)
         return ()
 
@@ -15368,7 +15390,7 @@ class HeldSimulator(Simulator):
         return None
 
     # And the plan's flips carry the columns' jumps, each τ from the schedule's
-    # exact derivative trees (contract G5): today's engine's switch times and
+    # exact derivative trees (contract G5): the previous engine's switch times and
     # state-switch jumps for its columns are not the held engine's, and the
     # held copy's laws read no condition its difference quotient could read
     # across, nor any crossing nothing places.
@@ -15404,6 +15426,18 @@ class HeldSimulator(Simulator):
         self._held.sync_out()
         return super()._apply_ic_param_sens_seed(opts, self._held.source, param_names)
 
+    def _sens_decline_of_artifact(self) -> str | None:
+        with _held_engine.on_the_copy(self):
+            reason = super()._sens_decline_of_artifact()
+        return None if reason is None else self._held.as_given(reason)
+
+    def _expression_sens_support(self) -> dict[str, str | None]:
+        # The copy writes an abs(), a max() or a table as an if() over its
+        # branch slots, which its code has no derivative of: the reason names
+        # what the model wrote.
+        with _held_engine.on_the_copy(self):
+            return self._held.support_as_written(super()._expression_sens_support())
+
 
 # A caller builds a Simulator, so an error about one says 'Simulator'.
 HeldSimulator.__name__ = "Simulator"
@@ -15411,8 +15445,6 @@ HeldSimulator.__name__ = "Simulator"
 for _name in (
     "jacobian_strategy",
     "last_codegen_sec",
-    "last_libsbml_parse_sec",
-    "last_interpret_sec",
     "last_jacobian_sec",
     "codegen_cache_hit",
     "has_analytic_sens_rhs",
@@ -15424,8 +15456,6 @@ for _name in (
     "_rebuild_codegen_if_reattached",
     "_sync_codegen_with_the_conditions",
     "_prepare_output_sens_codegen",
-    "_expression_sens_support",
-    "_sens_decline_of_artifact",
     "_raise_if_event_sensitivities",
 ):
     setattr(HeldSimulator, _name, _held_engine.of_the_copy(getattr(Simulator, _name)))

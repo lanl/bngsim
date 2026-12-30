@@ -85,6 +85,7 @@ ON_ONE_INSTANT = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(ON_ONE_INSTANT))
 def test_a_state_switch_on_the_instant_of_a_time_switch_is_refused(case):
     _refused(HEAD + ON_ONE_INSTANT[case], ["thr"], 946)
@@ -111,6 +112,7 @@ def test_each_switch_alone_runs(law):
     np.testing.assert_allclose(got, want, atol=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_a_state_switch_that_only_bends_is_refused_there_too():
     """``piecewise(k·(S − 0.5·thr), S >= 0.5·thr, 0)`` is continuous where it
     switches and has no jump of its own. The probes across it read the time
@@ -132,6 +134,7 @@ def test_a_state_switch_that_only_bends_runs_a_tenth_after_the_time_switch():
     np.testing.assert_allclose(_columns(text, ["thr"]), [[0.0], [-0.5], [-0.475]], atol=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_a_falling_species_on_the_instant_of_a_fixed_gate_is_refused():
     """u falls at rate 1 from 10 and crosses the fitted ua = 7 at t = 3, where
     Z's law switches on the time. Z's gate is fixed: dZ/dua = 0. It came back
@@ -151,6 +154,7 @@ EVENT = (
 EVENT_TIMES = [float(t) for t in np.linspace(0.0, 7.5, 16)]
 
 
+@pytest.mark.previous_engine
 def test_a_state_switch_on_the_instant_of_an_event_is_refused():
     """V = 2·t reaches 6 at t = 3, where the event halves X, and the switched
     law reads X: dW/dtau is −1.05 with the switch first and −3.15 with the
@@ -190,6 +194,7 @@ def test_a_fixed_gate_on_the_switch_runs_where_no_column_moves_either():
     np.testing.assert_allclose(_columns(text, ["k"]), [[0.0], [2.0], [2.0]], atol=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_a_fitted_gate_on_a_state_switch_nothing_moves_is_refused():
     """The state crossing is fixed, S = 1.5 at t = 3, and the gate in the same
     law is at the fitted thr = 3: Y is k·(T − 3) for thr below 3 and
@@ -224,6 +229,7 @@ def test_an_event_on_another_species_after_the_state_switch_runs():
     np.testing.assert_allclose(got, want, rtol=1e-7, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_the_reach_is_the_tolerance_of_the_run():
     """At rtol 1e-6 the state S is known to 1.5e-6 where it crosses and its
     crossing time to 3e-6. A gate in the same law 1e-7 later is not told from
@@ -279,6 +285,7 @@ def _net_columns(tmp_path, level):
     )[-1]
 
 
+@pytest.mark.previous_engine
 def test_a_state_switch_on_the_instant_of_a_counter_s_switch_is_refused(tmp_path):
     """The clock is a counter species, ``Tc`` with rate 1, and X's law
     switches where it reaches the fitted thr, on the instant S reaches
@@ -294,6 +301,7 @@ def test_a_state_switch_after_a_counter_s_switch_runs(tmp_path):
     )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("off", [-4e-10, 4e-10], ids=["the-switch-first", "the-event-first"])
 def test_a_state_switch_within_reach_of_an_event_is_refused_in_either_order(off):
     """V reaches its threshold 2e-10 before the event and 2e-10 after it, at
@@ -312,6 +320,7 @@ def test_a_state_switch_outside_the_reach_of_an_event_runs(off):
     assert got[2, 0] == pytest.approx(-1.05 if off < 0 else -3.15, rel=1e-7)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("off", [-4e-10, 0.0, 4e-10], ids=["before", "on", "after"])
 def test_a_state_switch_a_column_moves_on_a_fixed_event_is_refused(off):
     """The event's time is fixed and V's rate kv is requested: the switch
@@ -321,6 +330,7 @@ def test_a_state_switch_a_column_moves_on_a_fixed_event_is_refused(off):
     _refused(EVENT.format(at=repr(6.0 + off)), ["kv"], 945, EVENT_TIMES)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("off", [-2e-10, 2e-10], ids=["the-event-first", "the-switch-first"])
 def test_an_event_on_another_species_within_reach_of_a_state_switch_is_refused(off):
     """The event fires where U = c·t reaches its threshold, 2e-10 before V's
@@ -342,6 +352,7 @@ def _falling(off):
     return sim.run(sample_times=FALLING_TIMES, rtol=1e-10, atol=1e-8, timeout=60)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("off", [-1e-9, 1e-9], ids=["the-gate-first", "the-switch-first"])
 def test_the_reach_at_a_state_of_zero_is_the_absolute_tolerance(off):
     """u falls through 0 at t = 10, where the relative tolerance allows
@@ -358,6 +369,7 @@ def test_a_gate_outside_the_absolute_tolerance_s_reach_runs():
     assert got[0, 0] == pytest.approx(0.5, rel=1e-7)
 
 
+@pytest.mark.previous_engine
 def test_a_time_switch_between_the_probes_is_refused_at_any_tolerance():
     """The jump is read two probe steps either side of the crossing, whatever
     the tolerances: at rtol 1e-14 they put the crossing time within 3e-14,
@@ -380,6 +392,7 @@ ROOTED = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("off", [-4e-10, 0.0, 4e-10], ids=["before", "on", "after"])
 def test_a_moved_switch_on_an_event_whose_time_is_found_as_a_root_is_refused(off):
     """The trigger ``time + 0.1·sin(time) >= 3 + 0.1·sin(3)`` is true from
@@ -417,6 +430,7 @@ GATES_ON_A_POLYNOMIAL = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(GATES_ON_A_POLYNOMIAL))
 def test_a_gate_on_a_polynomial_in_time_is_refused_on_the_instant(case):
     """``time^2 >= 9`` switches at t = 3, and the run stops a few ulp past it
@@ -425,6 +439,7 @@ def test_a_gate_on_a_polynomial_in_time_is_refused_on_the_instant(case):
     _refused(GATES_ON_A_POLYNOMIAL[case], ["thr"], 946)
 
 
+@pytest.mark.previous_engine
 def test_a_gate_on_a_polynomial_in_a_counter_is_refused_on_the_instant(tmp_path):
     """The same on a counter species, ``if(t^2 >= 9, k, 0)``:
     dX/dthr = −0.5 for 0."""
@@ -437,6 +452,7 @@ def test_a_gate_on_a_polynomial_in_a_counter_is_refused_on_the_instant(tmp_path)
         sim.run(sample_times=TIMES, rtol=1e-10, atol=1e-12, timeout=60)
 
 
+@pytest.mark.previous_engine
 def test_a_gate_that_closes_the_window_on_the_instant_is_refused():
     """``piecewise(k, S >= 0.5*thr, 0)*piecewise(0, time >= 3, 1)``: the gate
     closes the window on the instant the switch would open it. With thr under
@@ -447,6 +463,7 @@ def test_a_gate_that_closes_the_window_on_the_instant_is_refused():
     _refused(text, ["thr"], 946)
 
 
+@pytest.mark.previous_engine
 def test_an_event_that_empties_what_the_law_reads_is_refused():
     """The event sets X to 0 on the instant V reaches 6: the switched law
     q·X is 0 past it and the switch reads as one that does not jump. dW/dtau
@@ -455,6 +472,7 @@ def test_an_event_that_empties_what_the_law_reads_is_refused():
     _refused(EVENT.replace("X = 0.5*X", "X = 0").format(at=6), ["tau"], 945, EVENT_TIMES)
 
 
+@pytest.mark.previous_engine
 def test_a_gate_that_opens_inside_the_reach_is_refused():
     """S = e^t reaches its threshold 1.86e-5 after the gate at 3 opens the
     law, and at rtol 1e-6 the run finds that crossing before the gate, where
@@ -466,6 +484,7 @@ def test_a_gate_that_opens_inside_the_reach_is_refused():
     _refused(text, ["sth"], 946, rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_gate_that_closes_inside_the_reach_is_refused():
     """The same pair with a gate that closes the law at 3, 1.86e-5 before S
     reaches its threshold: the window never opens and dY/dsth is 0. The run
@@ -477,6 +496,7 @@ def test_a_gate_that_closes_inside_the_reach_is_refused():
     _refused(text, ["sth"], 946, rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_crossing_found_after_the_gate_that_closed_its_law_is_refused():
     """Refused here, where main is right. S is linear and crosses 1e-7 after
     the gate closes the law, inside the 3e-6 the crossing is known to at rtol
@@ -491,6 +511,7 @@ def test_a_crossing_found_after_the_gate_that_closed_its_law_is_refused():
 COUNTER = "species S, X, Y, Tc; S = 0; X = 0; Y = 0; Tc = 0; k = 0.5; t2 = 3\nJs: -> S; 0.5\n"
 
 
+@pytest.mark.previous_engine
 def test_a_counter_moved_by_its_own_initial_value_is_refused():
     """The gate is on a counter at the literal 3 and the switch is fixed, with
     the counter's initial value requested: the gate moves with its own
@@ -502,6 +523,7 @@ def test_a_counter_moved_by_its_own_initial_value_is_refused():
     _refused(text, None, 946, ic=["Tc"])
 
 
+@pytest.mark.previous_engine
 def test_a_counter_moved_by_its_own_rate_is_refused():
     """The same with the counter's rate requested and the switch, on S = e^t,
     3.17e-5 after the gate: inside the reach at rtol 1e-6. dY/d(one) came
@@ -520,6 +542,7 @@ EVENT_BETWEEN = (
 )
 
 
+@pytest.mark.previous_engine
 def test_an_event_between_the_two_does_not_hide_the_first():
     """The event on U = e^(c·t) is 5e-7 after the switch on V, inside the
     reach at rtol 1e-6, and an event that does nothing fires on V between
@@ -527,6 +550,7 @@ def test_an_event_between_the_two_does_not_hide_the_first():
     _refused(EVENT_BETWEEN, ["c"], 945, EVENT_TIMES, rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("rtol", [2e-7, 3e-7])
 def test_an_event_whose_trigger_s_error_has_added_up_is_refused(rtol):
     """Issue #1025, from the event's side. V = 2t is exact and its switch is
@@ -557,6 +581,7 @@ SWITCH_BETWEEN = (
 )
 
 
+@pytest.mark.previous_engine
 def test_a_switch_between_the_two_does_not_hide_the_first():
     """The switch on V = e^(2t) is 1.99e-5 after the event at tau, found
     before it at rtol 1e-6, and a second switch that jumps, on Z through 0,
@@ -565,6 +590,7 @@ def test_a_switch_between_the_two_does_not_hide_the_first():
     _refused(SWITCH_BETWEEN, ["tau"], 945, EVENT_TIMES, rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("rtol", [2e-6, 1.1e-6, 9e-7, 5e-7])
 def test_a_switch_whose_error_has_added_up_is_refused_around_that_tolerance(rtol):
     """Issue #1025. V = e^(2t) carries what every step added to its error:
@@ -592,6 +618,7 @@ EARLY_TIMES = [t - 3.0 for t in EVENT_TIMES]
 SWITCH_BETWEEN_EARLY = SWITCH_BETWEEN.replace("tau = 3;", "tau = 0;")
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "text, param, rtol",
     [
@@ -638,6 +665,7 @@ LONG_RUN = (
 LONG_TIMES = [float(t) for t in np.linspace(0.0, 1005.0, 6)]
 
 
+@pytest.mark.previous_engine("oscillator-1e-4")
 @pytest.mark.parametrize(
     "w, rtol",
     [(0.0, 1e-5), (0.0, 1e-6), (5.0, 1e-4), (5.0, 1e-6)],
@@ -667,6 +695,7 @@ NEAR_0 = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "d, rtol", [("5e-7", 3e-6), ("5e-7", 5e-7), ("5e-6", 3e-6), ("1e-10", 3e-6)]
 )
@@ -680,6 +709,7 @@ def test_a_switch_near_0_whose_error_was_made_elsewhere_is_refused(d, rtol):
     _unconfirmed(NEAR_0.format(d=d, tau=math.pi), ["tau"], 945, EVENT_TIMES, rtol=rtol)
 
 
+@pytest.mark.previous_engine
 def test_a_switch_near_0_the_tolerance_does_place_after_the_event_runs():
     """Control: δ = 2e-5 at rtol 1e-6, where the run's error at π is a
     seventh of the residual."""
@@ -692,6 +722,7 @@ def test_a_switch_near_0_the_tolerance_does_place_after_the_event_runs():
     assert np.asarray(run.sensitivities)[-1, w, 0] == pytest.approx(truth, rel=1e-5)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("rtol", [1e-6, 5e-7])
 def test_a_switch_near_0_is_refused_however_sparse_the_outputs(rtol):
     """The largest V has been is read wherever the right-hand side is
@@ -718,6 +749,7 @@ MOVED_BY_KV = (
 )
 
 
+@pytest.mark.previous_engine
 def test_a_switch_a_column_moves_beside_a_fixed_event_is_refused_however_wide_the_window():
     """A column moves a crossing where it moves its time by more than the
     reach. Measured against the step sum, 6,000 at rtol 1e-4 under the
@@ -729,6 +761,7 @@ def test_a_switch_a_column_moves_beside_a_fixed_event_is_refused_however_wide_th
     _refused(text, ["kv"], 946, LONG_TIMES, rtol=1e-4, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("gap", [-1e-9, 1e-3], ids=["event-first", "switch-first"])
 def test_a_switch_whose_error_is_far_past_its_gap_to_an_event_is_refused(gap):
     """With no oscillator the run's crossing at rtol 1e-6 was 6.7e-3 early,
@@ -758,6 +791,7 @@ def _late_switch_crossing():
     return t
 
 
+@pytest.mark.previous_engine
 def test_a_crossing_found_after_a_fire_it_came_before_is_refused():
     """The switch is 0.002 before the event, which is fixed: kv moves the
     crossing alone. At rtol 1e-5 the run fires the event first and finds
@@ -770,6 +804,7 @@ def test_a_crossing_found_after_a_fire_it_came_before_is_refused():
     _unconfirmed(text, ["kv"], 945, LONG_TIMES, rtol=1e-5)
 
 
+@pytest.mark.previous_engine
 def test_a_crossing_found_after_a_confirmed_fire_runs():
     """Control: under the oscillator the same order is confirmed. With the
     event first X is 2t − te at the crossing: dW/dkv = 0.7·(2t* − te)·1000/V'(t*)."""
@@ -784,6 +819,7 @@ def test_a_crossing_found_after_a_confirmed_fire_runs():
     assert np.asarray(run.sensitivities)[-1, w, 0] == pytest.approx(truth, rel=1e-4)
 
 
+@pytest.mark.previous_engine
 def test_a_switch_whose_gap_to_an_event_is_confirmed_runs():
     """Control: under the oscillator the same gap is confirmed, and dW/dkv
     is q·X(t*)·|dt*/dkv| = 0.7·2t*·1000/V'(t*)."""
@@ -809,6 +845,7 @@ CLOCK_IN_THE_SAME_LAW = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("rtol", [2e-6, 1e-6, 1e-7])
 def test_a_switch_whose_error_has_added_up_beside_a_gate_in_its_law_is_refused(rtol):
     """The #1025 edge from a clock's side: main returned −2.1 for 0 at each
@@ -838,6 +875,7 @@ TURNED_BACK = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("d, rtol", [("2e-5", 1e-5), ("5e-6", 3e-6)])
 def test_a_switch_the_event_turns_back_before_it_crosses_is_refused(d, rtol):
     """V read high at π, the switch had not crossed when the event fired,
@@ -914,6 +952,7 @@ def _column(text, param, times, name, atol=1e-9):
     return np.asarray(run.sensitivities)[-1, list(run.species_names).index(name), 0]
 
 
+@pytest.mark.previous_engine
 def test_a_fire_past_thousands_of_one_switch_s_crossings_runs():
     """The oldest crossings are dropped, but the fire asks only the last
     crossing of each switch, which is kept. Refused on any one dropped, it
@@ -922,6 +961,7 @@ def test_a_fire_past_thousands_of_one_switch_s_crossings_runs():
     assert _column(text, "lam", EVICTION_TIMES, "W") == pytest.approx(0.0828239, rel=1e-3)
 
 
+@pytest.mark.previous_engine
 def test_a_switch_whose_only_crossing_was_dropped_is_refused():
     """T = e^t crosses once, at t = 0.1, in a law the event's write to X
     changes. Past 4,096 crossings of S it is dropped, and it has no later
@@ -929,6 +969,7 @@ def test_a_switch_whose_only_crossing_was_dropped_is_refused():
     _evicted(MANY_CROSSINGS.format(om=3200.0, once=math.exp(0.1)), "lam", EVICTION_TIMES)
 
 
+@pytest.mark.previous_engine
 def test_a_switch_whose_only_crossing_is_kept_runs():
     """Control: at om = 3000 it is kept, and the order is confirmed. Y
     gathers q·X from t = 0.1 and X halves at t_F = ln(1e9)/lam:
@@ -955,6 +996,7 @@ FIRES_TIMES = [float(t) for t in np.linspace(0.0, 10.0, 101)]
 FIRES_ATOL = 1e-12
 
 
+@pytest.mark.previous_engine
 def test_a_crossing_whose_event_s_only_fire_was_dropped_is_refused():
     """Past 4,096 fires of E1, E2's one fire is dropped, and no later fire of
     E2 is kept to stand for it."""
@@ -975,6 +1017,7 @@ def test_a_crossing_whose_event_s_only_fire_is_kept_runs():
     assert got == pytest.approx(truth, rel=1e-3)
 
 
+@pytest.mark.previous_engine
 def test_a_trigger_that_reads_the_switch_s_species_and_another_is_refused():
     """``at (V > U·e³)`` reads V, which the switch reads, and U. It fires
     where U says, not where V is on its way through 6: the two are not on one
@@ -1010,6 +1053,7 @@ def test_the_reach_goes_by_the_rate_the_species_arrives_at(rate, column, want):
     assert np.asarray(run.sensitivities)[-1][column, 0] == pytest.approx(want, rel=1e-5, abs=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_a_switch_that_speeds_its_own_species_is_within_the_reach_it_arrived_with():
     """S comes to its threshold at 0.005 and leaves at 50, with a gate in the
     same law 1e-7 later: inside the 3e-6 that rtol 1e-6 allows at the rate of
@@ -1023,6 +1067,7 @@ def test_a_switch_that_speeds_its_own_species_is_within_the_reach_it_arrived_wit
     _refused(text, ["thr"], 946, rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_slow_crossing_is_within_reach_as_far_as_the_tolerances_leave_its_time_open():
     """Refused here, where main is right. S comes to its threshold of 10 at
     0.001, and at rtol 1e-6 it is known there to 1e-5: its crossing time, 3,
@@ -1045,6 +1090,7 @@ SPEEDS = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("gate", "param", "want"),
     [("time >= tg", "tg", -0.25), ("Tc >= 3.0000001", "one", 0.75)],
@@ -1063,6 +1109,7 @@ def test_a_moved_gate_within_the_reach_a_fixed_switch_arrived_with_is_refused(ga
     assert got[1, 0] == pytest.approx(want, rel=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_a_fitted_gate_on_a_fixed_switch_in_another_law_is_refused():
     """Refused here, where main is right. The gate moves and the switch does
     not, on one instant, in different rate laws: they commute, and each has
@@ -1106,6 +1153,7 @@ def test_a_bend_that_a_fitted_gate_starts_runs():
     np.testing.assert_allclose(got[1], [-0.5 * 1.5 * 2.0, 0.5 * 2.0**2 / 2.0], rtol=1e-7)
 
 
+@pytest.mark.previous_engine
 def test_a_jump_that_a_fitted_gate_starts_is_refused():
     """The same with a law that jumps where X leaves X0, ``k`` from there:
     Y = k·(T − tau). X's residual is exactly 0 until the gate, and leaves 0
@@ -1127,6 +1175,7 @@ COUNTER_STARTED = (
 )
 
 
+@pytest.mark.previous_engine
 def test_a_jump_that_a_counter_s_gate_starts_is_refused():
     """The gate is on a counter whose rate is requested, at t = 3/one:
     Y = k·(T − 3/one) and dY/d(one) = 1.5. It came back 0."""
@@ -1175,6 +1224,7 @@ def _nested(tmp_path, params, law="k"):
     return sim.run(sample_times=NESTED_TIMES, rtol=1e-10, atol=1e-12, timeout=60)
 
 
+@pytest.mark.previous_engine
 def test_a_threshold_that_is_itself_a_condition_on_the_clock_is_refused(tmp_path):
     """``t >= if(t < t1, a, b)``: on from a to t1 and again from b, so
     X = k·((t1 − a) + (T − b)) and dX/dt1 = k. At t1 the threshold jumps from
@@ -1221,6 +1271,7 @@ SET = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "off", [-4e-10, 0.0, 4e-10], ids=["the-switch-first", "on", "the-event-first"]
 )
@@ -1269,6 +1320,7 @@ HIDDEN_BY_A_BYSTANDER = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(HIDDEN_BY_A_BYSTANDER))
 def test_a_bystander_made_fast_does_not_hide_a_jump(case):
     """A species the switch never touches, made at 1e6, set the scale every
@@ -1302,6 +1354,7 @@ EVENT_STARTS = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(EVENT_STARTS))
 def test_an_event_that_starts_the_state_off_its_surface_is_refused(case):
     """As a fitted gate does: the state is on the switch's surface in the
@@ -1335,6 +1388,7 @@ def test_an_event_that_starts_the_state_runs_where_no_jump_is_missed(made, law, 
 READS_THE_TIME = "species S, X, Y; S = 0; X = 0; Y = 0; k = 0.5; thr = 4.5\nJs: -> S; 0.5\n"
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "text",
     [
@@ -1374,6 +1428,7 @@ def _two_clocks(opens, other):
     )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("opens", "other"),
     [("time >= 3", "Tc >= 3"), ("Tc >= 3", "Tb >= 3")],
@@ -1388,6 +1443,7 @@ def test_two_clocks_on_one_instant_are_both_put_on_their_other_side(opens, other
     _refused(_two_clocks(opens, other), ["sth"], 946, rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_trigger_that_reads_the_switch_s_species_and_the_time_is_refused():
     """``at (V + 1e5*time > e^6 + 1e5*tau)`` reads V, the one species the
     switch reads, and crosses where the time says: it is on no species'
@@ -1477,6 +1533,7 @@ def _nested_law(tmp_path, law, params):
     return sim.run(sample_times=NESTED_TIMES, rtol=1e-10, atol=1e-12, timeout=60)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("at", ["1", "1.00000000002"], ids=["on-it", "beside-it"])
 def test_a_fixed_gate_on_the_counter_at_the_crossing_is_refused(tmp_path, at):
     """A fixed gate in the same law on the value the counter has at the
@@ -1486,6 +1543,7 @@ def test_a_fixed_gate_on_the_counter_at_the_crossing_is_refused(tmp_path, at):
         _nested_law(tmp_path, f"if(t>=sched(),k,0)*if(t>={at},1,0.5)", ["a"])
 
 
+@pytest.mark.previous_engine
 def test_a_fitted_gate_on_the_crossing_s_own_threshold_is_refused(tmp_path):
     """``if(t >= a, 1, 0.5)`` beside ``t >= if(t < t1, a, b)``: a switch time
     fitted to a, on the crossing's own surface. Its record makes the whole
@@ -1514,6 +1572,7 @@ def _two_roots(tmp_path, gate, law, level, params=("thr",)):
     )[-1]
 
 
+@pytest.mark.previous_engine
 def test_two_switches_on_one_instant_that_hide_each_other_s_jump_are_refused(tmp_path):
     """``if(Sobs >= 0.5*thr, k, 0)*if(exp(t) >= e³, 0, 1)``: the law is 0
     before the two and 0 after them, and k between them where S comes first.
@@ -1552,6 +1611,7 @@ def test_a_bend_that_reads_the_time_runs_beside_a_ramp_that_starts_on_its_instan
     np.testing.assert_allclose(_columns(text, ["thr"])[:, 0], [0.0, 0.0, -1.0], atol=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_a_crossing_the_time_alone_carries_is_refused_where_a_gate_closes_its_window():
     """S stands at 1.5 and ``S + time >= thr`` crosses where the time says.
     There is no flow to put S across its surface by with the gate on its
@@ -1564,6 +1624,7 @@ def test_a_crossing_the_time_alone_carries_is_refused_where_a_gate_closes_its_wi
     _refused(closed, ["thr"], 946)
 
 
+@pytest.mark.previous_engine
 def test_a_fixed_gate_between_the_probes_of_a_switch_that_reads_the_time_is_refused():
     """At rtol 1e-14 the crossing's time is known to 3e-14, and a fixed gate
     in another law 1e-13 before it is between the probes all the same: a
@@ -1583,6 +1644,7 @@ READS_V_AND_THE_TIME = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("off", [-4e-10, 4e-10], ids=["the-event-first", "the-switch-first"])
 def test_a_switch_that_reads_the_time_is_on_no_trajectory_with_a_trigger_on_its_species(off):
     """The trigger reads V and the switch reads V and the time: one species
@@ -1603,6 +1665,7 @@ FILLED_AFTER = (
 )
 
 
+@pytest.mark.previous_engine
 def test_an_event_that_fills_what_a_switch_that_reads_the_time_reads_is_refused():
     """Refused here, where main is right. The crossing is continuous as it is
     found, q·X at an X of 0, and the event 1e-10 later fills X: dW/dtau is
@@ -1613,6 +1676,7 @@ def test_an_event_that_fills_what_a_switch_that_reads_the_time_reads_is_refused(
     np.testing.assert_allclose(got[:, 0], [0.0, -3.5, 0.0], atol=1e-8)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("param", ["a", "b"])
 def test_a_threshold_that_is_a_condition_is_refused_for_a_column_that_moves_a_crossing(
     tmp_path, param
@@ -1663,6 +1727,7 @@ LEAVES_ITS_SURFACE = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(LEAVES_ITS_SURFACE))
 def test_a_state_that_leaves_its_surface_at_a_moved_instant_is_refused(case):
     """X sits on X0 until the gate or the event at the fitted tau, and the
@@ -1680,6 +1745,7 @@ TOUCHES = (
 )
 
 
+@pytest.mark.previous_engine("and-turns-back")
 @pytest.mark.parametrize(
     ("after", "cmp", "issue"),
     [("-0.5", ">", 946), ("0", ">=", 1548)],
@@ -1707,6 +1773,7 @@ FAST_SPECIES = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(("gate", "param"), [("tau", "tau"), ("3", "thr")])
 def test_a_jump_hidden_beside_a_species_made_fast_is_refused(gate, param):
     """The switch's own species is made at 1e6 and the hidden jump is 0.5:
@@ -1721,6 +1788,7 @@ ON_ONE_SPECIES = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("param", ["thr", "zt"])
 def test_two_switches_on_one_species_that_a_column_moves_apart_are_refused(param):
     """The window opens where S reaches 0.5·thr and closes where it reaches
@@ -1749,6 +1817,7 @@ def test_an_event_that_resets_a_species_onto_its_guard_runs_for_a_column_that_mo
     assert got[1, 0] == pytest.approx(4.9, rel=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_an_event_that_resets_a_species_onto_its_guard_is_refused_for_a_column_that_moves_it():
     """With kv requested each fire moves, and the guard flips where V leaves
     the 0 the event put it on: dY/dkv = 0, and −6.25 came back."""
@@ -1791,6 +1860,7 @@ EMPTIED_FOR_GOOD = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("off", [4e-10, -4e-10], ids=["the-event-first", "the-switch-first"])
 def test_an_event_no_column_moves_that_empties_what_the_law_reads_is_refused_beside_a_moved_switch(
     off,
@@ -1816,6 +1886,7 @@ EVENT_ON_U_STARTS = (
 )
 
 
+@pytest.mark.previous_engine
 def test_a_state_just_under_its_surface_that_a_moved_event_starts_is_refused():
     """Refused here, where main is right. X is 1e-11 under X0 and at rest
     until an event on U = c·t starts it: it crosses 7e-12 later, a root like
@@ -1826,6 +1897,7 @@ def test_a_state_just_under_its_surface_that_a_moved_event_starts_is_refused():
     np.testing.assert_allclose(got[:, 0], [4.5, 1.5, 5.0], rtol=1e-7)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(("after", "before"), [(0, 1), (1, 0)], ids=["closes", "opens"])
 def test_a_state_that_touches_its_surface_as_the_gate_that_turns_it_gates_the_law_is_refused(
     after, before
@@ -1889,6 +1961,7 @@ BESIDE_ANOTHER_SOURCE = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(BESIDE_ANOTHER_SOURCE))
 def test_a_jump_in_a_species_that_has_another_source_is_seen(case):
     """The species the switched law makes is also made at 1e6, and the jump
@@ -1926,6 +1999,7 @@ def test_two_bends_added_in_one_rate_law_on_one_instant_run(law, want):
 # ── From the fifth review ───────────────────────────────────────────────────
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "law",
     [
@@ -1974,6 +2048,7 @@ def test_branches_that_meet_to_the_digits_their_constants_are_written_to_are_no_
     assert got[1, 0] == pytest.approx(1.0, rel=1e-6)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "law",
     [

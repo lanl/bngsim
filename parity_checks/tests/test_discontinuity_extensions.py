@@ -151,8 +151,8 @@ def _steady(**axes):
         ("time_window", dict(judge=Judge(converge=False)), "does not say why"),
         ("time_window", dict(exclude={"nope|rtol=1e-08": "x"}), "which its sweep has not"),
         (
-            "clock_step_weak",
-            dict(exclude={next(iter(BY_NAME["clock_step_weak"].exclude)): ""}),
+            "state_time_sum",
+            dict(exclude=dict.fromkeys(BY_NAME["state_time_sum"].exclude, "")),
             "without saying why",
         ),
     ],
@@ -166,10 +166,9 @@ def test_a_case_written_wrongly_is_refused(name, change, message):
     ("raises", "message"), [("not a name", "class name"), (3, "exception type")]
 )
 def test_a_known_failure_names_an_exception_class(raises, message):
-    base = BY_NAME["periodic_window"]
-    key = next(iter(base.known))
+    key = next(iter(BY_NAME["late_switch"].known))
     with pytest.raises(CaseError, match=message):
-        _with("periodic_window", known={key: Known(1805, raises)}).validate()
+        _with("late_switch", known={key: Known(1836, raises)}).validate()
 
 
 # ── Failure types by name ───────────────────────────────────────────────────
@@ -186,13 +185,13 @@ def test_a_name_resolves_in_bngsim_then_in_the_builtins():
 
 
 def test_a_known_failure_named_by_its_class_marks_the_slice_with_that_class():
-    params = S.slice_params([BY_NAME["periodic_window"]])
-    marked = [p for p in params if p.marks]
-    assert marked
-    for p in marked:
-        (mark,) = p.marks
-        assert mark.kwargs["raises"] is bngsim.SensitivityUnsupportedError
-        assert mark.kwargs["strict"] is True and mark.kwargs["reason"].startswith("#1805")
+    base = BY_NAME["time_window"]
+    marked_key = base.key(base.slice[0])
+    case = _with("time_window", known={marked_key: Known(1805, "SensitivityUnsupportedError")})
+    (p,) = (p for p in S.slice_params([case]) if p.marks)
+    (mark,) = p.marks
+    assert p.id == marked_key and mark.kwargs["raises"] is bngsim.SensitivityUnsupportedError
+    assert mark.kwargs["strict"] is True and mark.kwargs["reason"].startswith("#1805")
 
 
 # ── Refusals owed ───────────────────────────────────────────────────────────
@@ -205,25 +204,31 @@ def _owing(name, refusal="SensitivityUnsupportedError", code=None):
     return ClosedForm(base.fn, base.crossings_fn, owes=lambda p, sens: owed)
 
 
+#: A run every engine refuses: columns through a slide.
+REFUSED = point(1e-10, Uniform(4), ("amp", "dn", "lv"))
+
+
+def _refused(reference=None):
+    """``slide_constant`` with ``reference`` in place of its own, which permits
+    the refusal. The default neither owes nor permits it."""
+    if reference is None:
+        reference = dataclasses.replace(BY_NAME["slide_constant"].reference, permits=None)
+    return _with("slide_constant", reference=reference)
+
+
 def test_a_refusal_owed_by_its_code_passes_only_with_that_code():
     # #2046: D6 and D8 owe a plain SimulationError with a code of its own, so
     # the class alone cannot tell the owed refusal from any other failure.
-    p = point(1e-10, Uniform(2), ("kd",))
-    right = _with(
-        "periodic_window",
-        reference=_owing("periodic_window", "BngsimError", "sens.unsupported"),
-        known={},
-    )
-    row = S.run_point(right, p)
+    def owing(*code):
+        return _refused(_owing("slide_constant", "BngsimError", *code))
+
+    row = S.run_point(owing("sens.refused_during_run"), REFUSED)
     assert row.outcome == "PASS" and "refused as owed (no derivative)" in row.note
-    wrong = _with(
-        "periodic_window",
-        reference=_owing("periodic_window", "BngsimError", "solver.chattering"),
-        known={},
-    )
-    row = S.run_point(wrong, p)
+    row = S.run_point(owing("solver.chattering"), REFUSED)
     assert row.outcome == "UNSUPPORTED"
-    assert row.note.startswith("refused as sens.unsupported, where solver.chattering is owed:")
+    assert row.note.startswith(
+        "refused as sens.refused_during_run, where solver.chattering is owed:"
+    )
     # A run that returns names the code owed.
     case = _with(
         "time_window", reference=_owing("time_window", "SimulationError", "solver.chattering")
@@ -232,13 +237,7 @@ def test_a_refusal_owed_by_its_code_passes_only_with_that_code():
     assert row.outcome == "DIFF"
     assert "SimulationError (solver.chattering) was expected: no derivative" in row.note
     # No code owed: any refusal of the class passes, as before.
-    assert (
-        S.run_point(
-            _with("periodic_window", reference=_owing("periodic_window", "BngsimError"), known={}),
-            p,
-        ).outcome
-        == "PASS"
-    )
+    assert S.run_point(owing(), REFUSED).outcome == "PASS"
 
 
 def test_a_run_that_returns_where_a_refusal_is_owed_is_a_diff():
@@ -249,24 +248,18 @@ def test_a_run_that_returns_where_a_refusal_is_owed_is_a_diff():
 
 
 def test_a_run_that_raises_the_refusal_owed_passes_and_another_does_not():
-    case = _with("periodic_window", reference=_owing("periodic_window"), known={})
-    p = point(1e-10, Uniform(2), ("kd",))
-    row = S.run_point(case, p)
+    row = S.run_point(_refused(_owing("slide_constant")), REFUSED)
     assert row.outcome == "PASS" and "refused as owed (no derivative)" in row.note
-    narrow = _with(
-        "periodic_window", reference=_owing("periodic_window", "CodegenDeclinedError"), known={}
-    )
-    assert S.run_point(narrow, p).outcome == "UNSUPPORTED"
-    with pytest.raises(bngsim.SensitivityUnsupportedError):
-        S.run_point(narrow, p, strict=True)
+    narrow = _refused(_owing("slide_constant", "CodegenDeclinedError"))
+    assert S.run_point(narrow, REFUSED).outcome == "UNSUPPORTED"
+    with pytest.raises(bngsim.SensitivityRefusedDuringRunError):
+        S.run_point(narrow, REFUSED, strict=True)
 
 
 def test_an_unowed_refusal_is_unsupported_and_strict_raises_its_type():
-    case = BY_NAME["periodic_window"]
-    p = point(1e-10, Uniform(2), ("c",))
-    assert S.run_point(case, p).outcome == "UNSUPPORTED"
-    with pytest.raises(bngsim.SensitivityUnsupportedError):
-        S.run_point(case, p, strict=True)
+    assert S.run_point(_refused(), REFUSED).outcome == "UNSUPPORTED"
+    with pytest.raises(bngsim.SensitivityRefusedDuringRunError):
+        S.run_point(_refused(), REFUSED, strict=True)
 
 
 def test_the_event_closed_forms_owe_a_refusal_only_at_their_tie():
@@ -673,18 +666,15 @@ def test_the_spec_check_runs_only_the_rows_it_is_given(monkeypatch):
 
 
 def test_an_excluded_point_is_not_swept_reported_or_sliced():
-    c = BY_NAME["clock_step_weak"]
-    assert c.exclude
-    for k in c.exclude:
-        assert k not in {c.key(p) for p in c.points()} and k not in c.all_keys()
-        assert k not in c.known
-    first = next(iter(c.exclude))
-    marked = _with("clock_step_weak", known={**c.known, first: Known(1779)})
+    c = BY_NAME["state_time_sum"]
+    (key,) = c.exclude
+    assert key not in {c.key(p) for p in c.points()} and key not in c.all_keys()
+    marked = _with("state_time_sum", known={key: Known(1779)})
     with pytest.raises(CaseError, match="both excluded and marked"):
         marked.validate()
-    p = next(p for p in c._product() if c.key(p) == first)
+    (p,) = (p for p in c._product() if c.key(p) == key)
     with pytest.raises(CaseError, match="outside its sweep"):
-        _with("clock_step_weak", slice=(*c.slice[:3], p)).validate()
+        _with("state_time_sum", slice=(*c.slice[:3], p)).validate()
 
 
 def test_a_group_holding_a_known_failure_has_no_convergence_row():
@@ -853,7 +843,7 @@ def test_a_group_whose_points_owe_a_refusal_has_no_convergence_row():
     columns_owe = ClosedForm(
         base.fn, base.crossings_fn, owes=lambda p, sens: Owed("no derivative") if sens else None
     )
-    case = _with("periodic_window", reference=columns_owe, known={}, judge=Judge())
+    case = _with("periodic_window", reference=columns_owe, judge=Judge())
     pts = case.points()
     owed_groups = {p.group for p in pts if p.sens}
     assert owed_groups and not owed_groups & set(case.groups(pts))

@@ -56,6 +56,7 @@ CARRIED = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("lag", [1.0, 10.0])
 @pytest.mark.parametrize("T0", [0.5, 1.3])
 @pytest.mark.parametrize(("cmp", "trig"), [(">=", ">="), (">", ">="), (">=", ">")])
@@ -66,6 +67,7 @@ def test_a_step_at_the_fire_instant_is_refused(T0, lag, cmp, trig):
     _refused(text, ["T0"], 2 * (T0 + lag), "the parameter 'T0'")
 
 
+@pytest.mark.previous_engine
 def test_a_step_between_two_values_that_move_with_the_parameter():
     """``piecewise(5·T0, time > T0 + 1, 3·T0)`` read at T0 + 1 is 3·T0, so
     dB/dT0 = 3. It came back −434779."""
@@ -114,6 +116,11 @@ KINKS = {
 }
 
 
+@pytest.mark.previous_engine(
+    "fixed-step",
+    "step-at-another-rate",
+    "step-moved-across-a-fixed-event",
+)
 @pytest.mark.parametrize("kink", sorted(KINKS))
 def test_a_value_with_no_derivative_where_it_is_read_is_refused(kink):
     """B is one thing on one side of the parameter's value and another on the
@@ -172,6 +179,7 @@ AT_THE_TRIGGER = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("shape", sorted(AT_THE_TRIGGER))
 def test_a_value_that_steps_or_bends_on_its_own_state_trigger_is_refused(shape):
     """The event fires as X passes thr and assigns a value that steps or bends
@@ -198,6 +206,7 @@ REFUSED_WHERE_IT_WAS_RIGHT = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(REFUSED_WHERE_IT_WAS_RIGHT))
 def test_what_is_refused_where_the_differences_happened_to_cancel(case):
     """It has a derivative, 0, and the run returned it. A bend exactly at the
