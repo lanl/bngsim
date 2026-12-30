@@ -392,6 +392,12 @@ def _simulator_options(
         solver = backend.get("linear_solver_requested")
         opts["force_dense_linear_solver"] = solver == "dense"
         opts["force_sparse_linear_solver"] = solver == "sparse"
+        # The ordering the run's KLU factored in (issue #2306), so the run made
+        # again is that run where BNGSIM_KLU_ORDERING says otherwise now; the
+        # one the Simulator asked for where the run was not on KLU.
+        ordering = backend.get("klu_ordering") or backend.get("klu_ordering_requested")
+        if ordering:
+            opts["klu_ordering"] = ordering
     if method == "ode" and same:
         # The engine that made the run (issue #2052). A record that names none
         # is of a run made before there were two.
@@ -611,7 +617,7 @@ def _check_ic_seed(result: Result, again: Result) -> None:
 
 
 #: What a rerun's notices compare between the two records' backends.
-_BACKEND = ("rhs", "jacobian", "linear_solver", "sensitivity_rhs", "propensities")
+_BACKEND = ("rhs", "jacobian", "linear_solver", "klu_ordering", "sensitivity_rhs", "propensities")
 
 
 @_notices.collected
@@ -721,7 +727,10 @@ def _rerun(
         moved = [
             (k, repr(then.get(k)))
             for k in _BACKEND
-            if then.get(k) != ran.get(k) and not (k == "linear_solver" and asked is not None)
+            if then.get(k) != ran.get(k)
+            and not (k in ("linear_solver", "klu_ordering") and asked is not None)
+            # A record from before the ordering was kept says nothing of it.
+            and not (k == "klu_ordering" and k not in then)
         ]
     if asked in ("dense", "klu") and (asked == "klu") != (ran.get("linear_solver") == "klu"):
         # A solver asked for that did not run: "klu" on a build without KLU,

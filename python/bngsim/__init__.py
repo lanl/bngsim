@@ -337,6 +337,18 @@ def _cross_compartment_sensitivities_available() -> bool:
     return functional_sens_rhs_enabled()
 
 
+def _klu_ordering_available() -> bool:
+    """Whether the compiled extension takes a KLU ordering for one Simulator
+    (issue #2306): ``SolverOptions.klu_ordering`` is the setter that carries
+    ``Simulator(klu_ordering=...)`` to the solver. A core without it would drop
+    the name and factor in the process's ordering, so it reports ``False``."""
+    try:
+        from bngsim._bngsim_core import SolverOptions, SteadyStateOptions
+    except Exception:
+        return False
+    return hasattr(SolverOptions, "klu_ordering") and hasattr(SteadyStateOptions, "klu_ordering")
+
+
 def _per_species_atol_available() -> bool:
     """Whether ``Simulator.run(atol=...)`` takes a per-species vector (GH #431).
 
@@ -645,8 +657,9 @@ def capabilities() -> dict[str, Any]:
         ``libsbml``, ``antimony``, ``vivarium``, ``pysb``, ``bngl``,
         ``sbml_import``, ``sbml_ssa``, ``sbml_psa``, ``antimony_import``, ``codegen``,
         ``output_sensitivities``, ``effective_ic_sensitivity``,
-        ``event_sensitivities``, ``cross_compartment_sensitivities``,
-        ``per_species_atol``, ``tracking_atol``.
+        ``klu_ordering``, ``event_sensitivities``,
+        ``cross_compartment_sensitivities``, ``per_species_atol``,
+        ``tracking_atol``.
         ``"missing"`` is empty when every feature is available.
 
         ``bngl`` reports whether :meth:`bngsim.Model.from_bngl` (and
@@ -767,6 +780,9 @@ def capabilities() -> dict[str, Any]:
         "codegen": True,
         "output_sensitivities": True,
         "effective_ic_sensitivity": True,
+        # Simulator(klu_ordering=) picks KLU's ordering for one Simulator
+        # (issue #2306): there is a KLU to order, and a core that takes it.
+        "klu_ordering": HAS_KLU and _klu_ordering_available(),
         # Behaviour keys (GH #431): what this build computes, not what it
         # exposes. Each probe is documented at its definition above.
         "event_sensitivities": _event_sensitivities_available(),
@@ -898,6 +914,17 @@ def capabilities() -> dict[str, Any]:
             "sensitivity run over such a model gets much slower, and on a "
             "stiff one it may not finish. Unset the variable to get the "
             "analytic ∂f/∂p back."
+        )
+    if not features["klu_ordering"]:
+        missing["klu_ordering"] = (
+            "Simulator(klu_ordering=...) has no KLU solver to order in this "
+            "install: the name is checked and every ODE run factors with a "
+            "dense solver. Every published wheel has KLU."
+            if not HAS_KLU
+            else "this install's compiled extension has no per-Simulator KLU "
+            "ordering: SolverOptions.klu_ordering is absent, so "
+            "Simulator(klu_ordering=...) cannot reach the solver and "
+            "BNGSIM_KLU_ORDERING stays the only way to pick one." + _stale_note
         )
     if not features["per_species_atol"]:
         missing["per_species_atol"] = (

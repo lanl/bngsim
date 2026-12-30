@@ -156,6 +156,10 @@ class RunCapture(NamedTuple):
     #: on the model as loaded (issue #1972): ``{"biomodels_id", "version",
     #: "file", "sha256", "template", "step"}``.
     experiment: dict[str, Any] | None = None
+    #: The ordering an ODE run's KLU factored in, ``None`` where the solver
+    #: was not KLU, and the Simulator's ``klu_ordering=`` (issue #2306).
+    klu_ordering: str | None = None
+    klu_ordering_requested: str | None = None
     #: The Simulator's ``codegen=``, ``strict_ssa=`` and ``reaction_stats=``.
     codegen_requested: bool | None = None
     strict_ssa: bool = True
@@ -239,6 +243,8 @@ def run_and_backend(info: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         "jacobian_retried": c.jacobian_retried,
         "linear_solver": None if c.linear_solver is None else LINEAR_SOLVERS.get(c.linear_solver),
         "linear_solver_requested": c.linear_solver_requested,
+        "klu_ordering": c.klu_ordering,
+        "klu_ordering_requested": c.klu_ordering_requested,
         "rhs_requested": c.codegen_requested,
         "sensitivity_rhs": c.sensitivity_rhs,
         "propensities": c.propensities,

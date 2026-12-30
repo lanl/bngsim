@@ -67,6 +67,12 @@ struct SolverStats {
 
     int linear_solver = LINEAR_SOLVER_DENSE; // LinearSolverKind actually used
 
+    // The ordering the run's KLU solver factored in, as SUNDIALS' code: 0 AMD,
+    // 1 COLAMD, 2 natural (issue #2306). What SolverOptions::klu_ordering or
+    // BNGSIM_KLU_ORDERING came to when the solver was made, which for a solver
+    // kept from an earlier run is that run's. -1 where linear_solver is not KLU.
+    int klu_ordering = -1;
+
     // GH #132 adaptive gate: of this run's dense factorizations, how many took the
     // BLAS dgetrf path. Only meaningful when linear_solver == LAPACK_DENSE — that
     // solver runs the built-in dense GETRF for the first K factorizations (K=5 by
