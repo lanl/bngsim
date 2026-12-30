@@ -199,35 +199,35 @@ refused.
 An event whose trigger is first met at the time of an output row fires before
 the row is taken, so the row holds the state after the event. That
 includes a trigger on a counter, a variable whose rate rule is 1 (`x' = 1`):
-BNGsim solves the time at which such a trigger is met
-before the run and stops there. For `>=` and `<` on a rising counter, and `>`
-and `<=` on a falling one, the time is the first double at which the trigger's
-residual, as BNGsim's threshold evaluator computes it, is 0 (or, where no double
-makes it 0, the one nearest): for `x >= 2.6` from `x = 0.1` that is t = 2.5,
-because `(2.5 + 0.1) - 2.6` is exactly 0. A row at t = 2.5 then reads the state
-after the event, for a run of any length (in earlier versions it read the state
-before the event for some run lengths and after it for others). The time is
-solved over a scale taken from the crossing itself, the power of two at or
-above it, not from the run's end, so the same trigger gives the same stop in
-every run that reaches it, whatever the run's length, for every operator.
+BNGsim solves the time at which such a trigger is met before the run and stops
+there, at the same double in every run that reaches it, whatever the run's
+length.
 
-That evaluator reads a number written with 17 digits (`3.0700000000000003`, or
-a time between two short ones) more finely than a double holds it, so where
-several doubles of t give the threshold exactly, the stop can be several doubles
-after the first of them (up to 15 in a sweep of 400 thresholds, as in earlier
-versions), and a row on one of those doubles can read the state before the event. A
-trigger written with `abs()` or a square,
-`abs(x - 3.1) <= 0.5` or `(x - 3.1)^2 <= 0.25`, is two such crossings, one per
-edge, each placed by the operator written. A strict `x > 2.6` (or
-`abs(x - 3.1) < 0.5`) is met only after the zero and is stopped where the solve
-puts it, the same double at every run length; for `x > 2.6` from `x = 0.1` that
-is the double after t = 2.5, so a row at 2.5 reads the state before the event.
+The time is worked out from the exact values of the doubles in the trigger, and
+then rounded. For `>=` and `<` on a rising clock, and `>` and `<=` on a falling
+one, the event fires at the double nearest to it: for `x >= 2.6` from `x = 0.1`
+that is t = 2.5. A row at t = 2.5 then reads the state after the event. A strict
+`x > 2.6` is met only past the crossing, so it fires at the next double, and a
+row at 2.5 reads the state before the event. A trigger written with `abs()` or a
+square, `abs(x - 3.1) <= 0.5` or `(x - 3.1)^2 <= 0.25`, is two such crossings,
+one per edge, each placed by the operator written.
 
-Which side the row falls on there is decided in doubles, where `0.1 + 2.5` is
-the double 2.6, so the trigger is met at t = 2.5. The exact sum of those two
-doubles is 8.3e-17 below the double 2.6, and libRoadRunner, which integrates the
-counter, reports the row before the event. A threshold a hair either side of the
-row (`x >= 2.6 + 1e-9`) does not depend on this, and reads the same in both.
+Two roundings can put a row on the other side from the one you expect:
+
+- The numbers of the trigger are doubles too. The double 1002.37 is a little
+  above the decimal, so `time + 1000 >= 1002.37` is met at
+  t = 2.3700000000000045, ten doubles after 2.37, and a row at 2.37 reads the
+  state before the event. Write the instant on one side (`time >= 2.37`) to have
+  the row on it.
+- A counter is integrated, so it carries a rounding error of its own. A row
+  nearer the crossing than about 1e-13 of the counter's value, and not on it, can
+  read either side.
+
+libRoadRunner, which integrates the counter and reads its trigger there, can
+report the state before the event at the row t = 2.5 above: the exact sum of the
+doubles 0.1 and 2.5 is 8.3e-17 below the double 2.6. A threshold a hair either
+side of the row (`x >= 2.6 + 1e-9`) does not depend on this, and reads the same
+in both.
 
 ### A trigger that starts on its threshold
 

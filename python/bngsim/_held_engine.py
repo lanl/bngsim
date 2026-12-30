@@ -387,7 +387,10 @@ class HeldEngine:
         clones have too (:meth:`keep`), or else made here."""
         kept = model._held_kept
         if kept is None or kept._table_data != model._tables_given:
-            return cls(model, method, jacobian=jacobian)
+            from ._switch_table import texts_read_once
+
+            with texts_read_once():
+                return cls(model, method, jacobian=jacobian)
         _require_ode(method, jacobian)
         new = kept.another()
         new.bind(model)

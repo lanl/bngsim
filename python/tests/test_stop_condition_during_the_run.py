@@ -388,7 +388,8 @@ def test_a_crossing_an_event_undoes_is_not_a_stop(model, condition, n_points):
     on main. An earlier form of the fix took the crossing for the stop and then
     found no row holding it: "This is a bug in bngsim". The event fires where
     CVODE finds its trigger after the stop root's return, which can move it
-    within the root tolerance, so the refill's values agree to rounding."""
+    within the root tolerance, so the refill's values agree to rounding. The runs
+    end at 9.5, as the reset's second fire is at 10, where a run's end comes first."""
     pytest.importorskip("antimony")
     text = _RESET if model == "reset" else _REFILL
 
@@ -408,7 +409,7 @@ def test_a_crossing_an_event_undoes_is_not_a_stop(model, condition, n_points):
 
 
 @pytest.mark.parametrize("n_points", [8, 11])
-def test_a_stop_where_an_event_fires_is_asked_at_the_next_row(n_points):
+def test_a_stop_where_an_event_fires_is_asked_of_the_state_after_it(n_points):
     """``A > 5`` starts to hold where the event sets B = 7. It is asked of the
     state after the event, which holds it, and the run ends there (contract
     D18), with B = 7. The model is left at that instant."""

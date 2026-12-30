@@ -729,6 +729,25 @@ def test_a_steady_state_batch_entry_does_not_depend_on_the_entries_before_it(
         assert np.array_equal(np.asarray(entry.concentrations), np.asarray(alone.concentrations))
 
 
+@pytest.mark.parametrize("n_workers", [None, 4], ids=["serial", "threaded"])
+def test_the_held_engine_solves_these_steady_states_with_no_second_march(
+    data_dir: Path, n_workers: int | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It holds the branch of a step, so no step has the closed form of one branch and the rate
+    of another. The answers are explicit FD's, whatever the entry before."""
+    parked = {"k_v_stim": 49.99999999999}
+    entries = [parked, _UNPARKED, {}, _UNPARKED]
+    sim = bngsim.Simulator(bngsim.Model.from_net(_net(data_dir)), method="ode")
+    with caplog.at_level("WARNING", logger="bngsim"):
+        found = sim.steady_state_batch(entries, n_workers=n_workers, **_SS)
+    fd = bngsim.Simulator(bngsim.Model.from_net(_net(data_dir)), method="ode", jacobian="fd")
+    for got, want in zip(found, fd.steady_state_batch(entries, **_SS), strict=True):
+        assert got.converged and not got.solver_jacobian_retried
+        np.testing.assert_allclose(got.concentrations, want.concentrations, rtol=1e-5, atol=1e-7)
+    assert np.array_equal(found[1].concentrations, found[3].concentrations)
+    assert not [r for r in caplog.records if FALLBACK.search(r.getMessage())]
+
+
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("method", ["integration", "newton"])
 def test_a_retried_steady_state_prints_what_fd_prints(

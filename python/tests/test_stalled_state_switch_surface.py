@@ -420,8 +420,8 @@ def test_a_state_that_comes_to_rest_short_of_a_surface_is_not_put_across(tmp_pat
     #1548), with A on the near side. Put across, A would have gone on to 2, off
     the surface, and the run would not be refused at all.
 
-    At rtol 1e-10 the previous engine reaches the end on the near side, and
-    returns that answer."""
+    At rtol 1e-10 the run can also reach the end on the near side, and returns
+    that answer."""
     thr = 1.0
     for _ in range(ulps):
         thr = float(np.nextafter(thr, np.inf))

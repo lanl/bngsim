@@ -99,11 +99,13 @@ import itertools
 import math
 import operator
 import re
+import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial, reduce
 from types import MappingProxyType
-from typing import TypeGuard, cast
+from typing import Any, NamedTuple, TypeGuard, cast
 
 from bngsim._expr_tree import (
     AlgebraicEquation,
@@ -180,8 +182,7 @@ _MAX_EXPANDED_POWER = 4
 # ─── The model as the pass reads it ───────────────────────────────────────────
 
 
-@dataclass(frozen=True)
-class Reaction:
+class Reaction(NamedTuple):
     """One reaction, as far as a clock is concerned: what it consumes and
     makes (0-based species indices, repeated by stoichiometry), how its rate is
     written (``elementary``, ``functional`` or ``mm``), and the names its rate
@@ -300,18 +301,26 @@ class ModelText:
         whose two branches agree in the limit, which is no switch of the
         model's."""
         core = getattr(model, "_core", model)
+        read = _texts_read.by_core
+        if read is not None and id(core) in read:
+            return read[id(core)][1]
         data = core.codegen_data()
         params = data["parameters"]
         param_names = [p["name"] for p in params]
         function_names = [f["name"] for f in data["functions"]]
         observable_names = [o["name"] for o in data["observables"]]
+        # A network of 50,000 reactions has a few dozen rate constants.
+        named: dict[tuple[int, ...], tuple[str, ...]] = {}
 
         def rate_names(r: dict) -> tuple[str, ...]:
             if r["type"] == "functional":
                 return (r["function_name"],)
-            return tuple(
-                param_names[i] for i in r["rate_param_indices"] if 0 <= i < len(param_names)
-            )
+            at = tuple(r["rate_param_indices"])
+            names = named.get(at)
+            if names is None:
+                names = tuple(param_names[i] for i in at if 0 <= i < len(param_names))
+                named[at] = names
+            return names
 
         def index_name(t: dict) -> str | None:
             kind = t["index_kind"]
@@ -369,7 +378,32 @@ class ModelText:
                 for t in core.table_function_tables
             ),
         )
-        return in_domain(_tables_called(text))
+        text = in_domain(_tables_called(text))
+        if read is not None:
+            read[id(core)] = (core, text)
+        return text
+
+
+class _TextsRead(threading.local):
+    """By core, the core and its :class:`ModelText`, while :func:`texts_read_once` holds."""
+
+    by_core: dict[int, tuple[Any, ModelText]] | None = None
+
+
+_texts_read = _TextsRead()
+
+
+@contextmanager
+def texts_read_once() -> Iterator[None]:
+    """Within it, :meth:`ModelText.of` reads a model once on this thread. For a stretch of work
+    that asks several times and changes no model it has asked of: on 58,000 reactions a reading
+    takes 0.1 s."""
+    outer = _texts_read.by_core
+    _texts_read.by_core = {} if outer is None else outer
+    try:
+        yield
+    finally:
+        _texts_read.by_core = outer
 
 
 def _tables_called(text: ModelText) -> ModelText:

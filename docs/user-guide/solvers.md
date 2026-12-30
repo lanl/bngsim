@@ -565,7 +565,8 @@ the jump that belongs to the crossing. See
 Release 0.22 replaced the part of the ODE solver that handles switches. Results move
 at the rounding level for most models. They move by more where the previous engine
 was wrong at a switch. `Simulator(model, switches="live")` runs the previous engine,
-which also takes `jacobian="jax"`. It will be removed in a later release. Its limits
+which also takes `jacobian="jax"`. A class of your own that derives from `Simulator`
+runs on it too, for now. It will be removed in a later release. Its limits
 are in the documentation of release 0.21, but for one: the sensitivity to a fitted
 delay that stands at 0 can come back as 0 there, with no warning.
 

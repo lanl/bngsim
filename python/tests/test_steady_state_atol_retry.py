@@ -134,6 +134,16 @@ def solves(monkeypatch):
     return made
 
 
+def _at_rest(sim: bngsim.Simulator, ss) -> None:
+    x = dict(zip(sim.model.species_names, ss.concentrations, strict=True))
+    assert x["x1"] == pytest.approx(104 / 0.3624, rel=1e-5)
+    assert x["x2"] == pytest.approx(X2_REST, rel=1e-5)
+    # The rest decay to 0: each within the floor the second solve holds it to.
+    for name in ("x3", "x4", "x5", "x6", "x7", "x8"):
+        assert abs(x[name]) <= EPS * X2_START, name
+    assert abs(x["x9"]) <= 1e-8
+
+
 @pytest.mark.previous_engine
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("sim_kw", [{}, {"codegen": False}], ids=["compiled", "interpreted"])
@@ -149,13 +159,19 @@ def test_the_default_converges_where_its_first_solve_fails(method, sim_kw, solve
     # By a wide margin: the run from the state moves no species a thousandth
     # of its tolerance.
     assert ss.continued_run_distance < 1e-2
-    x = dict(zip(sim.model.species_names, ss.concentrations, strict=True))
-    assert x["x1"] == pytest.approx(104 / 0.3624, rel=1e-5)
-    assert x["x2"] == pytest.approx(X2_REST, rel=1e-5)
-    # The rest decay to 0: each within the floor the second solve holds it to.
-    for name in ("x3", "x4", "x5", "x6", "x7", "x8"):
-        assert abs(x[name]) <= EPS * X2_START, name
-    assert abs(x["x9"]) <= 1e-8
+    _at_rest(sim, ss)
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("sim_kw", [{}, {"codegen": False}], ids=["compiled", "interpreted"])
+def test_the_held_engine_makes_the_second_solve_too(method, sim_kw):
+    """``solves`` counts the calls of the engine before it, so this asks the result alone."""
+    sim = _sim(STALLS, **sim_kw)
+    ss = sim.steady_state(method=method, mask=_mask(sim), **KW)
+    assert ss.converged and ss.atol_retried and ss.continued_run_distance < 1e-2
+    _at_rest(sim, ss)
+    given = _solve(STALLS, method=method, atol=_first_atol(STALLS))
+    assert not given.converged and not given.atol_retried
 
 
 @pytest.mark.previous_engine

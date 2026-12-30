@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import combinations, islice
 from types import MappingProxyType
-from typing import cast
+from typing import NamedTuple, cast
 
 from bngsim._expr_tree import (
     CONSTANTS,
@@ -1625,8 +1625,7 @@ def _mv_rational(node: Node) -> tuple[_MvPoly, _MvPoly] | None:
 # ─── Model context & clock trajectories ───────────────────────────────────────
 
 
-@dataclass(frozen=True)
-class _RxnMeta:
+class _RxnMeta(NamedTuple):
     stat_factor: float = 1.0
     per_species_volume_scaling: bool = False
 
@@ -5192,13 +5191,13 @@ def crossing_schedule(model, *, table: SwitchTable | None = None) -> CrossingSch
     data = core.codegen_data()
     param_names = [p["name"] for p in data["parameters"]]
 
-    rxn_meta = tuple(
-        _RxnMeta(
-            stat_factor=float(r.get("stat_factor", 1.0)),
-            per_species_volume_scaling=bool(r.get("per_species_volume_scaling", False)),
-        )
-        for r in data["reactions"]
-    )
+    metas: dict[tuple, _RxnMeta] = {}  # a network's reactions have a few between them
+
+    def meta_of(r: dict) -> _RxnMeta:
+        said = (r.get("stat_factor", 1.0), r.get("per_species_volume_scaling", False))
+        return metas.get(said) or metas.setdefault(said, _RxnMeta(float(said[0]), bool(said[1])))
+
+    rxn_meta = tuple(map(meta_of, data["reactions"]))
     species_meta = tuple(
         _SpeciesMeta(
             amount_valued=bool(s.get("amount_valued", False)),
