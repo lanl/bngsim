@@ -460,8 +460,8 @@ void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
 // From here on reads the switches of each surface that `fades` (HeldRoot) from a few times the
 // absolute tolerances above 0, once the residual has been well above that. All that it adds up is
 // the solver's error below it, of either sign, and `S*I/(S + I)` there is as large as rounding
-// makes it. A run that begins with a part below 0 has been there. One that begins small, with no
-// part below 0, is a model in small units, and is read at 0 until it has grown.
+// makes it. A run that begins small is of a model in small units, and is read at 0 until it has
+// grown.
 void held_lift_surfaces(const HeldSolver &solver, HeldRootRuntime *roots, double t,
                         const double *x);
 

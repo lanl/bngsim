@@ -424,10 +424,7 @@ void held_lift_surfaces(const HeldSolver &solver, HeldRootRuntime *roots, double
                             held_state_tol_g(solver.tolerances(), nothing.data(), species, gx);
         // The residual may be the sum's negative: `0 - N`.
         const double sign = !gx.empty() && gx.front() < 0.0 ? -1.0 : 1.0;
-        bool below = false;
-        for (std::size_t k = 0; k < species.size(); ++k)
-            below = below || sign * gx[k] * x[species[k]] < 0.0;
-        if (std::isfinite(band) && (below || sign * g > 2.0 * band))
+        if (std::isfinite(band) && sign * g > 2.0 * band)
             lift = sign * band;
     }
 }

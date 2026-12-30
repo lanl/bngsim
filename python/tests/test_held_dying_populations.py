@@ -25,6 +25,9 @@ SPELLINGS = {
     "the sum": "piecewise(b*S*I/(S + I + R), S + I + R > 0, 0)",
     "N == 0": "piecewise(0, N == 0, b*S*I/N)",
     "N != 0": "piecewise(b*S*I/N, N != 0, 0)",
+    "0 >= N": "piecewise(0, 0 >= N, b*S*I/N)",
+    "0 == N": "piecewise(0, 0 == N, b*S*I/N)",
+    "-1*N < 0": "piecewise(b*S*I/N, -1*N < 0, 0)",
 }
 NET = f"""begin parameters
     1 b {B}
@@ -129,6 +132,30 @@ def test_a_population_smaller_than_the_tolerances(unit):
     np.testing.assert_allclose(np.asarray(r.species)[:, 1], left * share, rtol=1e-4)
 
 
+@pytest.mark.parametrize("unit", [1e-9, 1e-15])
+def test_an_event_leaves_a_population_smaller_than_the_tolerances_alone(unit):
+    """The sides are read again there, and N is under the tolerances on both sides of it."""
+    model = _ant(
+        f"species S = {99 * unit}, I = {unit}, C = 0; N := S + I; b = 2; mu = 1;"
+        f"S -> I; {SPELLINGS['N > 0']}; S -> ; mu*S; I -> ; mu*I; at (time >= 1): C = 1;"
+    )
+    r = bngsim.Simulator(model).run((0, 3), n_points=4)
+    share = 1 / (1 + 99 * np.exp(-2 * np.asarray(r.time)))
+    x = np.asarray(r.species)
+    np.testing.assert_allclose(x[:, 1] / (x[:, 0] + x[:, 1]), share, rtol=1e-4)
+
+
+@pytest.mark.parametrize("rtol, atol", [(1e-8, 1e-8), (1e-6, 1e-8), (1e-4, 1e-6)])
+def test_a_run_goes_on_from_what_is_left_of_a_population(epidemic, rtol, atol):
+    """Most first legs leave a species below 0."""
+    sim = bngsim.Simulator(epidemic)
+    for first in range(20, 61, 8):
+        epidemic.reset()
+        sim.run((0, first), n_points=2, rtol=rtol, atol=atol)
+        r = sim.run((first, first + 40), n_points=41, rtol=rtol, atol=atol)
+        np.testing.assert_allclose(r.species, _exact(r.time), atol=100 * atol)
+
+
 @pytest.mark.parametrize("spelling", list(SPELLINGS))
 def test_a_population_that_an_event_puts_there_twice(spelling):
     """Empty up to t = 5, dead by t = 60, and there again from t = 60 on."""
@@ -142,6 +169,36 @@ def test_a_population_that_an_event_puts_there_twice(spelling):
     expected = _exact(since)
     expected[:2] = 0
     np.testing.assert_allclose(r.species, expected, atol=2e-4)
+
+
+def test_a_population_that_builds_up_from_none():
+    """No event puts it there, so nothing but the rows of the run sees it grow."""
+    model = _ant(
+        "species P = 990, Q = 10, S = 0, I = 0; N := S + I; b = 2; mu = 1;"
+        "share := piecewise(I/N, N > 0, -1);"
+        f"P -> S; 5*P; Q -> I; 5*Q; S -> I; {SPELLINGS['N > 0']}; S -> ; mu*S; I -> ; mu*I;"
+    )
+    for end in range(30, 101, 10):
+        model.reset()
+        r = bngsim.Simulator(model).run((0, end), n_points=end + 1)
+        t = np.asarray(r.time)
+        x = np.asarray(r.species)
+        there = 1250 * (np.exp(-t) - np.exp(-5 * t))
+        np.testing.assert_allclose(x[:, 2] + x[:, 3], there, atol=1e-3)
+        share = np.asarray(r.expressions)[:, list(r.expression_names).index("share")]
+        assert set(share[36:]) <= {-1.0}
+
+
+@pytest.mark.parametrize("small, atol", [(1e-9, 1e-8), (1e-15, 1e-12)])
+def test_a_population_smaller_than_an_exact_tolerance_still_lives(small, atol):
+    """The solver keeps next to nothing of it, but its guard has not failed."""
+    model = _ant(
+        f"species S = {99 * small}, I = {small}, C = 0; N := S + I; b = 2; mu = 1;"
+        f"S -> I; {SPELLINGS['N > 0']}; S -> ; mu*S; I -> ; mu*I; at (time >= 1): C = 1;"
+    )
+    r = bngsim.Simulator(model).run((0, 3), n_points=4, atol=bngsim.ExactAtol(atol), max_step=0.02)
+    x = np.asarray(r.species)
+    assert x[3, 1] / (x[3, 0] + x[3, 1]) > 0.5
 
 
 #: Each species also falls to the next, so two sums run out, one before the other.
@@ -208,10 +265,13 @@ def test_a_guard_whose_rates_all_go_to_0_with_the_sum(text, way):
         "lam := piecewise(b*I/N, N > 0, 0); S -> I; lam*S; at (time > 5): X = lam",
         # A switch's threshold reads it.
         "lam := piecewise(b*I/N, N > 0, 0); S -> I; lam*S; X -> Y; piecewise(1, X > lam, 0)",
-        # Not a sum: a difference, a sum less a threshold, one species.
+        "share := piecewise(I/N, N > 0, 0);"
+        "S -> I; piecewise(1, share > 0.1, 2)*piecewise(b*S*I/N, N > 0, 0)",
+        # Not a sum of species: a difference, a sum less a threshold, one species.
         "S -> I; piecewise(b*S*I/(S - I), S - I > 0, 0)",
         "S -> I; piecewise(b*S*I/N, N > 0.5, 0)",
         "S -> I; piecewise(b*S*ln(3/S), S > 0, 0)",
+        "S -> I; piecewise(b*S*S*S*I/(S*S + I*I), S*S + I*I > 0, 0)",
     ],
 )
 def test_a_guard_that_is_read_to_the_last_bit(text):
@@ -231,12 +291,30 @@ def test_a_rate_that_jumps_where_the_population_ends_is_not_run_past_it():
         bngsim.Simulator(model).run((0, 200), n_points=11)
 
 
-def test_what_a_run_reports_of_such_a_guard_is_its_other_branch():
+SHARES = {
+    "N > 0": "piecewise(I/N, N > 0, -1)",
+    "0 >= N": "piecewise(-1, 0 >= N, I/N)",
+    "N == 0": "piecewise(-1, N == 0, I/N)",
+    "N != 0": "piecewise(I/N, N != 0, -1)",
+    "0 == N": "piecewise(-1, 0 == N, I/N)",
+    "-1*N < 0": "piecewise(I/N, -1*N < 0, -1)",
+}
+
+
+@pytest.mark.parametrize("spelling", list(SHARES))
+def test_what_a_run_reports_of_such_a_guard_is_its_other_branch(spelling):
     """The share of the infected, to be plotted: right while there is a population to speak of,
-    and what the model gives an empty one from there."""
-    model = _epidemic(SPELLINGS["N > 0"], "share := piecewise(I/N, N > 0, -1);")
-    r = bngsim.Simulator(model).run((0, 60), n_points=61)
-    share = np.asarray(r.expressions)[:, list(r.expression_names).index("share")]
-    expected = _exact(r.time)[:, 1] / _exact(r.time).sum(axis=1)
-    np.testing.assert_allclose(share[:16], expected[:16], atol=1e-3)
-    assert set(share[45:]) == {-1.0}
+    and what the model gives an empty one from there. A schedule and events read the sides again
+    long after that, where only the solver's error is left of N."""
+    model = _epidemic(
+        SPELLINGS[spelling],
+        f"share := {SHARES[spelling]}; species C = 0; week := piecewise(1, (time % 7) >= 5, 2);"
+        "C -> ; week*C; at (time >= 41): C = 1; at (C < 0.5): C = 1;",
+    )
+    for end in range(50, 101, 10):
+        model.reset()
+        r = bngsim.Simulator(model).run((0, end), n_points=end + 1)
+        share = np.asarray(r.expressions)[:, list(r.expression_names).index("share")]
+        expected = _exact(r.time)[:, 1] / _exact(r.time).sum(axis=1)
+        np.testing.assert_allclose(share[:16], expected[:16], atol=1e-3)
+        assert set(share[36:]) == {-1.0}

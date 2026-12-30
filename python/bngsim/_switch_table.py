@@ -3486,7 +3486,7 @@ def _fading(
         near = Nearing(g if ways[first] > 0 else _poly_scale(g, -1.0), model)
         if len(near.leaves) < 2 or set(near.powers.values()) != {1.0}:
             continue
-        if any(s.construct != "compare" or s.where not in ("function", "parameter") for s in here):
+        if any(s.construct != "compare" for s in here):
             continue
         if _fluxes_fade(near, _Readers(here, model), switches, exprs, model):
             out.update(ways)
