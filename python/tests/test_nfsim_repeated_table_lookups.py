@@ -24,6 +24,7 @@ test_rulemonkey_table_expression.py.
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -231,6 +232,30 @@ def test_the_scans_name_the_function_and_the_parameter():
 )
 def test_a_zero_point_zero_is_read_as_bng2_writes_one(tmp_path, expression, found):
     assert tables_beside_zero_point_zero(_expression(tmp_path, expression)) == found
+
+
+def test_a_zero_point_zero_bionetgen_2_9_7_wrote_is_the_models(tmp_path):
+    """BNG2.pl 2.9.7 writes a placeholder for each tfun() where it stands."""
+    path = _expression(tmp_path, "max(0.0,(__TFUN_VAL__-15))")
+    text = path.read_text()
+    for version, found in (("2.9.6", ["f"]), ("2.9.7", []), ("2.10.0", [])):
+        path.write_text(re.sub(r"(Created by BioNetGen )[\d.]+", rf"\g<1>{version}", text))
+        assert f"BioNetGen {version} " in path.read_text()
+        assert tables_beside_zero_point_zero(path) == found
+        assert tables_beside_zero_point_zero(path, "rulemonkey") == found
+
+
+@pytest.mark.parametrize("backend", ["nfsim", "rulemonkey"])
+def test_a_seed_amount_that_is_a_function_is_refused(tmp_path, backend):
+    """BNG2.pl 2.9.7 writes ``A() 2*tfun(...)`` as the function _InitialConc1.
+    NFsim stopped with "Could not find parameter", RuleMonkey with an undefined
+    symbol."""
+    path = _expression(tmp_path, "2*__TFUN_VAL__")
+    text, n = re.subn(r'(<Species id="S1"[^>]*concentration=)"[^"]*"', r'\1"f"', path.read_text())
+    assert n == 1
+    path.write_text(text)
+    with pytest.raises(ModelError, match="seed species at the value of a function"):
+        refuse_lost_tables(path, backend)
 
 
 def test_rulemonkey_reads_the_type_in_any_case(tmp_path):

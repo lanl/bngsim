@@ -143,6 +143,14 @@ double TableFunction::evaluate() const {
 // runtime index resolver agree on what counts as a time index and how trailing
 // "()" suffixes are normalized.
 
+// `_rateLaw1`: the function BNG2.pl 2.9.7 makes of a tfun() written as a rule's
+// rate. The table's author never sees the name, and run_network takes any header.
+static bool is_bng2_rate_law_name(const std::string &name) {
+    static const std::string prefix = "_rateLaw";
+    return name.size() > prefix.size() && name.compare(0, prefix.size(), prefix) == 0 &&
+           name.find_first_not_of("0123456789", prefix.size()) == std::string::npos;
+}
+
 TableFunction TableFunction::from_file(const std::string &name, const std::string &filepath,
                                        const std::string &index_name, InterpolationMethod method,
                                        const std::string &header_name,
@@ -206,7 +214,8 @@ TableFunction TableFunction::from_file(const std::string &name, const std::strin
                 // the same on both columns). The header_name parameter lets
                 // wrapper-form tfun (synthetic runtime ID) validate against
                 // the original BNG function name.
-                if (strip_paren_suffix(col2) != strip_paren_suffix(expected_header) &&
+                if (!is_bng2_rate_law_name(expected_header) &&
+                    strip_paren_suffix(col2) != strip_paren_suffix(expected_header) &&
                     (also_header.empty() ||
                      strip_paren_suffix(col2) != strip_paren_suffix(also_header))) {
                     throw std::runtime_error(

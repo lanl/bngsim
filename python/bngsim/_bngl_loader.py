@@ -908,7 +908,7 @@ def _tfun_hint(proc: subprocess.CompletedProcess[str], bng2: Path) -> str:
     ):
         return (
             f"\ntfun() in a BNGL file needs BioNetGen 2.9.5 or later, and {bng2} is "
-            f"BioNetGen {banner.group(1)}: point $BNGPATH at BioNetGen 2.9.5."
+            f"BioNetGen {banner.group(1)}: point $BNGPATH at BioNetGen 2.9.7."
         )
     return ""
 
@@ -1078,9 +1078,15 @@ def _as_bng2_compares(expr: str) -> str:
     return _by_value(_outside_tfun(expr, "0"))
 
 
+#: The comment on the first line of a network (``# Created by BioNetGen 2.9.7``).
+_NET_STAMP_RE = re.compile(r"#\s*Created by BioNetGen\s+(\d+(?:\.\d+)+)")
+
+
 def _refuse_bng2_table_faults(net: Path, source_name: str) -> None:
     """Refuse a network into which BioNetGen 2.9.5 or 2.9.6 wrote a table wrongly
     (issue #1674 review). BNG2.pl's own simulate runs the same wrong network.
+    BioNetGen 2.9.7 writes each of these shapes as the model has it, so a network
+    that says 2.9.7 or later wrote it is not looked at.
 
     - **A table where the model's 0.0 was.** BioNetGen 2.9.5 and 2.9.6 parse a
       ``tfun()`` into a ``0.0`` placeholder and write the table back over the first
@@ -1103,6 +1109,10 @@ def _refuse_bng2_table_faults(net: Path, source_name: str) -> None:
     merged: list[tuple[str, str, list[str]]] = []
     with open(net, encoding="utf-8", errors="replace") as fh:
         for line in fh:
+            if not block and (stamp := _NET_STAMP_RE.match(line)):
+                if tuple(int(x) for x in stamp.group(1).split(".")) >= (2, 9, 7):
+                    return
+                continue
             words = line.split()
             if len(words) == 2 and words[0] in ("begin", "end"):
                 block = words[1] if words[0] == "begin" else ""
@@ -1132,8 +1142,8 @@ def _refuse_bng2_table_faults(net: Path, source_name: str) -> None:
                 "than one tfun() in one expression, and BioNetGen 2.9.5 and 2.9.6 may "
                 "write them in each other's places ((tfun(B)+1)/(tfun(A)+1) is written "
                 "(tfun(A)+1)/(tfun(B)+1)). BNGsim refuses the network rather than run it. "
-                "Put each table in a function of its own, fa() = tfun(...), and combine "
-                "the functions: (fb()+1)/(fa()+1).",
+                "BioNetGen 2.9.7 writes them right. Or put each table in a function of "
+                "its own, fa() = tfun(...), and combine the functions: (fb()+1)/(fa()+1).",
                 code="model.unsupported_construct",
                 details={"constructs": [{"construct": f"{name} = {expr}", "where": "tfun()"}]},
             )
@@ -1144,7 +1154,8 @@ def _refuse_bng2_table_faults(net: Path, source_name: str) -> None:
                 "0.0 is: with a 0.0 of the model's own beside tfun(), the table and the "
                 "0.0 may have traded places (max(0.0, tfun(...) - 15) is written "
                 "max(tfun(...),(0.0-15))). BNGsim refuses the network rather than run it. "
-                "Write 0 for 0.0 in the model; BNG2.pl writes 0 as given.",
+                "Write 0 for 0.0 in the model, which BNG2.pl writes as given, or use "
+                "BioNetGen 2.9.7.",
                 code="model.unsupported_construct",
                 details={"constructs": [{"construct": f"{name} = {expr}", "where": "0.0"}]},
             )
@@ -1174,9 +1185,9 @@ def _refuse_bng2_table_faults(net: Path, source_name: str) -> None:
                 f"functions that differ only inside tfun() for one function, so it reads "
                 f"{f}() = {functions[f]} and {g}() = {functions[g]} as the same and keeps one "
                 "rate for the reaction the rules share. BNGsim refuses the network rather "
-                "than run it with one table where the model has two. Write each of these "
-                "functions so it differs from the others outside tfun(), for example "
-                f"{g}() = 1*{functions[g]}, and BNG2.pl keeps them apart.",
+                "than run it with one table where the model has two. BioNetGen 2.9.7 keeps "
+                "them apart. Or write each of these functions so it differs from the others "
+                f"outside tfun(), for example {g}() = 1*{functions[g]}.",
                 code="model.unsupported_construct",
                 details={
                     "constructs": [
@@ -1202,8 +1213,8 @@ _READ_FILE_ARG_RE = re.compile(
 def _refuse_tables_in_parameters(path: Path, cwd: Path, seen: set[Path] | None = None) -> None:
     """Refuse a model that declares a table in its parameters block (issue #1674
     review): BioNetGen 2.9.5 and 2.9.6 write ``kt tfun("f.tfun", time)`` into the network
-    as ``kt 0.0``, and ``1 + tfun(...)`` as ``1+0.0``, with nothing said. The
-    files a driver reads with ``readFile`` are read too, from ``cwd``, where
+    as ``kt 0.0``, and ``1 + tfun(...)`` as ``1+0.0``, with nothing said; 2.9.7
+    aborts. The files a driver reads with ``readFile`` are read too, from ``cwd``, where
     BNG2.pl runs."""
     seen = set() if seen is None else seen
     path = path.absolute()
@@ -1223,7 +1234,7 @@ def _refuse_tables_in_parameters(path: Path, cwd: Path, seen: set[Path] | None =
                 raise ModelError(
                     f"{path.name} declares a table in its parameters block: "
                     f"{line.strip()}. BioNetGen 2.9.5 and 2.9.6 write a tfun() there into the "
-                    "network as 0.0, with nothing said, so the parameter would be 0. "
+                    "network as 0.0, with nothing said, and later versions stop at it. "
                     "Declare the table in the functions block, as F() = tfun(...), and use "
                     "F() where the parameter was.",
                     code="model.unsupported_construct",

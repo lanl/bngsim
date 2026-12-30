@@ -96,12 +96,15 @@ it runs in, and `Model.from_bngl` runs it from the model's directory, so keep th
 file beside the model; bngsim reads it from there too, wherever the network is
 kept. BioNetGen 2.9.3 and earlier stop at any `tfun()` in a BNGL file with
 `ABORT: Expecting operator argument in tfun(...)`. The PyBioNetGen that
-`pip install 'bngsim[bngl]'` installs bundles 2.9.6, which reads it; if
-`$BNGPATH` points at an older BioNetGen, point it at 2.9.6 (see
+`pip install 'bngsim[bngl]'` installs bundles 2.9.7, which reads it; if
+`$BNGPATH` points at an older BioNetGen, point it at 2.9.7 (see
 [Loading models](loading-models.md)).
 
-BioNetGen 2.9.5 and 2.9.6 write some tables into the network wrongly, and
-BNG2.pl's own `simulate` runs them so; `Model.from_bngl` refuses each such network:
+BioNetGen 2.9.7 writes every table into the network as the model has it, and
+stops with an error at a `tfun()` in the `parameters` block or at an index of
+more than one name. BioNetGen 2.9.5 and 2.9.6 write some tables wrongly, and
+BNG2.pl's own `simulate` runs them so; `Model.from_bngl` refuses each such
+network from those versions:
 
 - It takes two functions that differ only inside `tfun()` for one function.
   When two rules with such functions make the same reaction, it keeps one
@@ -132,19 +135,23 @@ text. Two more shapes lose a table and are refused on both engines:
 - A second call that does not sit beside the first,
   `if(c, tfun(a), tfun(b))`, is written as `0.0`. A `0.0` of the model's own
   beside a `tfun()` reads the same in the XML and may have traded places with
-  the table, so it is refused too: write `0` for it.
+  the table, so it is refused too: write `0` for it. BioNetGen 2.9.7 writes
+  the second call as a table, so there a `0.0` is the model's own and runs.
 - A `tfun()` written as a rule's rate or a seed species' amount with no
-  function around it, `0 -> B() 2*tfun(...)`, is written as a
-  parameter of value 0, and the rule would never fire. Put the expression in a
-  function.
+  function around it, `0 -> B() 2*tfun(...)`, is written by BioNetGen 2.9.5 and
+  2.9.6 as a parameter of value 0, and the rule would never fire. Put the
+  expression in a function. BioNetGen 2.9.7 writes the function itself, so such
+  a rate runs.
 
 Some losses cannot be seen in the XML, where BNG2.pl writes a plain `0.0` and
 nothing else, so a network-free run given that XML reads 0 with no error:
 
-- A `tfun()` in the `parameters` block. `Model.from_bngl` refuses such a
-  model; declare the table in the `functions` block.
-- A bare `tfun()` as a seed species' amount (`A() tfun(...)`) or as a
-  compartment's size. Give these numbers.
+- A `tfun()` in the `parameters` block, with BioNetGen 2.9.5 or 2.9.6.
+  `Model.from_bngl` refuses such a model; declare the table in the `functions`
+  block.
+- A bare `tfun()` as a compartment's size, or, with BioNetGen 2.9.5 or 2.9.6, as
+  a seed species' amount (`A() tfun(...)`). Give these numbers. With BioNetGen
+  2.9.7 such an amount is a function, which every method refuses.
 
 On NFsim a function that calls another cannot also read an observable, so
 `f() = if(A_n>500, fa(), fb())` needs the condition in a function too:
@@ -233,6 +240,9 @@ BioNetGen's `TfunReader.pm`, so one file works with any spelling BNG accepts:
 - A trailing `()` is dropped from both headers and from the index. So
   `# drug_conc()  response()` matches `tfun('file.tfun', drug_conc)`, and
   `# Time  cumNcases()` matches a time-indexed table.
+- The second header is not checked for a table written straight into a rule's
+  rate, `0 -> A() tfun("f.tfun", time)`. BioNetGen 2.9.7 makes that a function
+  and names it itself, `_rateLaw1`.
 
 ## The index
 

@@ -208,13 +208,13 @@ pip install 'bngsim[bngl]'
 Or point to a BioNetGen you already have:
 
 ```bash
-export BNGPATH=/path/to/BioNetGen-2.9.6
+export BNGPATH=/path/to/BioNetGen-2.9.7
 ```
 
-Use BioNetGen 2.9.6, the latest release, which the extra's PyBioNetGen
-(0.8.8 or later) bundles. A model that writes `tfun()` in its functions block
+Use BioNetGen 2.9.7, the latest release, which the extra's PyBioNetGen
+(0.8.9 or later) bundles. A model that writes `tfun()` in its functions block
 needs BioNetGen 2.9.5 or later (see [Table functions](table-functions.md)), so
-if `$BNGPATH` points at an older install, point it at 2.9.6 instead.
+if `$BNGPATH` points at an older install, point it at 2.9.7 instead.
 
 BNGsim looks in this order: the `bng2_pl=` argument, `$BNG2_PL`, `$BNGPATH`,
 `BNG2.pl` on `PATH`, then an installed PyBioNetGen. An environment variable
