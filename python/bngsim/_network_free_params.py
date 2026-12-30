@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import math
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -46,19 +46,27 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def xml_parameter_names(xml_path: str | Path) -> frozenset[str] | None:
-    """The ids of the model's ``<Parameter>`` elements in *xml_path*, or
-    ``None`` when the file cannot be parsed."""
+def xml_parameters(xml_path: str | Path) -> dict[str, float | None] | None:
+    """The ``value=`` of each of the model's ``<Parameter>`` elements in
+    *xml_path*, by id, or ``None`` for one that is no number; ``None`` when the
+    file cannot be parsed."""
     root = _parse(xml_path)
     if root is None:
         return None
-    return frozenset(
-        name
+    return {
+        name: _number(p.get("value"))
         for lst in root.iter()
         if _local(lst.tag) == "ListOfParameters"
         for p in lst
         if _local(p.tag) == "Parameter" and (name := p.get("id"))
-    )
+    }
+
+
+def _number(text: str | None) -> float | None:
+    try:
+        return float(text or "")
+    except ValueError:
+        return None
 
 
 def xml_names(xml_path: str | Path, *wanted: tuple[str, str, str]) -> list[list[str]] | None:
@@ -84,14 +92,17 @@ def xml_names(xml_path: str | Path, *wanted: tuple[str, str, str]) -> list[list[
     ]
 
 
-def parameter_overrides(model: Any, xml_names: frozenset[str] | None) -> dict[str, float]:
+def parameter_overrides(
+    model: Any, xml_values: Mapping[str, float | None] | None
+) -> dict[str, float]:
     """The parameters of *model* the XML declares, with the model's values: each
     one the model holds at a value other than its value at load, and with them
-    each derived one the model holds at a value written to it.
+    each derived one the model holds at a value written to it. One of those goes
+    by itself too where the XML has another number for it.
 
-    Raises :class:`ModelError` when *xml_names* is ``None`` (the XML could not
-    be read) and the model holds a parameter at a value other than its value at
-    load."""
+    *xml_values* is :func:`xml_parameters`. Raises :class:`ModelError` when it is
+    ``None`` (the XML could not be read) and the model holds a parameter at a value
+    other than its value at load."""
     core = model._core
     loaded = model._loaded_params
     names = list(core.param_names)
@@ -101,7 +112,7 @@ def parameter_overrides(model: Any, xml_names: frozenset[str] | None) -> dict[st
         for name, value, internal in zip(names, values, core.param_is_internal, strict=True)
         if not internal and loaded.get(name) != value
     }
-    if xml_names is None:
+    if xml_values is None:
         if changed:
             raise ModelError(
                 "The network-free backend runs on the XML's parameters unless it is "
@@ -111,21 +122,116 @@ def parameter_overrides(model: Any, xml_names: frozenset[str] | None) -> dict[st
                 "well-formed XML."
             )
         return {}
-    out = {name: value for name, value in changed.items() if name in xml_names}
-    if out:
-        known = set(names)
-        for name, value, derived, expression in zip(
-            names, values, core.param_is_expression, core.param_expressions, strict=True
-        ):
-            # An overridden derived parameter: not derived now, while its
-            # expression names another parameter (Model.param_is_expression).
-            if name in xml_names and not derived and known.intersection(_names_in(expression)):
-                out.setdefault(name, value)
+    out = {name: value for name, value in changed.items() if name in xml_values}
+    every = bool(out)
+    known = set(names)
+    for name, value, derived, expression in zip(
+        names, values, core.param_is_expression, core.param_expressions, strict=True
+    ):
+        if derived or name not in xml_values or name in out:
+            continue
+        written = xml_values[name]
+        apart = written is not None and not _same_to_the_xmls_digits(value, written)
+        # An overridden derived parameter: not derived now, while its expression
+        # names another parameter (Model.param_is_expression).
+        if (every or apart) and known.intersection(_names_in(expression)):
+            out[name] = value
     return out
 
 
 # --------------------------------------------------------------------------- #
-# Where RuleMonkey and the model hold a parameter apart
+# Where the XML and the model hold a parameter apart
+# --------------------------------------------------------------------------- #
+# The backend starts from the XML's numbers, which are BNG2.pl's, and ode and ssa
+# from the model's, which bngsim works out from the .net as run_network does.
+# BNG2.pl counts a zero written ``0.0`` as true in a parameter, so with ``x 0.0``,
+# ``p if(x,5,7)`` is 5 in the XML and 7 in the model.
+
+
+def _same_to_the_xmls_digits(value: float, written: float) -> bool:
+    """*written* has eight digits, and the two were worked out by two programs."""
+    return (
+        value == written
+        or (math.isnan(value) and math.isnan(written))
+        or math.isclose(value, written, rel_tol=1e-7)
+    )
+
+
+def _reached(start: Collection[str], readers: Mapping[str, list[str]]) -> set[str]:
+    """The parameters worked out from one in *start*, at any depth."""
+    found: set[str] = set()
+    todo = list(start)
+    while todo:
+        for name in readers.get(todo.pop(), ()):
+            if name not in found:
+                found.add(name)
+                todo.append(name)
+    return found
+
+
+def refuse_parameters_apart(
+    model: Any,
+    xml_values: Mapping[str, float | None] | None,
+    overrides: Mapping[str, float],
+    *,
+    settable: bool = True,
+) -> dict[str, float]:
+    """Raise :class:`SimulationError` if the XML and *model* hold a parameter at
+    two values, naming it and both.
+
+    One in *overrides* is not looked at: the backend is handed it. One that reads
+    one of those is returned with the model's value, for the caller to hand on
+    too or to compare, since the backend works it out afresh from the XML's
+    expression. *settable* is whether the backend takes a parameter at all."""
+    if not xml_values:
+        return {}
+    core = model._core
+    loaded = model._loaded_params
+    apart = {
+        name: written
+        for name, internal in zip(core.param_names, core.param_is_internal, strict=True)
+        if not internal
+        and name not in overrides
+        and (written := xml_values.get(name)) is not None
+        and (value := loaded.get(name)) is not None
+        and not _same_to_the_xmls_digits(value, written)
+    }
+    if not apart:
+        return {}
+    texts = dict(zip(core.param_names, core.param_expressions, strict=True))
+    readers: dict[str, list[str]] = {}
+    for reader, text in texts.items():
+        for read in texts.keys() & set(_names_in(text)) - {reader}:
+            readers.setdefault(read, []).append(reader)
+    moved = _reached(overrides.keys(), readers)
+    left = {name for name in apart if name not in moved}
+    if not left:
+        return {name: float(core.get_param(name)) for name in apart}
+    # The first that reads none of the others: they may differ by it alone.
+    alone = left - _reached(left, readers)
+    name = next((n for n in texts if n in alone), min(left))
+    reads = not texts.keys().isdisjoint(set(_names_in(texts[name])) - {name})
+    worked_out = reads or _number(texts[name]) is None
+    ways = [
+        "BNG2.pl counts a zero written 0.0 as true in a parameter, and BNG2.pl 2.9.4 "
+        "and 2.9.5 give x && y the value of y. Write the zero as 0"
+        if worked_out
+        else "Write both files from one model"
+    ]
+    if settable:
+        say = f"say what {name!r} is with Model.set_param"
+        if reads:  # a parameter that reads none is not known to be held
+            say += f" (force_override=True to keep {loaded[name]:.8g})"
+        ways.append(say)
+    raise SimulationError(
+        f"parameter {name!r} ({texts[name]}) is {apart[name]:.8g} in the XML, which a "
+        f"network-free run starts from, and {loaded[name]:.8g} in the model, which "
+        f"method='ode' and method='ssa' run on. {', or '.join(ways)}."
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Where RuleMonkey and the model hold a parameter apart after a change
 # --------------------------------------------------------------------------- #
 # RuleMonkey works out what a change reaches as BNG2.pl does, from the XML's
 # expr=, and the model as run_network does, from the .net. The two part where
@@ -135,7 +241,7 @@ def parameter_overrides(model: Any, xml_names: frozenset[str] | None) -> dict[st
 # not name it, and the run would be on RuleMonkey's 4 beside ode's and ssa's 7.
 
 
-def rulemonkey_loaded(sim: Any, model: Any, xml_names: frozenset[str] | None) -> dict[str, float]:
+def rulemonkey_loaded(sim: Any, model: Any, xml_names: Collection[str] | None) -> dict[str, float]:
     """The values *sim*, a RuleMonkey with no overrides, holds for the parameters
     that the XML and *model* both have."""
     core = model._core
@@ -174,23 +280,29 @@ def past_the_xmls_digits(
 
 
 def refuse_parameters_read_two_ways(
-    sim: Any, model: Any, overrides: dict[str, float], loaded: dict[str, float]
+    sim: Any,
+    model: Any,
+    overrides: dict[str, float],
+    loaded: dict[str, float],
+    apart_at_load: Collection[str] = (),
 ) -> None:
     """Raise :class:`SimulationError` if *overrides* moved a parameter in *sim*
     that *model* still holds at another value, naming it.
 
-    *loaded* is :func:`rulemonkey_loaded`. A parameter no override reaches keeps
-    the XML's number, which is BNG2.pl's own, and is not looked at."""
+    *loaded* is :func:`rulemonkey_loaded`. One that did not move is looked at
+    only when it is in *apart_at_load* (:func:`refuse_parameters_apart`): with
+    ``p if(x&&y,5,7)``, y = 2 for 1 leaves RuleMonkey at 5 and the model at 7."""
     core = model._core
     apart: dict[str, tuple[float, float]] = {}
     for name, before in loaded.items():
         if name in overrides:
             continue
         now = sim.get_parameter(name)
-        if now == before:
-            continue
         held = float(core.get_param(name))
-        if not math.isclose(now, held, rel_tol=1e-9):
+        if now == before:
+            if name in apart_at_load and not _same_to_the_xmls_digits(held, now):
+                apart[name] = (now, held)
+        elif not math.isclose(now, held, rel_tol=1e-9):
             apart[name] = (now, held)
     if not apart:
         return
