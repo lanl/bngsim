@@ -72,7 +72,8 @@ with time switches, counter-clock switches, state switches, unbracketable
 takes `steady_state()` of these models too, by integration and by Newton's method,
 with `sensitivity_params` ([below](#the-steady-state-2058)); as on the previous engine,
 a steady state of a model with events or with a rate that reads the time is
-refused. A model with no switch at all runs on it as on the previous engine, to the bit:
+refused. A model with no switch at all, and no smooth pulse in a rate that reads the time
+(**stops**, below), runs on it as on the previous engine, to the bit:
 the same rows, the same columns and the same solver counts, and the same steady
 state. A model with no species runs as on the previous engine too, whatever switches its rules
 hold: nothing is integrated, and each output row is the rules read at the row's time.
@@ -934,8 +935,8 @@ values they leave. The previous engine fails there too.
 the model given as its dx/dθ, as the previous engine leaves them, so a second run
 with `carry_sensitivities=True` continues the first.
 
-**Where the two engines differ.** A model with no switch gives
-the previous engine's columns to the bit. A model with time switches gives columns within the
+**Where the two engines differ.** A model with no switch, and no smooth pulse on the time,
+gives the previous engine's columns to the bit. A model with time switches gives columns within the
 run's tolerance of its: the two engines step differently around each
 crossing. The previous engine refuses the columns of some models the held engine
 runs: a sawtooth's (`floor`), a crossing the schedule solves (Kepler), and
