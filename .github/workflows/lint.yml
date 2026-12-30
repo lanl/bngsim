@@ -100,9 +100,8 @@ jobs:
   #
   # It builds the pure-Python package with the compiled core mocked
   # (docs/conf.py's fallback), with the tools pinned in docs/requirements-ci.txt.
-  # Read the Docs builds the core, with docs/requirements.txt's unpinned tools
-  # and without -W, so a warning only the compiled core or a newer tool produces
-  # is not caught here.
+  # Read the Docs makes the same build, without -W (.readthedocs.yaml), so a
+  # warning only the compiled core or a newer tool produces is not caught here.
   #
   # Under -W an intersphinx inventory that cannot be fetched is a failed build,
   # so the inventories are read from a cache instead (BNGSIM_INTERSPHINX_CACHE):
@@ -117,7 +116,9 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          # The Python docs/requirements-ci.txt is compiled for: the Sphinx that
+          # takes docutils 0.23 needs 3.13. .readthedocs.yaml has the same.
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: docs/requirements-ci.txt
 
