@@ -305,13 +305,19 @@ def test_a_change_the_parameter_reads_but_does_not_move_with(method, xml_too, tm
 @pytest.mark.parametrize("method", METHODS)
 def test_only_a_way_out_that_works_is_offered(method, tmp_path):
     """A parameter that reads no other is not known to be held at the model's
-    number, so set_param(force_override=True) with it changes nothing."""
+    number, so set_param with it changes nothing. The message offers the XML's."""
     net, xml = _with_p(tmp_path, "if(0.0,5,7)", "if(0.0,5,7)")
     model = bngsim.Model.from_net(str(net))
     with pytest.raises(bngsim.SimulationError, match="parameter 'p'") as refused:
         _apart(method, model, xml)
-    assert "or say what 'p' is" in str(refused.value)
-    assert "force_override" not in str(refused.value)
+    assert str(refused.value).endswith(", or take the XML's number with Model.set_param('p', 5).")
+    model.set_param("p", 7, force_override=True)
+    with pytest.raises(bngsim.SimulationError, match="parameter 'p'"):
+        _apart(method, model, xml)
+    for name in ("via", "not_x", "off"):
+        model.set_param(name, APART[name][1], force_override=True)
+    model.set_param("p", 5)
+    assert float(_apart(method, model, xml).expressions["f_p"][0]) == 5
     model = bngsim.Model.from_net(str(APART_NET))
     with pytest.raises(bngsim.SimulationError, match="force_override=True to keep 7"):
         _apart(method, model)
@@ -356,7 +362,7 @@ def test_two_files_of_different_models_are_refused(method, tmp_path):
     with pytest.raises(
         bngsim.SimulationError,
         match=r"parameter 'kph' .* is 0\.123 in the XML.*Write both files from one model, "
-        r"or say what 'kph' is with Model\.set_param\.$",
+        r"or take the XML's number with Model\.set_param\('kph', 0\.123\)\.$",
     ):
         _apart(method, model, xml)
     model.set_param("kph", 0.25)

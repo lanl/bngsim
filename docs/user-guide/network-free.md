@@ -230,6 +230,8 @@ the eight digits of the XML, a `method="nf"` or `method="rm"` run is refused wit
   [where BNG2.pl and BNGsim differ](../reference/expressions.md#logical-operators).
 - **The two files were not written from one model**, or one was edited since. Write both
   again.
+- **A parameter cancels to 0, up to rounding.** `a^3-b*b*b` with `a` and `b` equal can be
+  1e-14 in one program and 0 in the other. Say what it is, as below.
 
 Or say what the parameter is: `model.set_param("p", 5)` takes the XML's number, and
 `model.set_param("p", 7, force_override=True)` keeps the model's. Every method then runs

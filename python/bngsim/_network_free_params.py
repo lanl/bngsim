@@ -232,11 +232,13 @@ def refuse_parameters_apart(
     name = next((n for n in texts if n in alone), min(left))
     reads = not texts.keys().isdisjoint(set(_names_in(texts[name])) - {name})
     ways = [_why_apart(texts[name])]
-    if settable:
-        say = f"say what {name!r} is with Model.set_param"
-        if reads:  # a parameter that reads none is not known to be held
-            say += f" (force_override=True to keep {loaded[name]:.8g})"
-        ways.append(say)
+    if settable and reads:
+        ways.append(
+            f"say what {name!r} is with Model.set_param "
+            f"(force_override=True to keep {loaded[name]:.8g})"
+        )
+    elif settable:  # one that reads none is not known to be held at the model's number
+        ways.append(f"take the XML's number with Model.set_param({name!r}, {apart[name]:.8g})")
     raise SimulationError(
         f"parameter {_written(name, texts[name])} is {apart[name]:.8g} in the XML, which a "
         f"network-free run starts from, and {loaded[name]:.8g} in the model, which "
