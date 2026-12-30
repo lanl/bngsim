@@ -100,6 +100,7 @@ def _verdict(ss: Any) -> dict[str, Any]:
         "solver_jacobian_retried": bool(ss.solver_jacobian_retried),
         "atol_retried": bool(ss.atol_retried),
         "linear_solver": ss.linear_solver,
+        "klu_ordering": ss.klu_ordering,
     }
 
 
