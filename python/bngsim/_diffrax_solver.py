@@ -482,6 +482,6 @@ def _pieces(model, t_start: float, t_end: float) -> tuple[Any, list[_Piece]]:
         branches = []
         for k in range(len(held.slots)):
             points = read_points(min(a, b), max(a, b), held.edges.get(k, ()), probe, lambda: stops)
-            branches.append(probe(points[0], k))
+            branches.append(probe(points[0] if points else a, k))  # none: no time lies inside
         pieces.append(_Piece(a, b, branches))
     return held.model, pieces

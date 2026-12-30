@@ -652,3 +652,12 @@ def test_a_switch_a_rounding_before_the_end_of_the_run(tmp_path, clock) -> None:
     # Within one instant of the end there is no piece after it.
     _, pieces = _pieces(_model(tmp_path, f"if({clock}>2.9999999999999996,5,0.1)"), 0.0, 3.0)
     assert [(p.start, p.end) for p in pieces] == [(0.0, 3.0)]
+
+
+@pytest.mark.parametrize("clock", ["time()", "Cobs"])
+def test_a_run_that_ends_where_it_starts(tmp_path, clock) -> None:
+    # No time lies inside its one piece, to read the branches at.
+    r = run_diffrax(
+        _model(tmp_path, f"if({clock}>1.37,5,0.1)"), t_start=1.0, t_end=1.0, n_points=2
+    )
+    np.testing.assert_array_equal(r["species"][:, 0], [100.0, 100.0])
