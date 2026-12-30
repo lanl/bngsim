@@ -415,23 +415,24 @@ def _as_before_75():
         tmp.cleanup()
 
 
-def _core_steady_state(net, params):
-    """``Simulator.steady_state`` down at the core, for the RAW function block the
-    Python wrapper filters to the user-selectable rows."""
-    from bngsim._bngsim_core import SteadyStateOptions, find_steady_state
+def _core_steady_state(monkeypatch, net, params):
+    """The core's result of a ``Simulator.steady_state`` call, for the RAW
+    function block the Python wrapper filters to the user-selectable rows. It is
+    kept as the call makes it, so the compiled code runs on the model it was
+    made for, which may be a copy of the one given with more parameters."""
+    sim = bngsim.Simulator(bngsim.Model.from_net(net), method="ode")
+    solve = type(sim)._core_steady_state
+    solved = []
 
-    m = bngsim.Model.from_net(net)
-    sim = bngsim.Simulator(m, method="ode")
-    sim._prepare_output_sens_codegen()
-    opts = SteadyStateOptions()
-    opts.method = "integration"
-    opts.jacobian = "auto"
-    if sim._codegen_so_path:
-        opts.codegen_so_path = sim._codegen_so_path
-    if sim._codegen_c_source:
-        opts.codegen_c_source = sim._codegen_c_source
-    opts.sensitivity_params = list(params)
-    return find_steady_state(m._core, opts)
+    def kept(self, model, opts):
+        solved.append(solve(self, model, opts))
+        return solved[-1]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(sim), "_core_steady_state", kept)
+        sim.steady_state(method="integration", sensitivity_params=list(params))
+    (core,) = solved
+    return core
 
 
 class TestCompiledOutputSensPath:
@@ -645,14 +646,14 @@ class TestCompiledOutputSensPath:
             ss.output_sensitivities(["expression:flux", "expression:capA"])
         assert np.isnan(ss.sensitivities_expressions[1]).all()
 
-    def test_skipped_row_is_exact(self):
+    def test_skipped_row_is_exact(self, monkeypatch):
         """The emitter leaves a function outside the user closure at whatever the
         caller pre-filled; dual numbers give it, ``d(_rateLaw2)/dθ`` = (0, 0,
         1, 0) (issue #1330), not a confident 0.0 for dkoff. The skipped row is
         filtered out of the user-facing block, so this reads the core result's
         ``raw_expression_*`` directly."""
         params = ["kon", "chi", "koff", "gain"]
-        core = _core_steady_state(MIXED_NET, params)
+        core = _core_steady_state(monkeypatch, MIXED_NET, params)
         raw_names = list(core.raw_expression_names)
         np.testing.assert_array_equal(
             core.raw_expression_sensitivity_data[raw_names.index("_rateLaw2")],
@@ -666,7 +667,7 @@ class TestCompiledOutputSensPath:
         """
         monkeypatch.setenv("BNGSIM_NO_DUAL_NUMBERS", "1")
         params = ["kon", "chi", "koff", "gain"]
-        core = _core_steady_state(MIXED_NET, params)
+        core = _core_steady_state(monkeypatch, MIXED_NET, params)
         assert core.sens_output_source == "partial"
         raw_names = list(core.raw_expression_names)
         assert raw_names == ["flux", "capA", "_rateLaw2"]
