@@ -175,6 +175,7 @@ _PLAIN = {
         "reads_slots",
         "reads_state",
         "has_jump",
+        "fades",
         "grad_complete",
     ),
     HeldEventRoot: (
@@ -645,6 +646,7 @@ class _Surface:
     gradient: Gradient | None
     reads_state: bool
     has_jump: bool = False
+    fades: bool = False
     slots: list = field(default_factory=list)
 
     def partials(self) -> tuple[list, str]:
@@ -694,7 +696,9 @@ def _surfaces(
                 probes[k] = (bool(s.in_rhs), _probe(s, residual, held, names))
                 continue
         surface, sign = _surface_of(found, s, residual, gradient, external, names, partials)
-        _add_slot(surface, k, s, residual, sign)
+        fades = held.table.fading.get(s.id, 0) if surface.gradient is not None else 0
+        surface.fades = fades != 0
+        _add_slot(surface, k, s, residual, sign, fades)
     return list(found.values()), probes
 
 
@@ -724,7 +728,7 @@ def _surface_of(
     return found[key], sign
 
 
-def _add_slot(surface: _Surface, k: int, s, residual, sign: int) -> None:
+def _add_slot(surface: _Surface, k: int, s, residual, sign: int, fades: int) -> None:
     jumps = s.kind == "jump"
     surface.has_jump = surface.has_jump or jumps
     slot = HeldRootSlot()
@@ -734,6 +738,13 @@ def _add_slot(surface: _Surface, k: int, s, residual, sign: int) -> None:
     slot.is_jump = jumps
     slot.sign = sign
     slot.surface_kind, slot.holds = _kind_and_side(s)
+    if fades and slot.holds in (HeldHolds.Eq, HeldHolds.Ne):
+        # A sum of amounts is 0 where it is not above 0.
+        slot.sign, slot.holds = (
+            (fades * sign, HeldHolds.Gt)
+            if slot.holds == HeldHolds.Ne
+            else (-fades * sign, HeldHolds.Ge)
+        )
     slot.is_rint = s.construct == "rint"
     slot.roundn_scale_expr = _round_scale(s, residual)
     slot.knots = list(surface.knots)
@@ -774,6 +785,7 @@ def _roots(surfaces: list[_Surface], reads: _SlotReads) -> tuple:
         root.knots = s.knots
         root.reads_state = s.reads_state
         root.has_jump = s.has_jump
+        root.fades = s.fades
         root.grad_complete = s.gradient is not None
         for rs in s.slots:
             rs.affects = sorted(reads.moves.get(rs.slot, ()))

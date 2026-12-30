@@ -436,6 +436,7 @@ def test_a_give_up_on_the_instant_keeps_the_rest_of_the_schedule(method):
     assert _count(body, method, t_span=_SPAN, n_points=2) == 1
 
 
+@pytest.mark.previous_engine
 def test_an_instant_a_double_after_another_is_refused_where_the_stops_merge():
     """A counter by 0.1 reaches 0.30000000000000004, one double after G's
     `time == 0.3`. The integrator merges two such stops into the earlier,
@@ -450,6 +451,7 @@ def test_an_instant_a_double_after_another_is_refused_where_the_stops_merge():
     assert _count(body, "ssa", t_span=_SSA_SPAN, n_points=2) == 103
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("body", "fires"),
     [
@@ -485,6 +487,7 @@ def test_instants_a_double_apart_run_in_the_ssa_and_are_refused_in_the_ode(body,
     assert tuple(x[names.index(k)] for k in ("n", "g")[: len(fires)]) == fires
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("body", "names", "ssa"),
     [
@@ -660,6 +663,24 @@ def test_biomd0000000628_ends_every_pulse():
 # ── Where the instants cannot be placed: refused by name ────────────────────
 
 
+@pytest.mark.previous_engine(
+    "a-state-trigger-ode",
+    "a-value-of-the-state-ode",
+    "two-writers-at-one-instant-ode",
+    "a-writer-on-not-equal-ode",
+    "a-guard-on-the-state-ode",
+    "a-writer-on-a-counter-equality-ode",
+    "a-value-from-a-parameter-a-state-trigger-sets-ode",
+    "a-guard-on-a-flag-a-state-trigger-raises-ode",
+    "a-fixed-value-from-a-parameter-a-state-trigger-sets-ode",
+    "a-strict-trigger-sets-its-own-threshold-ode",
+    "a-root-moves-a-counter-beside-its-instant-ode",
+    "a-root-beside-an-instant-ode",
+    "a-value-frozen-where-another-event-sets-it-ode",
+    "an-order-a-third-trigger-reads-ode",
+    "an-order-a-third-trigger-reads-in-a-cascade-ode",
+    "a-cascade-of-two-writers-ode",
+)
 @pytest.mark.parametrize("method", ["ode", "ssa"])
 @pytest.mark.parametrize(
     ("body", "why"),
@@ -804,6 +825,7 @@ def test_a_schedule_not_known_before_the_run_is_refused(body, why, method):
     assert re.search(r"and only events set \w+:", str(e.value))
 
 
+@pytest.mark.previous_engine
 def test_past_the_execution_budget_it_is_refused_and_legs_are_not(monkeypatch):
     """More executions than the run follows is refused, with the way out, and
     the same run in legs is not."""
@@ -846,6 +868,7 @@ def test_control_an_equality_of_a_flag_a_state_trigger_sets(method):
     assert _count(body, method, t_span=_SPAN, n_points=2) == 1
 
 
+@pytest.mark.previous_engine
 def test_control_an_equality_on_a_counter_is_read_as_before():
     """Control: no stop is placed on an equality on a counter species, which
     is integrated and does not land on the value (the exception events.md

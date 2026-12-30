@@ -446,6 +446,7 @@ class TestCompiledOutputSensPath:
     finite-difference fallback.
     """
 
+    @pytest.mark.previous_engine
     @pytest.mark.parametrize(
         "net, params",
         [

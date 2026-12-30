@@ -113,6 +113,7 @@ def test_a_sensitivity_run_is_stopped_at_too():
         assert np.asarray(result.sensitivities)[-1, 0, 0] == pytest.approx(17, rel=1e-5)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("events", "sens", "why"),
     [
@@ -207,6 +208,7 @@ def test_a_carried_execution_sets_the_value_it_froze(rtol):
 # ── Review of the first two commits ─────────────────────────────────────────
 
 
+@pytest.mark.previous_engine
 def test_a_schedule_quiet_at_its_start_is_refused():
     """w = 0 as the run starts, so `mod(time, 24) < w` never holds then, and a
     state trigger sets w = 1 at t = 20. Read only at its start the condition

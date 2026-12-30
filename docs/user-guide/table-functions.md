@@ -310,7 +310,7 @@ every breakpoint.
 
 A rate law that switches on a table over time, such as
 `if(abs(G - 2) < 0.01, k, 0)` with `G` a table, is stopped at where it switches
-(see "Rate laws that switch on time" in the [solver guide](solvers.md)).
+(see [Rate laws that switch](solvers.md#rate-laws-that-switch)).
 
 A table indexed by an observable that counts time at unit rate, as BNGL models
 often write time, is stopped at where the counter reaches each breakpoint. A

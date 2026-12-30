@@ -63,9 +63,9 @@ class AsWritten {
     //
     // It reads the slots of flips_, and the switches that read them as they read them there: each
     // dependent slot, and each rooted slot by its condition at the row's state (`max(dose, X)`
-    // beside `dose`'s `time <= 2` at 2), as at an instant (G7 step 2) but as written, as today's
-    // engine reads a row. A row at the start or at an instant with no flips_ reads its rooted
-    // slots so too: one on its own surface there was set to the side past it (G9), where its
+    // beside `dose`'s `time <= 2` at 2), as at an instant (G7 step 2) but as written, as the
+    // previous engine reads a row. A row at the start or at an instant with no flips_ reads its
+    // rooted slots so too: one on its own surface there was set to the side past it (G9), where its
     // condition gives the side before (`floor(15*X)` at X = 1 falling).
     bool set(double t, const double *x);
     void set_back();

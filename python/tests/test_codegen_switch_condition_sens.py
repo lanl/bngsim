@@ -887,6 +887,7 @@ class TestEndToEnd:
         # the agreement above would be vacuous.
         assert float(np.max(np.abs(a[:, :, 2]))) > 1.0
 
+    @pytest.mark.previous_engine
     def test_the_switch_jump_still_fires_under_the_analytic_rhs(self, tmp_path, caplog):
         """#48 stops at the crossing and jumps across it independently of where
         ∂f/∂p came from. Losing that on the analytic path would zero the whole
@@ -899,6 +900,7 @@ class TestEndToEnd:
         assert any("Switch-time forward sensitivity" in r.getMessage() for r in caplog.records)
         assert float(np.max(np.abs(np.asarray(run.sensitivities)))) > 1.0
 
+    @pytest.mark.previous_engine
     def test_a_moving_crossing_is_refused_not_run_on_the_difference_quotient(self, tmp_path):
         """Issue #414. Declining the analytic sensitivity RHS over a crossing
         nothing compensates used to fall back to CVODES' difference quotient,
@@ -911,6 +913,7 @@ class TestEndToEnd:
         with pytest.raises(bngsim.SensitivityUnsupportedError, match="crossing time moves"):
             _run_sens(model, ["beta", "gamma"], t_end=12.0)
 
+    @pytest.mark.previous_engine
     def test_the_refusal_is_typed_and_names_the_policy(self, tmp_path):
         """The refusal has to be actionable and distinguishable by type from the
         other things forward sensitivity raises: a ``SensitivityUnsupportedError``
@@ -988,6 +991,7 @@ class TestEndToEnd:
         assert sim._codegen_provides_sens_rhs()
         sim._raise_if_uncompensated_crossing_sensitivities()  # must not raise
 
+    @pytest.mark.previous_engine
     def test_compute_all_sensitivities_also_refuses_a_moving_crossing(self, tmp_path):
         """The refusal reaches the entry points that build codegen for themselves,
         not only run(). ``compute_all_sensitivities`` is routinely called on a

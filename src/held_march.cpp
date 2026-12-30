@@ -119,6 +119,8 @@ void CvodeSimulator::Impl::HeldMarch::set_up(const std::vector<double> &x) {
     times.sample_times = t_out_;
     impl_.create_cvode_core(times, *opts_, ns, opts_->rtol, opts_->atol, opts_->atol_vec,
                             opts_->max_steps, ctx_, y_, cvode_mem_, user_data_, codegen_param_buf_);
+    if (!plan_->branches.empty() || !plan_->event_meta.empty())
+        drop_sundials_warnings(ctx_);
     user_data_.budget = budget_;
     user_data_.event_dormant = nullptr;
     impl_.start_clamp_kept(*opts_, user_data_);
@@ -229,6 +231,7 @@ class CvodeSimulator::Impl::HeldStepper final : public SteadyStepper {
           x_(static_cast<std::size_t>(engine.impl_.model.n_species())) {
         engine_.impl_.model.get_state_into(x_.data());
         march_ = engine_.start(x_, opts_, quiet_);
+        march_->clamp_nonfinite(clamps_);
     }
 
     double time() const override { return offset_ + march_->time(); }
@@ -277,8 +280,10 @@ class CvodeSimulator::Impl::HeldStepper final : public SteadyStepper {
         error_test_failures_ = n;
         march_->allow_error_test_failures(n);
     }
-    // The march's right-hand side is the time course's.
-    void clamp_nonfinite() override {}
+    void clamp_nonfinite() override {
+        clamps_ = true;
+        march_->clamp_nonfinite(true);
+    }
 
   private:
     void read_the_state() {
@@ -290,6 +295,7 @@ class CvodeSimulator::Impl::HeldStepper final : public SteadyStepper {
     // A march from x_.
     void start_over() {
         std::shared_ptr<HeldMarch> next = engine_.start(x_, opts_, quiet_);
+        next->clamp_nonfinite(clamps_);
         if (next == march_)
             return;
         offset_ = time();
@@ -312,6 +318,7 @@ class CvodeSimulator::Impl::HeldStepper final : public SteadyStepper {
     bool ended_ = false; // the march has gone to its end, short of t_stop_
     int roots_ = 0;
     int error_test_failures_ = 0;
+    bool clamps_ = false;
     // Of the marches before this one.
     long steps_before_ = 0;
     long rhs_evals_before_ = 0;

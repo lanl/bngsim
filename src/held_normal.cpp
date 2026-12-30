@@ -25,8 +25,8 @@ double HeldNormal::size(double t, const double *x, double boundary) const {
 void held_read_normal(NetworkModel &model, const HeldRootRuntime &roots, double t, const double *x,
                       int surface, double boundary, HeldNormal &out) {
     held_eval_root_grad(model, &roots, surface, t, x, out.species, out.gx, out.gt);
-    const int id = roots.roots[static_cast<std::size_t>(surface)].residual_id;
-    out.g = model.evaluator().evaluate(id) - boundary;
+    const auto &root = roots.roots[static_cast<std::size_t>(surface)];
+    out.g = model.evaluator().evaluate(root.residual_id) - root.lift - boundary;
 }
 
 HeldNormal held_read_normal(NetworkModel &model, int residual_id, int gt_id,

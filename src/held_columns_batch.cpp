@@ -42,7 +42,7 @@ void ColumnsBatch::apply() {
         // restart at a smooth pulse's stop (G4): only the columns that would have it touch have no
         // derivative.
         if (!no_tau.empty())
-            cols.refuse_columns(at.t, {}, no_tau);
+            cols.refuse_columns(at.t, {}, no_tau, who_crosses());
         s_after = at.s;
         finish(false);
         return;
@@ -396,10 +396,31 @@ void ColumnsBatch::list_flips() {
             cols.check_root_comoving(at.t, fl.moves);
 }
 
+Crossers ColumnsBatch::who_crosses() const {
+    Crossers out;
+    for (const HeldEventFireInfo &fire : records)
+        add_unique(out.events, fire.event_idx);
+    for (const int event : beside.events)
+        add_unique(out.events, event);
+    out.slots = slots_of(all);
+    for (const int slot : beside.slots)
+        add_unique(out.slots, slot);
+    // What an event reads crosses here too, and what crossed just before.
+    for (const Flips *more : {&slots_moved, &sources})
+        if (out.events.size() + out.slots.size() < 2)
+            for (const HeldFlip &fl : more->after)
+                add_unique(out.slots, fl.slot);
+    return out;
+}
+
 double ColumnsBatch::band(double sigma) const { return std::max(root_tol, kHeldOrderBand * sigma); }
 
 void ColumnsBatch::check_order(const double *x, const Flips &cur, const Flips &nbr) {
+    const std::size_t tied = at_a_tie.size();
     held::check_order(integ, host, at.t, x, cur, nbr, at_a_tie);
+    if (at_a_tie.size() > tied)
+        for (const int slot : slots_of(nbr))
+            add_unique(beside.slots, slot);
     if (loop.has_events)
         set_back();
 }
@@ -497,9 +518,9 @@ void ColumnsBatch::jump_over_flips() {
     if (!jumps)
         return;
     if (all.empty())
-        cols.refuse_columns(at.t, at_a_tie, no_tau);
-    s_after =
-        Jump(integ, host, all, at.s, at.f).after(at.t, integ.state(), f_after, at_a_tie, no_tau);
+        cols.refuse_columns(at.t, at_a_tie, no_tau, who_crosses());
+    s_after = Jump(integ, host, all, at.s, at.f)
+                  .after(at.t, integ.state(), f_after, at_a_tie, no_tau, beside.slots);
 }
 
 void ColumnsBatch::finish(bool changed) {

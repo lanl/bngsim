@@ -687,6 +687,7 @@ def test_a_close_that_does_not_round_onto_its_own_edge(tmp_path, a, param):
 # ─── A crossing on the edge itself ──────────────────────────────────────────
 
 
+@pytest.mark.previous_engine("closing-0.0", "closing-1e-12", "both-0.0", "both-1e-12")
 @pytest.mark.parametrize("shift", [-1e-12, 0.0, 1e-12])
 @pytest.mark.parametrize("shape", ["closing", "both"])
 def test_a_step_on_the_closing_edge_is_refused(tmp_path, shape, shift):
@@ -756,24 +757,18 @@ def test_abutting_windows_that_are_not_singular_run(tmp_path, param):
 @pytest.mark.parametrize("shape", ["closing", "both", "opening"])
 def test_a_crossing_within_an_instant_of_the_onset_is_refused(shape):
     """A fixed crossing 2e-7 after an onset at t = 1e6 has the onset's twelve
-    digits, so the detector takes the two for one instant. Where the window
-    closes as a singular power that is a crossing on an edge the onset column
-    was entered ahead of. Where it only opens, it is a restart too soon after
-    the onset."""
+    digits, and is a restart too soon after the onset, whether the window
+    opens as a singular power, closes as one, or both."""
     model, times, _t0 = _late(shape, 2e-7)
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["on"])
-    reason = (
-        "after a switch time.*forcing is unbounded there"
-        if shape == "opening"
-        else "shares its instant.*the power is not at its zero"
-    )
-    with pytest.raises(Exception, match=reason):
+    with pytest.raises(Exception, match="after a switch time.*forcing is unbounded there"):
         sim.run(sample_times=times, rtol=1e-8, atol=1e-10)
 
 
 # ─── An exponent below 1, and how many cases ────────────────────────────────
 
 
+@pytest.mark.previous_engine("both-0.9-on")
 @pytest.mark.filterwarnings("ignore::scipy.integrate.IntegrationWarning")
 @pytest.mark.parametrize("param", ["on", "D"])
 @pytest.mark.parametrize(("shape", "a"), [("closing", 0.9), ("closing", 0.5), ("both", 0.9)])

@@ -110,6 +110,7 @@ def test_a_threshold_off_the_row_reads_as_it_did(threshold, expected):
     assert {_row(doc, 2.5, t_end) for t_end in T_ENDS} == {expected}
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("x0", "threshold", "row"),
     [("3.0", "3.9", 0.9), ("1000.0", "1002.37", 2.37)],
@@ -284,6 +285,7 @@ def test_a_strict_trigger_is_not_moved_onto_the_zero(t_end):
     assert _row(gt, 0.9, t_end) == 3.0
 
 
+@pytest.mark.previous_engine
 def test_a_falling_trigger_met_on_its_zero_is_moved_onto_it(monkeypatch):
     # `2.7 - time <= 0.33000000000000007`: in doubles 2.7 - 2.37 is that
     # threshold, so a falling `<=` is first met at t = 2.37, the residual's
@@ -296,6 +298,7 @@ def test_a_falling_trigger_met_on_its_zero_is_moved_onto_it(monkeypatch):
         assert _row(doc, 2.37, t_end) == 1.0
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("t_end", [4.0, 64.0])
 def test_a_crossing_on_the_start_instant_stays_on_it(monkeypatch, t_end):
     # `x >= 0.1` from x = 0.1: (t + 0.1) - 0.1 is 0 for every t below about
@@ -305,6 +308,7 @@ def test_a_crossing_on_the_start_instant_stays_on_it(monkeypatch, t_end):
     assert stops and all(t == 0.0 for t in stops)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("t_end", [4.0, 8.0, 64.0])
 def test_a_run_of_zeros_longer_than_the_walk_leaves_the_solve_alone(monkeypatch, t_end):
     # (t + 1e6) - 1000000.5 is 0 for millions of doubles around 0.5. Its first

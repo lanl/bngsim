@@ -364,6 +364,9 @@ BNGSIM_REQUIRE_KLU = "ON"
 [tool.pytest.ini_options]
 testpaths = ["python/tests"]
 addopts = "-v --tb=short --import-mode=importlib"
+markers = [
+    "previous_engine(*ids): runs on switches='live', which it is about: every case, or those of the ids named. Goes with that engine (#2064).",
+]
 
 [tool.mypy]
 # Below requires-python (>=3.12) on purpose: at 3.12, mypy reports an error in

@@ -458,8 +458,7 @@ void CvodeSimulator::Impl::HeldStepScreen::near_miss(int j, double t_min, double
     held_eval_root_grad(impl_.model, &roots_, surface, t_min, x, species, gx, gt, evaluated);
     if (root.grad_complete)
         evaluated_at_ = t_min;
-    const double tol_g =
-        held_root_tol_g(root, solver_.rtol, solver_.atol, solver_.atol_v, x, species, gx);
+    const double tol_g = held_root_tol_g(root, solver_.tolerances(), x, species, gx);
     if (!(tol_g > 0.0) || std::fabs(g_min) > held::kHeldRestBand * tol_g)
         return;
     evaluated_at_ = std::numeric_limits<double>::quiet_NaN();

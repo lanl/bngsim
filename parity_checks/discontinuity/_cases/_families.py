@@ -215,6 +215,8 @@ def family_case(
         known=known or {},
         exclude=exclude or {},
         timeout=timeout,
+        # Its condition reads time or a clock, whose crossings the clock carries.
+        exact=True,
         note=note,
         **kw,
     )
@@ -222,36 +224,4 @@ def family_case(
 
 # ── Marks and exclusions ────────────────────────────────────────────────────
 
-#: A grid by its label, for writing marks.
-BY_LABEL = {g.label: g for g in GRIDS}
-RTOL_LABELS = {"1e-06": 1e-6, "1e-08": 1e-8, "1e-10": 1e-10, "1e-12": 1e-12}
-
-
-def keys(case: Case, cells) -> list[str]:
-    """The keys of ``cells``: (row, columns, rtols, grid labels) each, the
-    columns ``()`` for a plain run; a key the sweep has not is an error."""
-    from _case import CaseError, point
-
-    out = []
-    grids = {g.label: g for g in case.axes.grids}
-    for row, sens, rtols, labels in cells:
-        for r in rtols:
-            for g in labels:
-                k = case.key(point(RTOL_LABELS[r], grids[g], tuple(sens), **row))
-                if k not in {case.key(p) for p in case._product()}:
-                    raise CaseError(f"case {case.name!r}: no point {k!r} to mark")
-                out.append(k)
-    return out
-
-
-def with_marks(case: Case, known: dict) -> Case:
-    """``case`` with its known failures. Its coin flips come from ``_flips``,
-    which ``_cases`` adds to every case."""
-    import dataclasses
-
-    return dataclasses.replace(case, known=dict(known))
-
-
 ALL_GRIDS = tuple(g.label for g in GRIDS)
-ON_CROSSING = ("u31", "aligned2", "aligned31", "offset31")
-ALIGNED = ("aligned2", "aligned31")

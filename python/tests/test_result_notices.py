@@ -635,6 +635,7 @@ def _declines_logged(caplog) -> list[str]:
     ]
 
 
+@pytest.mark.previous_engine
 @needs_cc
 def test_each_run_on_a_declined_build_says_its_columns_may_be_wrong(
     tmp_path: Path, cold_codegen_cache, caplog
@@ -662,6 +663,7 @@ def test_each_run_on_a_declined_build_says_its_columns_may_be_wrong(
         assert notice["message"] == _declines_logged(caplog)[0]
 
 
+@pytest.mark.previous_engine
 @needs_cc
 def test_every_route_to_a_run_on_a_declined_build_says_so(
     tmp_path: Path, cold_codegen_cache
@@ -689,6 +691,7 @@ def test_every_route_to_a_run_on_a_declined_build_says_so(
     assert _codes(plain.run(t_span=(0, 7.5), n_points=8)) == []
 
 
+@pytest.mark.previous_engine
 @needs_cc
 def test_a_smooth_decline_says_it_is_slow_not_wrong(tmp_path: Path, cold_codegen_cache) -> None:
     model = _net(tmp_path, "smooth.net", SMOOTH_DECLINE)
@@ -836,6 +839,7 @@ STATE_CONDITION = SMOOTH_DECLINE.replace(
 ).replace("    2 2 3 gamma", "    2 2 3 g")
 
 
+@pytest.mark.previous_engine
 @needs_cc
 def test_a_refused_sensitivity_run_says_why_its_code_has_no_analytic_columns(
     tmp_path: Path, cold_codegen_cache
@@ -857,6 +861,7 @@ BLOWS_UP = SMOOTH_DECLINE.replace("end functions", "    2 bl() I*I\nend function
 )
 
 
+@pytest.mark.previous_engine
 @needs_cc
 def test_a_failed_sensitivity_run_says_why_its_code_has_no_analytic_columns(
     tmp_path: Path, cold_codegen_cache
@@ -911,7 +916,7 @@ def test_a_notice_given_while_building_also_reaches_the_call_around_it(
 @pytest.mark.parametrize("switches", ["live", "held"])
 def test_a_deprecated_argument_still_names_the_callers_line(tmp_path: Path, switches: str) -> None:
     """Keeping what construction says wraps __init__ in a frame of its own, and the held engine's
-    Simulator builds the default engine's; its warnings still name the line that called
+    Simulator builds the previous engine's; its warnings still name the line that called
     Simulator(). Python does not show a DeprecationWarning that names a line of bngsim."""
     model = _net(tmp_path, "ab.net", AB)
     with pytest.warns(DeprecationWarning, match="net_path") as shown:

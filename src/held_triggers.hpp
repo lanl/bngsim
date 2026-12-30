@@ -61,17 +61,6 @@ struct EventModel {
     }
 };
 
-// The tolerances of a run. `each_atol` is by species, empty where one serves for all.
-struct Tolerances {
-    double rtol = 0.0;
-    double atol = 0.0;
-    const std::vector<double> &each_atol;
-
-    double atol_of(std::size_t species) const {
-        return each_atol.empty() ? atol : each_atol[species];
-    }
-};
-
 // CVODES, as the events of a held run ask it.
 struct SolverSteps {
     void *cvode_mem = nullptr;

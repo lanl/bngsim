@@ -1,4 +1,4 @@
-"""Held engine (``switches='held'``): what it refused where the default engine is right (#2059).
+"""Held engine (``switches='held'``): what it refused where the previous engine is right (#2059).
 
 Each case below came from a run of 634 real and test models on both engines:
 
@@ -21,7 +21,7 @@ Each case below came from a run of 634 real and test models on both engines:
 The same shapes with a jump in place of the bend, or a count in place of the flag, have no such
 derivative, and are still refused.
 
-Every expected value is a central finite difference of plain runs on the default engine, or exact.
+Every expected value is a central finite difference of plain runs on the previous engine, or exact.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def _run(text, switches, params=None, rtol=1e-9, **values):
 
 
 def _by_differences(text, param, value, h=1e-5):
-    """d(species)/d(param) at TIMES, by a central difference on the default engine."""
+    """d(species)/d(param) at TIMES, by a central difference on the previous engine."""
     up, down = (_run(text, "live", rtol=1e-12, **{param: value + d}).species for d in (h, -h))
     return (np.asarray(up) - np.asarray(down)) / (2 * h)
 
@@ -148,7 +148,7 @@ def test_a_state_that_settles_on_the_threshold_of_a_bend(written, start, param, 
 @pytest.mark.parametrize("written", _OFF_AT_0)
 def test_a_column_the_branches_at_the_threshold_would_stop_is_still_refused(written, start):
     """Where a net rate is split in two and the state settles exactly where both parts are off,
-    P's column in `s` would stop there, though it goes on at k*dv/ds. The default engine returns
+    P's column in `s` would stop there, though it goes on at k*dv/ds. The previous engine returns
     0.39 for 4.01 with no warning. The held engine has the column where it can tell beforehand that
     the two parts meet (`test_held_bends_of_one_threshold.py`), which it can not for a quotient."""
     forward, back = _OFF_AT_0[written]

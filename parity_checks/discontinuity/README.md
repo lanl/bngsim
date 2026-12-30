@@ -5,8 +5,13 @@ Phase 0 of [#1781](https://github.com/lanl/bngsim/issues/1781) (this skeleton:
 rate laws switch (`if()`, `max`, `min`, `abs`, pulses, clocks, state thresholds).
 The suite sweeps each one over its parameters, tolerances, output grids and
 sensitivity columns, and judges every run against a reference that does not use
-bngsim's switch machinery. #1781 rebuilds the integrator's crossing handling; this
-suite is the safety net for that work, and it shows the effect of each change.
+bngsim's switch machinery. #1781 rebuilt the integrator's crossing handling; this
+suite was the safety net for that work, and it shows the effect of each change.
+
+The suite runs the previous engine, which since
+[#2060](https://github.com/lanl/bngsim/issues/2060) is the held one
+(`switches="held"`). `--switches live` runs the engine before it, whose failures
+"What the cases found" lists by issue.
 
 ## Running it
 
@@ -83,6 +88,9 @@ A case is a `Case` in `_cases/<family>.py` (`_case.py` documents each field):
   resets; its passing points stand in;
 * **its slice**: at most 8 points, which between them take every tolerance, grid
   and column set the case sweeps;
+* **which crossings are exact** (`exact`): those whose instant a run knows to the
+  bit, so that a row there owes the value just after it (the contract's D1). By
+  default they are every crossing of a case whose switches all read time;
 * **points left out** (`exclude`), each with its reason: only a point whose
   outcome rides on the step sequence. That is a point that passes on some runs
   and fails on others as atol moves in its last digits (by 1 part in 1e12 to 2.5
@@ -90,7 +98,7 @@ A case is a `Case` in `_cases/<family>.py` (`_case.py` documents each field):
   allowance on one, from a median well below it. No mark can hold such a point,
   and it would flap from night to night. Every case takes its own from
   `_cases/_flips.py`, which `discontinuity_draws.py flips` writes from draw
-  records (below; #1912's and #1913's cases since #2037);
+  records (below);
 * **its known failures**: a point that fails on main for a filed bug names the
   issue (`Known`), and the narrowest type it fails with, as a class or as the
   name of one of bngsim's (`"SimulationError"`, `"SimulationTimeout"` for a
@@ -139,12 +147,14 @@ the class alone is too broad: #1548's rest is a plain `SimulationError`.
 column has one value for its parameter increasing and another for it decreasing.
 The reference gives the first (the contract's D20), and its permit says
 `one_sided`. A run that returns the column must return that value and raise
-`OneSidedSensitivityWarning`. Today's engine refuses such a column, which stays
-permitted.
+`OneSidedSensitivityWarning`.
 
 At a sample taken exactly at a crossing time the columns jump, so a reference
-gives both limits there. Until the contract fixes which side a run owes (#1916),
-the judge accepts either side, and each row records which one bngsim gave.
+gives both limits there. Where the crossing's instant is known to the bit
+(`Case.exact`), a run owes the value just after it (the contract's D1). At any
+other crossing the run knows the instant only to its own accuracy, and the judge
+accepts either side. Each row records which one bngsim gave. A run of another
+engine (AMICI) may take either side everywhere.
 
 ## The judge
 
@@ -161,9 +171,10 @@ inside the pulse, and CVODES holds it to rtol of that running size there, so a
 grid with no sample inside the pulse would judge it against its end value. A column
 that neither the run nor the reference resolves is named but not judged; the
 rule is `_check.resolved`. The convergence row fails when, for any two
-tolerances, the tighter run's ratio is past 30 and past the looser one's ratio
+tolerances, the tighter run's ratio is past 100 and past the looser one's ratio
 times the square root of their ratio: an error that stops falling, as #1227's
-did. In the seed cases every healthy row sits at under half of that allowance.
+did. Below 100 a ratio is an ordinary run's, at rtol 1e-12 too (the contract's
+G11), whatever the looser run's was.
 A group holding a marked point has no convergence row, since its marks already
 say it is broken, and the fix that clears them moves the row too. A case whose
 judge is not the default (another `k`, the window peak, the convergence rows
@@ -179,7 +190,7 @@ back every one of the nightly's rows (11,775 when #2002 checked it), each
 point's outcome, subclass, note and ratios and each convergence row's outcome.
 
 **Read distributions** when the change can: the integrator, CVODES's options,
-the compiler or platform, a new solver option, and #1781's phase 3 above all.
+the compiler or platform, a new solver option.
 One run's rows then mix real changes with the flips the draws found:
 points whose outcome changes on some step sequences only, some of them on one
 run in 480. The flip table is what those runs found, not a bound.
@@ -209,16 +220,12 @@ time: a run that loops and grows can take a machine down within a minute.
 
 | record | points | draws | time |
 |---|---|---|---|
-| #1914's 14 cases (`runs1914`) | 3,000 | 263 | 4.6 min |
-| #1915's 27 cases (`runs1915`) | 8,100 | 480 | 3.0 h |
-| the whole suite (`d0`) | 11,798 | 1 | 78 s |
-| the whole suite (`runs1915`, estimated) | 11,798 | 480 | about 5 h |
+| #1914's 14 cases (`runs1914_1915`) | 3,920 | 545 | 9.1 min |
+| the other 88 cases (`runs1915`) | 17,681 | 480, and 24 of `many_switches_3000` | 1.3 h |
+| the whole suite (`d0`) | 21,601 | 1 | 3 min |
 
-About 84% of a draw's time is runs cut by their case's budget, nearly all of
-them marks that time out on every run (#1779's weak couplings at 2 and 10 s,
-the chattering slides at 1 s). Draw those with fewer draws (`--points marked
---draws 0:24`) where their outcome is all that is asked. Use 12 workers, not 16:
-an efficiency core runs slower, and a run near its budget could time out there.
+Use 12 workers, not 16: an efficiency core runs slower, and a run near its budget
+could time out there.
 
 **The draw sets** (`_draws.SETS`), each pinned by a digest in a test:
 
@@ -275,157 +282,61 @@ Two halves of one record of the same build (#1914's cases, draws 0:132 against
 p of 0.09; their unconditional lists hold 15 points that "now always pass" and
 12 new failure types, each a single rare flip.
 
-**How phase 3's engine is to be judged.** Record main and the new engine on
-the same machine and draw set, the new engine by its solver option
-(`--sim-option` or `--run-option`), and compare them:
+**How a change of the engine is judged.** Record main and the change on the same
+machine and draw set, and compare them. #2059 judged the held engine so, by
+`--sim-option switches=held` against main:
 
 * a point whose failure rate rose beyond the draws is a regression to explain;
-* a point that now always passes is a fix, whose mark comes out once the
-  nightly agrees;
+* a point that now always passes is a fix, whose mark comes out;
 * a failure type new to a point is a new kind of failure, even on one run:
   each is filed or explained, never read as noise;
 * the pooled rate says whether the engine is more or less stable as a whole;
 * the ratio shifts and tails say where its accuracy moved.
 
-Then the nightly is re-baselined once, deliberately, as #1781's plan says,
-with the comparison as its reason. What counts as passing is the contract's to
-state (#1916); the record and the comparison are the evidence.
+What counts as passing is the contract's to state
+(`docs/development/integrator-contract.md`); the record and the comparison are
+the evidence.
 
 **The flip table is regenerated from records.**
 
 ```bash
-.venv/bin/python parity_checks/discontinuity/discontinuity_draws.py flips \
-    --record runs1914_1915=/tmp/draws/u --record runs1915=/tmp/draws/r1915 --check
+D=parity_checks/discontinuity/discontinuity_draws.py
+.venv/bin/python $D record /tmp/draws/r1914 --set runs1914_1915 --cases table --workers 12
+.venv/bin/python $D record /tmp/draws/r1915 --set runs1915 --cases table --workers 12
+.venv/bin/python $D flips --record runs1914_1915=/tmp/draws/r1914 --record runs1915=/tmp/draws/r1915 --check
 ```
 
-`--check` compares the table it would write with the committed one by what it
-means (every count, kind, text and `for_case`), and `--write` writes
-`_cases/_flips.py`; edit `_cases/_flips_input.py`, not the table.
+#1914's 14 cases are measured on `runs1914_1915` and every other on `runs1915`
+(`_flips_input.CASES_1914`, `RUNS`), which `--cases table` selects. It runs
+`many_switches_3000` on the first 24 draws only (`FEW_RUNS`): a run takes over two
+minutes, and every one gives the same error to four digits. `--check` compares
+the table the records give with the committed one, count by count, and `--write`
+writes `_cases/_flips.py`; edit `_cases/_flips_input.py`, not the table.
 
-Regenerated from fresh records of both sets (main at 541ac0be, macOS arm64),
-every one of the table's 568 keys and counts came back. Six kinds the records'
-failing runs contradicted were corrected: a residue that is #2005's located
-crossing, a slide exit's lone CV_CONV_FAILURE that had been read as #2025's
-offset, and four `slide_time` points whose failing runs also come off the
-slide's end low (below). Five texts were made to say what all their runs show:
-`located`, `short_edge` and `weak_type` widened, `onto_type`'s CVODE flag
-corrected, and a near mark's runs judged by its ratio counted. And 25 of part
-2's points whose failing runs failed in two ways, named before by the way most
-failed, are now named for both (`short+moved`: #1799's short row on most of
-them, #1998's moved state on the others), each such kind's text joining its
-parts'. Eight flips whose kind no rule tells from its runs' signatures were
-carried with what their runs showed (`KIND_OVERRIDES`; 11 since #2037). From the
-records, `_flipgen.py` measures each entry's count, its kind (from its failing
-runs' signatures, by each section's rules), the type flips, and the near misses
-by #1915's rules. It carries what a record of these sets cannot give: 38 points
-a review's own draws found, which kept one outcome on all of this set's runs
-here, and 5 carriers (3 then, 2 from #2037), left out so their group's
-convergence row holds; each is
-checked against the record. It refuses to write a table from records of two
-builds, from a record made with solver options, or from one with lost runs, and
-a table with a mark that passed or failed as two types, an unmarked point that
-fails every run, a convergence row of the kept points that fails on a draw, or
-a flip whose failure no rule names: each rule names a kind only for the failure
-its text describes, so a new kind of failure is a finding to file.
+From the records, `_flipgen.py` takes every point that passed on some runs and
+failed on others, every point that failed all of them in more than one way, and
+every near miss: a point that passed every run but came within 1.5 times of its
+allowance on one, or within 2 times from a median at most two thirds of that.
+Each entry holds its counts and why its runs fail, one of the kinds in
+`_flips_input.KINDS`. A kind names the points it can happen at and the failures
+its text describes, so a flip that no kind covers is a finding to file and not
+an entry to write. The generator refuses a record made with solver options, one
+with lost runs or of two builds, one that lacks a point of the sweep, an unmarked
+point that fails every run in one way, a mark that passes on a run, and a
+convergence row of the kept points that fails on a draw.
 
-**#2037: the whole suite under draws.** Until #2037 the table covered #1914's
-and #1915's cases only. Now every point of all 65 cases, exclusions included,
-has run under draws: #1912's and #1913's 24 cases on `runs1915`'s 480, as
-#1915's were, and #1914's 14 on `runs1914_1915`'s 545, every atol either set
-ever ran them at (main at 43cfa329, macOS arm64). Its records were made at
-suite a445969f. After them the branch changed only what decides no draw's
-outcome or signature: marks (which prefix a failing note with "known #N:",
-which `signature` reads past), slices, notes and judges' texts, the table, and
-the generator. All 68 of main's `FLIPS` counts come back on the union record's
-first 263 draws. The suite's digest has moved, so `record` would not resume
-those records, and `flips` does not ask it to. The table went from 568 entries to
-629, and 51 nightly rows left the sweep: 30 points it kept that changed
-outcome on some runs, and 21 marks that passed on some. Three convergence
-rows are new: a group that holds a mark has none, and `step_clock[k1=30.0]`'s
-column groups on aligned2, aligned31 and u31 lost theirs, #1998's at rtol
-1e-12, to the table. Each passed all 545 runs. Five convergence rows keep
-their key and judge fewer points, their group having lost a flip or a carrier
-(`step_clock[c=12.5,k_clock=0.5]` on aligned2, `[c=200.0,k_clock=8.0]` and
-`[c=50.74]` on aligned31, and `step_state`'s two); each holds on every draw.
-No other row's outcome or subclass changed, and one row's mark names another
-issue: `clock_step[a=2.5,b=0.5]` at rtol 1e-12 on offset31, #1799's before and
-#1985's now (below). The sweep had 11,727 rows; #2046's part 1 (below) adds
-1,185, for 12,912, and 56 table entries (`FLIPS_2046`), for 685; its part 2
-adds 2,128 rows, for 15,040, and 79 entries (`FLIPS_2046_2`), for 764; its part
-3 adds 6,644 rows, for 21,684, and 199 entries (`FLIPS_2046_3`), 93 of them
-moved from earlier sections, for 870; and #2071 (below) adds 223 rows, for
-21,907, and 15 entries (`FLIPS_2071`), for 885.
+The table has 29 entries, of the 885 it had on the engine before #2060:
 
-- **#1912's and #1913's cases** (`FLIPS_1912`, 41 entries): 20 of the 24 kept
-  one outcome on every run, none near its allowance. The four clock cases did
-  not.
-  - `clock_step` (22): at rtol 1e-10 its row on the crossing comes back short
-    on some step sequences (#1799), and on others the c column's jump is lost,
-    dX/dc exactly 0 from the crossing on, with no error (#1984). On the
-    uniform grid the short row is too few ulps short for the grid's check
-    and holds the column past the crossing instead (dX/dc = 6.67 for 0). At
-    rtol 1e-12 #1985's floor fails most runs, the k_clock column at 75 to 364
-    times its tolerance and the c column beside it at 69 to 191, but on 13 to
-    41% of them a row at or past the crossing holds the columns at 14 to 36,
-    under k_sens = 50: 10 of its 15 marks there passed on some, and with
-    #1984's 11 came out. On the uniform grid 31 of those runs are #1799's
-    instead, a row a few ulps short holding dX/dk_clock at 250 for 0. On that
-    grid a column's signature cannot tell #1984's lost jump (0 for 2.45) from
-    #1799's held column (6.67 for 0); the two points whose runs all show one
-    are read by hand (`KIND_OVERRIDES`). #1984 has no mark
-    left: its point passed 423 of 480 runs, and whether a run loses the jump
-    rides on where the step sequence puts the crossing beside the row, so no
-    point of it fails on every run. The table names it on 8 points. #1985
-    keeps the 5 marks that failed all 480: u4 on each row, where their closest
-    run was 1.50 times k_sens, and offset31 at a = 1, b = -1 and at a = 2.5,
-    b = 0.5. The last was #1799's mark, but #1985's columns fail it on 292 of
-    those runs and its short row on 188, so it is #1985's now.
-  - `clock_step_weak` (6, the 10 hand-written exclusions' 6): the k_clock
-    columns come back at exactly twice their value at t = 30 on 149 to 413 of
-    the 480 runs, with no error (#1779), the nightly's own run at rtol 1e-9
-    among them on macOS.
-  - `clock_sawtooth_weak` (9): with columns at rtol 1e-6 its k_clock columns
-    come back of the other sign and about 5e4 times their size on 421 to 455
-    runs, with no error (#1779): dX/dk_clock = 2035 for -0.042 at b = 0.05.
-    Three marks among them passed on 26 to 59 runs. Four plain runs at 1e-9
-    come back with Y about 3.1e-6 high on 3 to 8 runs, 1.0e3 to 1.1e3 times
-    their tolerance where their other runs hold a median of 6; one more
-    passed all 480 but rose to 668.
-  - `clock_triangle_weak` (4): stalls on some step sequences, cut off at
-    10 s on 57 and 89 runs at b = 0.03 and 0.05 where the runs that passed
-    took 0.6 s or less; b = 0.01's marks passed 2 runs at rtol 1e-9 and at
-    1e-11 failed as a stall on some runs and a time-out on others.
-- **#1914's cases** (`FLIPS`, 68 entries to 88): 66 of the 68 kept their kinds
-  over the 282 new runs, and every count is now of 545. 12 points it kept changed
-  outcome on 1 or 2 runs: `abs_state` (5, #1999's kd column at the corner,
-  2e-9 to 2e-7 of itself off), `pulse_clock` and `step_clock` (3 each,
-  #1799's short row) and `triangle_time` (1, a roundoff step: CVODE's
-  t + h == t at the pulse's leading edge, which bngsim warns of, #1837, and
-  the c column off from there). 5 marks passed on 1 run: `step_clock[k1=30.0]`
-  at rtol 1e-12 (#1998, offset31 keeps its mark) and `sawtooth_coupled[a=1.0,
-  b=-1.0]` at 1e-6 (#1799). The other two: `pulse_clock[T0=-49.95,
-  c=0.04999999999999716]` at rtol 1e-10 on aligned31 failed as #1799's short
-  row on 9 runs (8 distinct atols: draws 11 and 484 share one) and as #2000's
-  lost w column on 1, so #1914's rule now reads
-  runs one by one, as #1915's do (no point failed two ways on #1914's own
-  runs); and at 1e-12 on aligned31, a near miss before, it failed once as a
-  short row. One kept point passed all 545 but rose to 0.76 of its allowance
-  (#1997's residue, `NEAR_TEXT`), and two convergence rows of
-  `step_state` failed on one draw each: on one its rtol 1e-10 point rose to 129
-  times its tolerance, a crossing located off in time (#2005's kind); on the
-  other its rtol 1e-8 point came in at 9.8 against its median of 37, so that
-  1e-10's usual 102 reads as a rise. Each such point is carried out (`CARRIED`,
-  `carrier_located` and `carrier_low`) so its row holds on every draw.
-- **#1915's cases** (`FLIPS_1915`, 500 entries) came back as they were.
-
-The near rules now read each run against its own allowance (`Point.fracs`):
-`clock_step` holds its columns to k_sens = 50 beside a k_state of 1e3, and
-read against the larger k its #1985 marks looked within 1.5 times of it, while
-a column near 50 would have gone unseen. `clock_step` and `cube_switch` are the
-only cases whose two k differ, both new to the table, so no other entry moved.
-Four slices took a point the table now leaves out; each takes a neighbour that
-kept its outcome on every run (`abs_state`, `clock_step`, `sawtooth_coupled`,
-`step_clock`).
+- **`log_surface`, 19** (`log_code`). Every run is refused where `log(X)` ends, as
+  D8 asks. On up to 28% of the runs at rtol 1e-12, and a few at 1e-10, CVODES gives
+  out just before it, so the error names the solver's stop and not the logarithm.
+- **`gauss_clock`, 3** (`gauss_floor`). The narrow pulse's width column at rtol 1e-12
+  is past its allowance on 43% of the runs, at up to 3 times it. The previous
+  engine and AMICI miss it as well (G11).
+- **`counter_onset_sbml`, 2** (`onset_ulp`). An ulp of the onset's time moves the
+  column there from 0 to 1.7e-3, on 5% of the runs at rtol 1e-6 and 2 of 480 at 1e-8.
+- **Near misses, 5.** They pass every run, and come near their allowance on one:
+  4 of `triangle_clock`'s narrow pulse at rtol 1e-12 and 1 of `abs_pow`'s.
 
 ## AMICI on the suite (#2036)
 
@@ -438,6 +349,8 @@ AMICI right is a bug of bngsim's switch design, and phase 3's target. A point
 both get wrong in the same way is a limit of CVODES, which the contract (#1916)
 should state as owed. AMICI is in no dependency and no CI leg: the records are
 made on demand, and what they show is committed as data under `amici-verdicts/`.
+Those records are of the engine before #2060, and so is what this section says
+bngsim gets wrong: it is what phase 3 set out to fix.
 
 ```bash
 D=parity_checks/discontinuity
@@ -664,77 +577,65 @@ set had covered before:
 The other 12 are in the family cases, each on 1 or 2 runs: `abs_state` (5,
 #1999's column at the corner), `pulse_clock` and `step_clock` (3 each, #1799's
 short row) and `triangle_time` (1, dX/dc). 20 marks passed on some runs, and 2
-convergence rows of `step_state` failed on some. #2037 measured them all again
-on fresh records and left them out ("Judging a change by distributions").
+convergence rows of `step_state` failed on some.
 
 **Speed, in passing.** On these small models a run takes about the same time
 in either engine without columns. With columns bngsim is slower at the same
 number of steps: in every `run()` its Python layer derives each switch
-condition's crossing again in SymPy (#1781's comment of 2026-11-28), which
-#1781's later phases remove.
+condition's crossing again in SymPy (#1781's comment of 2026-11-28). The held
+engine derives it once per model.
 
-## What the seed found
+## What the cases found
 
-Three bugs, each marked against its issue when the seed was written. They show
-on macOS arm64 and on the nightly's Linux x86_64 alike, at the same ratios. Under
-#2037's draws, on a grid with a row at or past the crossing, each passed on
-some step sequences: those points are in the flip table. #1985 keeps five
-marks, the points that failed every run (u4 on each row, and two on offset31
-where #1985's columns fail most runs and #1799's short row the rest). #1984 and
-#1799 have no mark left in `clock_step` ("Judging a change by distributions"):
+The cases below were written before the held engine, and each names the bugs it
+showed on the engine of the time (`switches="live"`). The points that failed were
+marked against their issues: 1,142 of the first 65 cases' at #2036, and more from
+#2046's and #2071's. **On the held engine every mark has come out but
+`late_switch`'s 12 (#1836)**: over 2^46 and 2^50 time units the doubles near the
+switch are coarse, and a column's error grows as rtol tightens. `--switches live`
+still shows the rest.
 
-* **#1984**: `clock_step[a=1.0,b=-1.0]` at rtol 1e-10 on `Aligned(2)`, with rows
-  at t = 0, 25 (the crossing) and 30 only. From the crossing on, `dX/dk_clock`
-  and `dX/dc` come back exactly 0: the step's jump is lost, and nothing warns.
-* **#1985**: every `clock_step` column point at rtol 1e-12 is 93 to 286 times
-  its tolerance on the nightly's run (75 to 364 over #2037's draws, which
-  pass 13 to 41% of the time on a grid with a row at or past the crossing),
-  where rtol 1e-6 to 1e-10 hold every column within 31 times. An
-  output row at or before the crossing does it. The case states `k_sens = 50`
-  to catch it, and turns its convergence rows off: from rtol 1e-10 to 1e-12 the
-  error grows 4 to 46 times across the groups, which no convergence rule could
-  split without flapping.
-* **#1799**: `clock_step[a=2.5,b=0.5]` at rtol 1e-12. The row asked for at
-  t = 25, the crossing, comes back at t = 24.999999999999996. A sensitivity run
-  records a row up to 1e-12 short of the time asked for. Under #2037's draws it
-  does so on some step sequences only, beside #1985's columns on most: its
-  aligned points are in the flip table, and offset31's is marked #1985.
-
-## #1913's cases: the open bugs in #1781's area
-
-Each bug that reproduced on main (f73ed887, 2026-11-27) is a case of its own,
-whose failing points are marked against it. The cases keep points that pass,
-off the bug's row or grid, unless the note says why none can.
-
-| case | bug | what fails |
+| issue | what the engine before #2060 did | where |
 |---|---|---|
-| `event_touch_tie` | #1618 | a touch event on the instant of an event whose time moves: dX/dtau has no value there, and the run returns one |
-| `event_unlisted_value` | #1626 | a window on a species an event sets to a value not listed before the run is stepped over on 2 rows |
-| `event_double_apart` | #1627 | two event stops a double apart are merged: an equality never fires, an instant runs before a switch |
-| `table_index_function` | #1657 | a step tfun indexed by `h() = time()` gets no stops; A(50) = 0 for 10 on every grid |
-| `clock_triangle_weak`, `clock_step_weak`, `clock_sawtooth_weak`, `clock_sawtooth_literal` | #1779 | a crossing the clock carries far faster than its species: stalls, time-outs and wrong columns |
-| `steady_counter_window` | #1794 | `steady_state()` steps over a window on a unit-rate counter clock |
-| `diffrax_gaussian` | #1795, fixed | `run_diffrax` stepped over a narrow Gaussian pulse: X(100) = 0 for 100. Its points now pass |
-| `steady_slow_threshold` | #1796 | `steady_state()` stalls one ulp short of a slowly approached threshold |
-| `table_step_switch_time`, `table_kink_switch_time` | #1797 | a switch time on a step tfun's breakpoint takes the table's jump into its column, or returns neither side of a kink |
-| `parked_zero_window` | #1798 | `if(Bobs<=0&&Bobs>=0, kb, 0)` on a state parked at 0 loses the exit time's columns |
-| `event_row_short` | #1799 | on #765's model, a sensitivity run records the row at 3e-11 from 2.95e-11 |
-| `cube_switch` | #1989 | both engines take `Aobs^3 > c` 7e-13 of A late (compiled, it was never taken at 5 of its 13 thresholds until #1802 was fixed) |
-| `event_trigger_step` | #1804, fixed | a trigger that steps at its own fire instant: dB/dT0 was -(T0+1)/T0 for -1. Its points now pass |
-| `periodic_window` | #1805 | refused for every parameter, though no parameter moves the window |
-| `counter_onset_sbml` | #1807 | the SBML loader's extra root breaks a counter-clock pulse's onset column |
-| `late_switch` | #1836 | a switch late in a long run, where the doubles are coarse |
-| `slow_threshold_run` | #1991, #1989 | a slow approach refused as at rest when a row falls in its band; the switch taken late |
+| #1618 | returned a column for a touch event on the instant of an event whose time moves, where it has no value | `event_touch_tie` |
+| #1626 | stepped over a window on a species an event sets to a value not listed before the run | `event_unlisted_value` |
+| #1627, #1646, #2003, #2004 | merged two instants a double apart, gave a row on one the other's column jump, refused an event there, or gave out with `CV_TOO_CLOSE` | `event_double_apart`, `coincident_sum`, `switch_event` |
+| #1634, #2021, #2023, #2030 | chattered instead of sliding: two slides that act on each other, a curved surface, an SBML threshold over the state, a long slide | `slide_pair`, `slide_pair_joint`, `slide_curved`, `slide_species_sbml`, `slide_species` |
+| #1657 | gave a table function indexed by a function of time no stops | `table_index_function` |
+| #1779 | stalled, timed out or returned wrong columns where a clock carries a crossing far faster than its species | `clock_*_weak`, `clock_sawtooth_literal`, `coupling_*` |
+| #1794, #1796 | stepped over a window in `steady_state()`, or stalled an ulp short of a slowly approached threshold | `steady_counter_window`, `steady_slow_threshold` |
+| #1795 (fixed first) | stepped over a narrow Gaussian in `run_diffrax` | `diffrax_gaussian` |
+| #1797 | took a table's jump into a switch time's column, or returned neither side of its kink | `table_step_switch_time`, `table_kink_switch_time` |
+| #1798, #2020 | lost the exit's columns of a state parked at 0, or ended a park early | `parked_zero_window`, `parked_event_onto` |
+| #1799 | recorded a row up to 1e-12 from the time asked for | most cases with a row on a crossing |
+| #1804 (fixed first) | gave the wrong column where a trigger steps at its own fire instant | `event_trigger_step` |
+| #1805, #2052, #2055, #2082 | refused every column of a condition on time with no closed form, of `floor` and `mod` of a state, or for a parameter not asked for | `periodic_window`, `kepler_time`, `quasi_time`, `floor_state`, `mod_state`, `zeno_time` |
+| #1807 | rooted a counter-clock pulse's onset twice, and broke its column | `counter_onset_sbml` |
+| #1984, #1985, #2000 | lost a column's jump at a clock-carried crossing, or let a clock-rate column stop converging at rtol 1e-12 | `clock_step`, `pulse_clock`, `coupling_step` |
+| #1989, #1991, #1802 | took a slowly crossed switch late, or refused the approach as come to rest | `cube_switch`, `slow_threshold_run` |
+| #1995, #1996 | made no progress past a stop where a rate jumps, or failed just past a narrow pulse's edge | `step_time`, `pulse_*`, `sawtooth_*`, `coupling_window`, `coupling_sawtooth` |
+| #1997, #1998, #1999 | left a residue in a width's column, moved the state along the flow at a clock-carried crossing, or misplaced a corner | `pulse_clock`, `triangle_clock`, `sawtooth_clock`, `step_clock`, `abs_state` |
+| #2005 | located a state crossing off in time by about 1e-8 on some step sequences | `event_clock_reset`, `coincident_state`, `band_window` |
+| #2007, #2027 | stepped over a Gaussian on a coupled clock, or came back short past a pulse | `coupling_gauss`, `coupling_triangle` |
+| #2008, #2098 | took a crossing time's derivative from finite differences, so a column stopped converging | `residual_sum`, `periodic_clock` |
+| #2022, #2025, #2026, #2028 | gave out inside a slide, or left it a little off its surface | `slide_time`, `slide_exit`, `slide_species` |
+| #2055, #2056 | returned one-sided columns, or none, where a state sits on its surface at the start or after an event | `surface_start`, `surface_event`, `joint_pair`, `joint_corner` |
+| #2055, #2057 | returned a value past a surface whose branch is not finite, or named accumulating crossings a failure to solve | `log_surface`, `zeno_time`, `zeno_state` |
+| #2071 | lost a window that opens and closes inside one step | `band_window`, `band_window_sbml`, `band_window_event` |
+| #2079, #2080 | refused a graze as come to rest, or read a clock's switch as a tie with itself | `graze_exact`, `many_crossings` |
+| #2081 | could not meet rtol 1e-12 on CVODES's difference quotient | `clamp_pow`, `abs_pow` |
+| #2091 | lost whole windows of a periodic condition on a counter clock | `periodic_clock` |
+| #2092, #2093 | refused columns at a joint crossing that move neither, or returned those of one order at a tie | `joint_pair`, `state_event_tie`, `state_time_and` |
 
-Two bugs found while writing these were filed: #1989 (a slowly crossed state
-switch is taken about 7e-13 of its species past the threshold, at any rtol)
-and #1991 (that slow approach refused as come to rest). Two of the 18 have no
-case:
-* #1496 no longer reproduces (e137346d, #1495, casts the JAX translator's
-  comparisons to doubles);
-* #1777's residue cannot be told apart from how a narrow pulse's column is
-  conditioned: a corner-free Gaussian of the same width comes out 5 to 10 times
-  further off.
+Three things the cases show are not failures by the contract, and stay:
+
+* **#2096**: an event assignment's columns come from a central difference of its
+  value, so `X = xr` gives dX/dxr about 4.4e-11 off at every rtol, 44 times its
+  tolerance at rtol 1e-12 (`surface_event`).
+* At `log(X)`'s own surface a run with columns refuses, as it owes, but on some
+  step sequences CVODES gives out just before the surface, and the refusal names
+  the solver's stop (`log_surface`, in the flip table).
+* The columns of a slide are refused by name, as D4 permits.
 
 ## #1914's families: pulses, steps, sawtooths and bends
 
@@ -764,58 +665,10 @@ their `aligned31` and `offset31` grids ask for the same rows.
 | bend | `min_state`, `abs_state` | `min(vmax, k*Xobs)` and `kx*abs(Xobs-th)` on a decaying X |
 
 **The judges.** The narrow pulses take the window peak, and k = 5e3 with their
-convergence rows off. At rtol 1e-12 their passing points reach 2.15e3 times their
-tolerance over 263 runs (below), and 2.33e3 on another set of draws, and the
-corner-free Gaussian on the clock, which has no switch, 2.13e3; k is 2.1 times
-the worst, and the marks judged by it lie 1.5 times above it at their lowest
-(once in 263 runs) and 2.2 times otherwise.
-The two clock-carried sawtooths take k = 1e4: #1998 puts their rows on the jump
-at a fixed 3.0e3 to 7.2e3, and the highest passing point, past the jump at
-k_clock = 8, varies from 6.2e3 to 7.8e3. `step_state` takes the window peak, and
-an `Offset` hair of 1e-4 of t*: a state switch's crossing is located only to the
-run's own accuracy. `min_state` and `abs_state` turn their convergence rows off.
-Each says why in its `Judge.why`.
-
-**What the sweep found.** Every point that fails on every run is marked. Every
-point of these cases was run 263 times, at the committed atol and at
-`atol_ratio*(1 + d)` for 262 values of d up to 2.5e-11 in size, each of which
-moves the step sequence by an ulp or so (`_cases/_flips.py` lists them). The 64
-points whose outcome changed were left out with their counts, and so were four
-that passed every run but came within 2 times of the allowance on one. #2037
-ran them 545 times and the table holds 88 now ("Judging a change by
-distributions"); the counts below are #1914's. Most are
-#1799's short row, which shows on some step sequences only. That list is what
-those runs found, not a bound. A point outside it can still change outcome on
-another step sequence, at about 1 run in 250 or rarer for these kinds, so after a
-change that moves the step sequence a single new row of these kinds in the
-nightly's diff is that and not a regression.
-
-* **#1995**: a sensitivity run makes no progress at a time switch's stop once
-  the rate jumps by 30 there at rtol 1e-12 (`step_time`), and sooner on narrow
-  pulses: 0.003 wide from rtol 1e-10 (`pulse_time`, `sawtooth_time`).
-* **#1996**: a plain run of a narrow jump pulse on a counter clock fails at rtol
-  1e-11 and 1e-12 just past its leading edge (`pulse_clock`, `sawtooth_clock`,
-  `sawtooth_coupled`), where the same pulse on `time()` is right.
-* **#1997**: the w column of a narrow rectangle on a counter clock ends 1.1e-3
-  off where it is 0, the same from rtol 1e-8 to 1e-12 (`pulse_clock`).
-* **#1998**: a sensitivity run moves the whole state along the flow at each
-  crossing a counter clock carries, and keeps the time. A row on the crossing
-  holds the moved state (`triangle_clock`'s rows on its crossings at 7.7e3 to
-  2.5e5 times their tolerance, 1.2e4 to 6.2e4 with the counter at 0.05: #1777's
-  lead; `step_clock`'s row on a step to 30), and past a jump the species stay off
-  (`sawtooth_clock`).
-* **#1799**: a sensitivity run records a row on a stop up to 1e-12 from the time
-  asked, short or, at the triangle's foot on `time()`, an ulp late
-  (`triangle_time`, both Gaussians, `step_state`, `sawtooth_coupled`).
-* **#1999 (new)**: on some step sequences `abs_state`'s kd column at its corner
-  comes back about 1e-7 of itself off at rtol 1e-10, up to 2.9e3 times its
-  tolerance (2e-9 to 2e-7 of itself at rtol 1e-10 and 1e-12 over #2037's 545
-  runs). Those points are left out, and its convergence rows are off.
-* **#2000 (new)**: on one run of 263 (and two more of #2037's 545),
-  `pulse_clock`'s w column loses its jump at the trailing edge, -1010.9 for 0
-  from there to t = 30; it may be #1984's kind. That point is left out.
-
-`min_state` fails nowhere.
+convergence rows off, for the floor at rtol 1e-12 (the contract's G11); the
+rectangles' take the default k. `step_state` takes the window peak, and an
+`Offset` hair of 1e-4 of t*: a state switch's crossing is located only to the
+run's own accuracy. Each says why, with its numbers, in its `Judge.why`.
 
 ## #1915's coincident surfaces and events
 
@@ -842,56 +695,10 @@ Every closed form is checked against central differences of its own species,
 and against its spec integrated branch by branch, resets included, on 16 rows
 whose instants differ (a double apart is two instants at 30 digits).
 
-**The judges.** The state cases take the window peak, as `step_state` does. The
-convergence rows are off in all but `coincident_sum` and `coincident_and`. At
-rtol 1e-12 a healthy run's own global error is tens of times rtol in these
-models (`event_state_reset`'s X(5) is 1.3e-10 off before any event fires), so
-their rows sat on the rule's threshold and changed outcome from run to run.
-`event_clock_reset` takes the window peak too: its pulse is 0.05 wide. k is the
-default everywhere: outside the marks and the flips, no point exceeds 404 times
-its tolerance on any of those 480 runs, and no mark falls under 2.7e3. A
-review's further draws found more points within 2 times of the allowance, which
-are left out too.
-Each case says why in its `Judge.why`.
-
-**What the sweep found.** Every point, exclusions included, was run 480 times:
-at the committed atol and at `atol_ratio*(1 + d)` for 239 values of d on a grid
-and 240 at random, |d| up to 2.5e-11. The 161 marks fail on all 480, and every
-other point passes on all 480, apart from the 74 left out in `_cases/_flips.py`
-with their counts. 45 of those are #1799's short row, 10 #2005's misplaced
-crossing and 8 #1997's residue; 11 passed every run but came within 2 times of
-the allowance on one, 6 of them only on a review's draws. As for #1914, that
-list is what the runs found, not a bound: the random set found 13 points the
-grid had not, and a review's 540 more draws 10 more. Across a whole sweep of
-these cases, between 1 run in 25 and 1 in 440 shows one such point.
-
-* **#2003 (new, silent wrong)**: two rate-law switches on `time()` a double
-  apart. In a sensitivity run, the row on one instant carries the other's
-  column jump (`coincident_sum`: dX/dc2 = 0.2463 for 0 at t = 25). That reads
-  the two instants as two, as #1627 does; if the contract (#1916) makes
-  instants an ulp apart one, the row is right and the marks come out.
-* **#2004 (new)**: an event a double after a row or a stop is refused with
-  #950's refusal, though the columns it refuses have values (`switch_event`).
-* **#2005 (new, silent wrong)**: on some step sequences a run locates a
-  crossing on the state off in time, about 1e-8 at rtol 1e-12 and up to 1.7e-7
-  in a sensitivity run at rtol 1e-10, and the species near it come back off: a counter's pulse loses that much of its exposure, more
-  often after an event resets the counter (`event_clock_reset`), and two
-  thresholds' species come back 6e-9 off (`coincident_state`). Those points are
-  left out as flips, with their counts.
-* **#1646**: with a row on each of two instants a double apart, the sensitivity
-  run fails with `CV_TOO_CLOSE` (`coincident_sum`, `switch_event`).
-* **#1799**: rows an ulp off the time asked, on a stop or on a crossing the
-  clock carries (`coincident_and`, `coincident_sum`, `event_clock_reset`).
-* **#1997**: past the clock pulse, dX/dw keeps a residue of 1.3e-7 to 2.2e-7
-  where it is 0 at rtol 1e-12, in the Antimony spelling as in the `.net` one
-  (`event_clock_reset`).
-
-The ties behave as the contract would want: every tie that owes a refusal gets
-one, by name, and so does `coincident_and`'s, which may be refused. The additive
-pair, the rate columns at every tie, and an event that moves the state across a
-surface come back right on every run.
-`event_state_reset` and `event_cross_switch` fail nowhere, and
-`coincident_state` only on its flips.
+**The judges.** The state cases and `event_clock_reset`, whose pulse is 0.05
+wide, take the window peak. The convergence rows are off in `event_state_reset`
+and `switch_event`, whose own error at rtol 1e-12 is tens of times rtol. k is the
+default everywhere. Each case says why in its `Judge.why`.
 
 ## #1915's clock couplings and multi-species residuals
 
@@ -930,67 +737,11 @@ against its spec integrated branch by branch on rows 4 wide (a Taylor method at
 30 digits through a pulse 0.003 wide costs gigabytes, and the closed form's width
 is a parameter like any other).
 
-**The judges.** Each case says why, with its numbers, in `Judge.why`.
-- `coupling_triangle` and `coupling_gauss` take `PULSE_JUDGE`, as #1914's pulses.
-- `coupling_sawtooth` takes `sawtooth_coupled`'s judge, k = 1e4: #1998 puts its
-  rows on the jump 3.7e3 times their tolerance at rtol 1e-12, at every share.
-- `coupling_window` takes `PULSE_JUDGE`'s rules at k = 3e3, between its passing
-  points (1.05e3 at most) and #1997's residue past the 0.1-wide pulse (5.89e3 at
-  least).
-- `coupling_step` takes the default k with its convergence rows off, since #1985
-  makes the k_clock column grow 2 to 200 times from rtol 1e-10 to 1e-12.
-- The residuals take the window peak with their convergence rows off: at rtol
-  1e-12 those rows sat on the rule's threshold.
-
-**What the sweep found.** Every point, exclusions included, was run 480 times,
-as part 1's were. 495 marks fail on all 480. Every other point passes on all 480,
-apart from 370 left out in `_cases/_flips.py` with their counts. Of those, 208
-are #1799's short row and 122 #1779's weak coupling, 24 of them failing every
-run, as a stall on some and a time-out on others. The others are #1998's moved
-state, #1985's column, #1996's plain run, and points whose runs came within 1.5
-times of the allowance, or 2 times from a low median. A point that fails on
-every run for two reasons, its row moved on some (#1799) and another bug on the
-rest, is marked against the other bug wherever that showed on any run. As for
-part 1, the list is what those runs found, not a bound: a review's four rounds of
-45 to 120 further draws found 17 more, 6 of them marks that passed once, and the
-triangle's weak stalls at a share of -0.03, three of which passed once, are left
-out as a group. Across a whole sweep of these cases, about 1 run in 10 to 1 in
-20 shows one such point.
-
-* **#2007 (new, silent wrong)**: a Gaussian on the coupled residual is stepped
-  over whole at every rtol and share, Y(30) = 0 for 3.93 (`coupling_gauss`),
-  where `gauss_time` and `gauss_clock` stop at its middle.
-* **#2027 (new, silent wrong)**: on some step sequences a plain run of the
-  0.1-wide triangle at a share of 2 comes back 1.73e-6 short past the pulse at
-  rtol 1e-10, 4.4e-7 of Y (`coupling_triangle`, left out as a flip: it failed on
-  1 of a review's 45 draws).
-* **#2008 (new)**: a state switch on a sum of five species: a column's jump at
-  the crossing stops converging. dX/dkd5 stays 4e-8 to 1.6e-7 of itself off from
-  rtol 1e-8 to 1e-12 (`residual_sum`), 3.6e-10 at most in absolute terms at 1e-12,
-  where a two-species twin crossing at about the same time is 9.7e-12 off.
-* **#1779**: at shares of 0.03 or less the runs stall, time out or return wrong
-  columns, plain runs as well as sensitivity runs, on every pulse and the step;
-  at shares of -0.01 and -0.03 the step's dX/dc and dX/dk_clock come back at
-  twice their value from rtol 1e-6 to 1e-10, and its runs time out at 1e-12.
-* **#1996**: at rtol 1e-12 the plain runs of the 0.003-wide window and sawtooth
-  fail with `CV_ERR_FAILURE` just past the leading edge, on 4 rows (and 31 for
-  the window): at 8 of the 10 shares for the window, and 7 for the sawtooth,
-  whose eighth (a share of 2) fails on all but 11 of 480 runs and is left out.
-  The 0.1-wide rows pass, outside #1779's shares.
-* **#1997**: past the window, dX/dw keeps a residue of about 1e-4 (0.003 wide)
-  and 2.2e-7 (0.1 wide) where it is 0, over the allowance at rtol 1e-12.
-* **#1998**: at rtol 1e-12 the triangle's apex and edge rows read a state moved
-  along the flow, 5e3 to 5e4 times their tolerance, more as the share grows; the
-  step's rows at k1 = 30 read it at 3.5e3.
-* **#1985**: the step's k_clock column stops converging at rtol 1e-12 as the
-  share falls, to 2.4e3 times its tolerance at 0.01.
-* **#1799**: rows on the trailing edge and on the state crossings come back short.
-
-The residuals behave: their crossings on several species are located and their
-columns' jumps applied on every run, at every scale w puts between the species,
-apart from #2008's sum and the short rows. `residual_diff` fails nowhere.
-Shares of 0.1 and more are right on every pulse and the step, outside the
-kinds above.
+**The judges.** `coupling_triangle`, `coupling_sawtooth` and `coupling_gauss` take
+#1914's narrow pulses' judge, k = 5e3, and `coupling_window` the default k beside
+it. `coupling_step` takes the default. The residuals take the window peak, and
+`residual_product` has its convergence rows off. Each case says why, with its
+numbers, in `Judge.why`.
 
 ## #1915's slides and parked states
 
@@ -1041,75 +792,14 @@ give it one answer either.
 which #1781 lets an engine do: each slide case with columns permits
 `SensitivityRefusedDuringRunError`, its message saying the state is held on the
 surface, once its slide begins (`slide_pair` has no columns, and
-`slide_pair_joint` owes its refusals), and bngsim refuses every one today. A stretch parked on a surface may be refused where its exit
+`slide_pair_joint` owes its refusals), and bngsim refuses every one. A stretch parked on a surface may be refused where its exit
 lies inside the run (#1279's rule), and must be answered where it outlasts it.
 A state at rest within the run's tolerance of a step may be refused as come to
 rest (#1548), and must not take the far branch.
 
-**The judges and budgets.** The single slides take the window peak: their
-entry and exit are crossings on the state, located only to the run's own
-accuracy. The pairs and the parked states take the default. The four cases
-none of whose plain runs slides today (`slide_species_sbml`, `slide_curved` and
-the two pairs) cut a run at 1 s and sweep two grids: their runs chatter for
-millions of steps, and the other grids add only refusals. At rtol 1e-6 a few of
-those runs reach a right answer in 3 to 5 s on an M4 Max; the rest take longer
-or never finish. The other cases keep 20 s, since a run whose analytical-Jacobian
-attempt fails first takes 3 to 6 s (#2026), and a species slide that chatters on
-some step sequences up to 1.8 s (#2030). Otherwise a slide bngsim takes runs in
-under 0.01 s.
-
-**What the sweep found.** Every point, exclusions included, was run 480 times,
-as parts 1 and 2's were. The 132 marks fail on all 480. Every other point passes
-on all 480, apart from 56 left out in `_cases/_flips.py` with their counts. Most
-are bugs that show on some step sequences only, below; `slide_time`'s plain runs
-at rtol 1e-12 are left out as a class, since a review's 2,000 draws failed even
-the six that passed all 480 here (#2022); 8 are the curved slide's
-plain runs at rtol 1e-12, which fail every run but as a time-out on some and
-`CV_CONV_FAILURE` on others; 3 passed every run but carried their group's
-convergence row across the rule. The convergence rows were judged over the
-points the sweep keeps.
-
-* **#2020 (new, silent wrong)**: #1279's model, a plain run: Y, made while B sits
-  on B == 0, comes back short, 0.0145 at rtol 1e-8 on 4 rows, as if B left 0
-  before A reached q (`parked_event_onto`). On some rows and tolerances it is a
-  coin flip.
-* **#2021 (new)**: a slide along a curved surface chatters instead of sliding:
-  17 million steps at rtol 1e-6, a time-out from 1e-8 (`slide_curved`).
-* **#2022 (new)**: a slide along a line in time gives out with `CV_CONV_FAILURE`
-  at rtol 1e-12 on some step sequences, where the same slide on a species line
-  runs in 50 steps (`slide_time`, left out as flips). On a few of them the
-  analytical Jacobian gives out, the finite-difference retry runs to the end,
-  and X comes off the slide's end up to 1.4e-7 low and keeps it, with no error
-  (#2002's records: 2 to 4 of 480 runs of `slide_time[c=-0.1,k=0.04]`'s plain
-  points at rtol 1e-12).
-* **#2023 (new)**: an SBML threshold over state never slides in a plain run:
-  #1331's species slide in Antimony chatters, where `.net` slides in 40 steps
-  (`slide_species_sbml`).
-* **#2024**: a plain run's failure message says it integrates forward
-  sensitivities once an earlier run of the same `Model` asked for them, as
-  #1996 noted; #2024 gives the cause. The outcome is a failure either way.
-* **#2025 (new, silent wrong)**: a slide whose lower flow runs out comes off its
-  surface about 1e-8 high at rtol 1e-12 on some step sequences, and keeps it
-  (`slide_exit`, left out as flips).
-* **#2026 (new)**: a slide that ends inside the run spends 3 to 6 s and fails
-  under the analytical Jacobian on some step sequences, where differences take
-  160 steps (`slide_species`); the default retry recovers it on most, and gives
-  out too on some (left out as a flip).
-* **#2030 (new)**: a slide along a species line that outlasts the run chatters
-  for 1.6 million steps at rtol 1e-12 on some step sequences, where the others
-  take 50, and comes back right (`slide_species`; inside the case's budget).
-* **#2028 (new)**: a sensitivity run of a slide gives out with `CV_CONV_FAILURE`
-  on some step sequences instead of refusing its columns by name (`slide_exit`,
-  left out as flips).
-* **#1634**: two slides that act on each other chatter (`slide_pair`,
-  `slide_pair_joint`).
-
-What behaves: a single slide on a line of species or of time, entered, held and
-left, comes back right on every run outside the kinds above, and a sensitivity
-run of a slide refuses its columns by name on all but a few step sequences
-(#2028). The parked states on
-their surfaces, at rest beside one and set onto one by an event, are right, or
-refused as #1279's and #1548's rules permit, outside #2020's short Y.
+**The judges.** The single slides take the window peak: their entry and exit are
+crossings on the state, located only to the run's own accuracy. The pairs and the
+parked states take the default.
 
 ## #2046's gaps in the contract, part 1: grazing, Zeno, many crossings and D8
 
@@ -1137,85 +827,8 @@ and says which code it carried.
 column's integrand goes as (t* - t)^(-1/2) there: a crossing located a time d
 short of t* moves dY/dkd by t*·sqrt(d/kd). d is wherever the root lands in
 CVODES's bracket, up to 100·uround·(|t| + |h|), so the error is set by the
-root's last bits, as their square root, and not by rtol. On main, as the suite
-judges them, the guard's columns reach 2.1e3 (t* = 10) and 2.8e3 (t* = 25) times
-their tolerance at rtol 1e-10 and 9.5e4 to 3.2e5 at 1e-12, while the row whose X
-never reaches 0 passes; the clamp's and the abs's columns are refused
-(`sens.unsupported`). The X^1.5 drains are no more finite past the
-surface, and their slope there is finite.
-
-**The judges and budgets.** `graze_close` takes k = 5e3: near a graze each
-crossing is located only to the run's error in X over |X'|, about 312 rtol here,
-which Y and every column read twice, so its error is the problem's own
-conditioning. Over the 480 draws its worst is 2,450 times its tolerance (a plain
-run at rtol 1e-12), 2.04 times under k. `clamp_pow` and `abs_pow` cut a run at
-2 s: their columns run on CVODES's difference quotient, which at rtol 1e-12
-takes 59 to 101 million steps (40 to 70 s) with kd's and x0's columns (#2081, which measured
-19 to 44 million with kd's alone); the slowest run of theirs that passes took
-0.093 s.
-
-**What the sweep found.** Every point was run 480 times, on `runs1915`, as
-#1915's were (main at 97485c0a, macOS arm64; records at suite 23e82565, and
-`many_crossings` again at 28fbb8ab once k's column joined it, after which only
-marks, texts and the table changed, none of which a draw reads). The 279 marks fail on
-all 480. Every other point passes on all 480, apart from 56 left out in
-`_cases/_flips.py` (`FLIPS_2046`): 27 of `log_surface`'s column points, which
-fail every run but as `run.failed` on some and with a solver code on the others
-(all 9,265 of `log_surface`'s `run.failed` notes in the record are CVODES
-returning an output time from a step that does not span it). Both are `SimulationError`s, but the
-table holds a point that fails as two (outcome, subclass) types as a type flip,
-as it does #1915's;
-#1799's short row on a stop, on the drains' aligned and offset grids at rtol
-1e-10 (the clamp's and abs's) and 1e-12 (the guard's); six of the clamp's and
-abs's column points at rtol 1e-10 that came within 2 times of their allowance;
-one where X's own column came back past it on one run on the difference quotient
-(and a second beside #1799's short rows, counted with them); and five
-carriers, `guard_pow`'s rtol 1e-12 columns on the row whose X never reaches 0,
-left out so their convergence rows hold (13 to 19 times their tolerance at the
-median, past their convergence row's allowance of 33.8 at rtol 1e-12 on 14 to
-98 of a point's runs, each failing that row), and a sixth, `many_crossings`'
-k column at rtol 1e-12 on offset31, at 30.1 times its tolerance a hair over
-the rule's floor of 30. The sweep adds 1,185 rows.
-
-* **#2079 (new)**: a state that touches its threshold and leaves it is
-  refused as come to rest on the surface whenever a row falls at or near the
-  touch, plain runs included (`graze_exact`'s column runs on a grid with a row
-  at T, or at T = 25 ± 2.5e-3 on offset31, where the T = 12.5 row's ±1.25e-3
-  returns; marked against #2055, which owes their refusal).
-* **#2080 (new)**: a switch on a counter clock's state is read both as a state
-  switch and as a clock condition, and every column that moves its crossings
-  is refused as a tie with itself (`many_crossings`, all 60 of kx's, w's and
-  c's column points). k's column, which moves no crossing and #2080 leaves,
-  passes on every uniform and offset grid; with a row on each crossing
-  (aligned2, aligned31) it comes back with those rows moved off their times,
-  about 95% of them late, by a median of 12 to 14 ulps (up to about 4,800 ulps,
-  and up to 9.9e-13 in time), on all 480 runs (marked against #1799, which as filed describes
-  short rows only; 24 points).
-* **#2081 (new)**: a sensitivity run on CVODES's difference quotient cannot meet
-  rtol 1e-12: on every row of `clamp_pow` and `abs_pow`, the row whose X stays
-  above 0 among them, the column runs take 59 to 101 million steps (40 to 70 s,
-  cut at 2 s); with kd's column alone, #2081 measured 19 to 44 million and
-  Y off by 1.1e4 times its tolerance on the smooth row and 3.1e4 and 6.0e4 with
-  X crossing 0.
-* **#2082 (new)**: a column is refused because a parameter not asked for sits
-  in a time condition (`zeno_time`'s k column).
-* **#2055 and #2057** (phase 3, owed refusals the engine does not give yet):
-  `graze_exact`'s columns are returned, or refused as come to rest; `zeno_time`
-  is refused as `run.failed` in plain runs and its k column as unsupported
-  (#2082), where D6 owes `solver.chattering`; and
-  `log_surface`'s plain runs return a value where D8 owes
-  `solver.branch_not_finite` (#2051 puts that refusal in the emitted code; the
-  marks name #2055, whose engine first runs it, where #2055 says these cases
-  pass). That value is right, to 72 to 84 times its
-  tolerance at rtol 1e-6 and 859 to 927 at 1e-12:
-  today's live comparison flips the branch inside the step that crosses, which
-  G1 forbids.
-
-What behaves: two crossings near a graze, and a peak just missed, at every
-tolerance; 300 crossings of one switch in plain runs, which no guard takes for
-Zeno behaviour; and every drain whose branch is not finite past its surface,
-the corpus's `sqrt(abs(x))` among them, in plain runs and, at q = 3/2, with
-the guard's columns.
+root's last bits, as their square root, and not by rtol. The X^1.5 drains are no
+more finite past the surface, and their slope there is finite.
 
 ## #2046's gaps in the contract, part 2: states on a surface, switches classified together, D11, ties, periodic and integer conditions
 
@@ -1258,87 +871,6 @@ its branch has two solutions, is not swept: the contract decides neither, and
 the reference refuses it. Nor are rows a state crossing's own error from an
 event or a time switch, which no decision covers either.
 
-**The budget.** `surface_event` cuts a run at 2 s: its slide row's plain runs
-chatter on main (#2023: an SBML threshold over the state never slides) and
-would hold a worker for minutes, where every other run of the case takes under
-0.1 s.
-
-**What the sweep found.** Every point was run 480 times, on `runs1915`, as
-#1915's were, on main 97485c0a's core (macOS arm64), in three records of the
-same build: five cases at suite 5f64eed5; the three tie cases at 115f0925, once
-their reference read a tie's time switch on its right-hand side; and
-`surface_start`, `surface_event` and `quasi_time` at add1955a, after review
-round 1 changed their rows, columns and reference (the slide's weight 1/4, te's
-column apart, the slide's refusal named by its text, the scan's margin). The
-588 marks fail on all 480. Every other point passes on all 480, apart from 79
-entries in `_cases/_flips.py` (`FLIPS_2046_2`): 72 that changed outcome, and 7
-carriers left out so their groups' convergence rows hold. The sweep adds 2,128
-rows (15,040 in all).
-
-* **#2091 (new)**: `periodic_clock`'s windows on a counter clock, sin(w·T) >
-  thr, are lost whole in plain runs, with no warning, where the same window on
-  `time()` is right: the narrow ones (0.0142 wide every 0.314) at every rtol,
-  X(10) 0.14 to 0.27 for 0.284 to 0.285, and the wide ones (thr = 0.5, a third of the
-  period) at rtol 1e-6 and 1e-10. A lost window adds nothing from its opening
-  edge to its closing edge, with a row asked for on each edge (aligned2) or on
-  neither (66 marks; 16 entries, on which some step sequences get every window).
-  On aligned2 the column runs come back with those rows short as well (#1799, 32
-  marks).
-* **#2098 (new)**: a state switch's column jump takes dt*/dθ from finite
-  differences, so over the 64 crossings of `periodic_clock[thr=0.5]` its thr
-  column stops converging near 3e-9 of itself at rtol 1e-12, 2.76e3 times its
-  tolerance, where X is right (2 marks).
-* **#2092 (new)**: at `joint_pair`'s tie, p's and q's columns, which move
-  neither crossing, are refused on some step sequences at rtol 1e-8 and on many
-  at 1e-10 and 1e-12: their crossing times' derivatives, both 0 to rounding, read
-  as differing, or the two roots as two instants 4e-14 apart (29 entries, 5 of
-  them at 1e-8; and on 8 of c1's and c2's points some runs refuse those the
-  second way, as during the run).
-* **#2093 (new)**: at `state_event_tie`'s and `state_time_and`'s tie, the
-  refusal #945's and #946's fixes give misses on 4 of 480 step sequences at rtol
-  1e-12, and the columns of one order come back with no warning (4 entries).
-* **#2096 (new)**: an event assignment's columns come from a central difference
-  of its value, so `X = xr` gives dX/dxr 4.4e-11 off at every rtol: 43.7 times
-  its tolerance at 1e-12 on `surface_event`'s landing below th (3 carriers).
-* **#2055** (phase 3.8, G9's rule at every surface): `surface_start`'s columns
-  that move the state off the surface come back one-sided (48), as do a's and
-  b's on a border of the kinds (24); `joint_pair`'s c1 and c2 columns come back
-  at the tie (31; at rtol 1e-10 and 1e-12 some step sequences refuse them as
-  owed, 17 entries); `quasi_time`'s c and w columns (32) and `floor_state`'s and
-  `mod_state`'s columns (64) are refused as unsupported.
-* **#2056** (phase 3.9, events and one instant): `surface_event`'s columns that
-  move the state off the surface come back one-sided (60; at `park_o` they are
-  refused as owed, read as a crossing near the event), as do a's and b's on
-  a border of the kinds (36); where W's flow carries the state to O's side, te's
-  column, which has a value, is refused (24); on the slide, te's, xr's and th's
-  columns are refused as by parameters, not as a slide (24); `state_time_sum`'s
-  thr, k and th columns are refused at its tie at rtol 1e-8 (4).
-* **#2052** (phase 3.5, D11's solve before the run): `kepler_time`'s e and M
-  columns are refused as unsupported (48).
-* **#2082**: `kepler_time`'s and `quasi_time`'s k0 and k1 columns, which move no
-  crossing, are refused because the condition's parameters sit in a time
-  condition (80).
-* **#2023**: `surface_event`'s slide row chatters in plain runs (12).
-* **#1799**: `joint_pair`'s aligned rows come back short on some step
-  sequences (6 entries, and 6 more beside #2092's refusals; 1 mark).
-
-The carriers: `surface_event`'s landing below th, whose xr column comes back
-4.4e-11 off at every rtol (#2096), 43.7 times its tolerance at rtol 1e-12 (3);
-`state_event_tie`'s row a time unit before t*, whose dX/dk on the smooth decay
-reads up to 70 times its tolerance at rtol 1e-12, the floor (G11) (1); the
-product and sum ties' rows there, at rtol 1e-10, between 1e-8 and that floor
-(2); and `floor_state[k=0.2]`'s plain run at rtol 1e-10, which steps through
-floor's jumps with no root today (1).
-
-What behaves: G9's six kinds in plain runs, at the start and after an event,
-with k0's and k1's columns saying which branch held, but for the slide, whose
-columns are refused by name (as D4 permits) and whose plain run after an event
-chatters (#2023); two switches located together and classified together in plain runs;
-the time conditions with no closed form in plain runs; #945's and #946's ties,
-refused where owed and answered where not, but for the rare misses above and
-`state_time_sum`'s refusal at rtol 1e-8; and
-`floor` and `%` of a state in plain runs.
-
 ## #2046's gaps in the contract, part 3: the compiled code, the JAX path, steady states, many switches, Zeno on a state switch, near ties and a joint corner
 
 Part 3 adds a case for each of the contract's last gaps (`_cases/gap3.py`), and
@@ -1365,69 +897,14 @@ solutions: refused by name, `solver.branch_not_unique`).
 
 **What the frame gains.** `Axes.plain_engines` twins each plain point on
 another engine. `Limit` may owe a refusal (`Limit.owes`), as Newton's on a
-slide's rest does. A flip-table section may claim points of other sections'
-cases (`Section.claims`): part 3's section holds the twins, the near ties'
-rows and `ode`'s plain points of every case that sweeps columns, measured on
-#1915's runs whatever their case's section's set. And each run type has a
-model of its own (`_sweep.slot`), so `ode`'s plain points are the
-interpreter's, as on a freshly loaded model: on one model per case they ran on
-the code compiled for its columns, 6,211 of main's 6,447 plain rows that
-returned.
+slide's rest does. And each run type has a model of its own (`_sweep.slot`), so
+`ode`'s plain points are the interpreter's, as on a freshly loaded model.
 
-**Findings.**
+**The interpreter and the compiled code agree.** Every `ode` plain point and its
+compiled twin give the same outcomes under the draws.
 
-- **`ode`'s plain runs were the compiled code's.** bngsim keeps the code a
-  column run compiles on the model and runs it in a later plain run on that
-  model, and the suite ran every point of a case on one model, compiled first
-  for its columns by `warm()`: 6,211 of main's 6,447 `ode` plain rows that
-  returned ran on the compiled code, and the interpreter only where a case
-  sweeps no columns. Each run type now has a model of its own, and part 3's
-  section measures `ode`'s 6,707 plain points of the 77 cases that sweep plain
-  runs and columns below codegen's 256 species again, on the interpreter, and
-  the 22 of its own four steady cases, which shared a model with their twins.
-- **The interpreter and the compiled code agree.** Of the 5,685 compiled twins,
-  the 5,315 whose interpreter point was run 480 times beside them give the same
-  outcomes, and the 5,081 judged on every run the same errors, but for one point
-  that fails every run on both in another mix of time-outs and `CV_CONV_FAILURE`
-  (`slide_curved[b=3.0]` at rtol 1e-12 on u31); the base row at rtol 1e-8 comes
-  back the same bit for bit in each of the 60 twinned cases where both return;
-  the 126 that time out on the interpreter fail every run on the compiled code
-  too; and the interpreter's points have the 93 table entries the compiled
-  code's had, and the twins the 12 that earlier reviews' own draws found. The
-  other 244 twins are of older cases that sweep no columns, whose `ode` points
-  ran on the interpreter all along.
-- **`joint_corner`** (D16): on main the run chatters at the corner until its
-  1 s runs out at p = q = -1, its c1 and c2 columns refused by parameters at
-  some rtols, and at p = -2, q = -0.5 returns one of the two answers (Z on, X
-  back) with no warning: 56 marks on #2055 (16 of them on the compiled twins),
-  and 8 table entries that mix those failures.
-- **`zeno_state`** (D6): every run of all 72 points is refused where
-  `solver.chattering` is owed (#2057): as come to rest on the surface
-  (`run.failed`), but at rtol 1e-12, where a's and b's columns are refused by
-  parameters first (6 points).
-- **`steady_slide`** and **`steady_slide_newton`** (D9): the slide's rest comes
-  back right with `converged=False` by integration, and by Newton where a
-  refusal is owed. `steady_switch` and `steady_clock_window` are right. The held
-  engine gives all of them as owed (#2058, `--switches held`).
-- **The JAX path** (D9): `diffrax_window` is right, and `diffrax_state` is
-  refused by name as owed.
-- **The near ties** (D15): the columns the order decides are refused at rtol
-  1e-6 on both sides, as permitted, and come back the true order's from 1e-8;
-  `state_time_sum`'s, which the order does not decide, are refused at rtol 1e-6
-  a millionth before t* (4 marks on #2056).
-- **Many switches** (gap 12): every point is right, but a copy's error grows
-  with the crossings before its own: at N = 300 and rtol 1e-8, Y of the last
-  tenth of the copies at a median of 369 times its tolerance, the first tenth's
-  at 6; at rtol 1e-6 it grows least, so the spread row's convergence rows lean
-  on carriers, and a copy's k column goes past the judge's 1,000 on 3 or 4 of 480
-  runs at rtol 1e-10 and 1e-12 (#2059 reads it). A plain run at rtol 1e-8
-  takes 0.008 s at N = 30 on the interpreter, and 0.45 s at N = 300 and 91 s
-  at N = 3,000 on the compiled code `ode` takes past 256 species, spread
-  (0.002, 0.22 and 26 s at once), medians of 480 runs twelve at a time.
-- **Fewer runs where they buy nothing.** A point that timed out on its first
-  run on the interpreter was run 24 times, not 480 (`SHORT`), each run waiting
-  out its time limit; each failed every run. `many_switches_3000`, a run time
-  more than a flip, should not be drawn 480 times again.
+**Many switches** (gap 12): a copy's error grows with the crossings before its
+own, so `many_switches_300` takes k = 5e3 with its convergence rows off.
 
 ## #2071's pair of crossings inside one step (D14)
 
@@ -1450,40 +927,10 @@ in every parameter by the dual numbers (`_D`).
 
 | case | what | owed |
 |---|---|---|
-| `band_window` | the band in a `.net` rate law, which today's engine roots as a state switch's signed residual; rows of another amplitude and phase (X0 = 2.5, V0 = 2.6: 9 windows, 0.038 wide) and of a band 0.2 wide | values: Y is k times the time X spends in the band |
-| `band_window_sbml` | the same band as an SBML piecewise, which today's engine roots as a boolean condition (GH #72) | values |
+| `band_window` | the band in a `.net` rate law; rows of another amplitude and phase (X0 = 2.5, V0 = 2.6: 9 windows, 0.038 wide) and of a band 0.2 wide | values: Y is k times the time X spends in the band |
+| `band_window_sbml` | the same band as an SBML piecewise | values |
 | `band_window_event` | an SBML event the band triggers, which adds 1 to N as each window opens | values: N = 10, and X's and V's columns in w, X0 and V0 |
 
-**Findings.**
-
-- **Today's engine loses whole windows, with no warning** (#2055). At rtol 1e-6
-  and 1e-8 CVODES's steps here often outrun a window, which opens and closes
-  inside one step: `band_window` loses 7 of the 10 windows at rtol 1e-6 and 6
-  at 1e-8, its SBML piecewise keeps only 0 to 3 of the 10, and its event fires
-  5 times of 10 at rtol 1e-6 (#2056). Today's look and window screen read a
-  step only where it takes a large enough share of what is left to the next
-  stop, and read only a state switch's signed residual, never a boolean
-  condition or an event's trigger. 54 marks, the twins' included: 30 on #2055
-  and 3 on #1799 in `band_window`, 12 on #2055 in `band_window_sbml`, and 8 on
-  #2056 and 1 on #1799 in `band_window_event`.
-- **At rtol 1e-10 the loss is a flip.** `band_window`'s plain points on u4 and
-  u31 come back two windows short on about two thirds of 480 draws, and pass on
-  the rest (`pair`, 4 entries).
-- **The compiled twins agree.** Each of the 60 passes on as many of the 480
-  draws as its interpreter point.
-- **Today's screen run on every step finds every window.** On a build of main
-  that runs it so, `band_window` keeps all 10 windows at every rtol, within 517
-  times its tolerance, as D14 owes.
-- **The rest are other issues' failures.** At rtol 1e-12, on 1 to 5 of 480
-  draws, a crossing is located off in time by about 1e-8 (#2005's kind,
-  `located`, 7 entries). A sensitivity run in w, X0 and V0 on aligned2 records
-  the row on a stop up to 1e-12 from the time asked: on every draw at rtol
-  1e-12 (#1799's 4 marks), and on 4 of 480 at rtol 1e-10 (a `short` entry).
-  Two points, and one's twin, that came within 2 times of their judge from
-  lower medians are left out as near misses (3 entries). The judges are 5e3,
-  G11's floor judge: Y is read off 20 crossing times, each located only to the
-  run's error in X over |X'|, so Y's error runs to some 130 times its tolerance
-  for each rtol of X's own.
-- **The FD-Jacobian retry is not a failure.** Ten of the draws' runs met
-  CVODE's `CV_ERR_FAILURE` at a band edge with no root yet, retried with the
-  difference-quotient Jacobian (GH #176), and passed, as designed.
+The cases take k = 5e3, G11's floor judge: Y is read off 20 crossing
+times, each located only to the run's error in X over |X'|, so Y's error runs to
+some 130 times its tolerance for each rtol of X's own.

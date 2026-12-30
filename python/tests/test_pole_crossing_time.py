@@ -105,6 +105,7 @@ def test_it_is_refused_where_its_clock_species_form_is():
     assert times[0] == pytest.approx(times[1], abs=1e-4)
 
 
+@pytest.mark.previous_engine
 def test_without_the_watch_the_run_steps_across():
     # The control: the same model with no guard is not refused for a pole. It
     # returns rows past t* on a branch that differs by path and platform, or

@@ -492,12 +492,14 @@ def _switched_on(ca0, t0=3.3):
     )
 
 
+@pytest.mark.previous_engine
 def test_a_base_that_is_zero_where_its_parameter_switches_it_on():
     model = _switched_on(0.0)
     assert "t0" in _without_a_case(model)
     _refused_in_sbml(model, "t0")
 
 
+@pytest.mark.previous_engine
 def test_the_base_is_asked_at_the_runs_values():
     """Built where the base is 0.5 at ``t0`` and set to where it is 0."""
     model = _switched_on(0.5)
@@ -560,6 +562,7 @@ def test_beside_an_event_a_column_with_a_case_is_refused_for_the_event():
     _refused_in_sbml(_antimony(1.1, event=True), "on", reason=_NO_FRAME)
 
 
+@pytest.mark.previous_engine
 def test_an_exponent_that_an_event_assigns_is_taken_to_be_singular():
     """``a`` is 3 from start to end, and an event assigns it: it is then no
     parameter, and the exponent cannot be asked at the run's values. Such a
@@ -684,6 +687,7 @@ def test_an_exponent_with_more_branches_than_are_taken_is_not_asked():
 SEASONS = ("closing", "if(t<tsw,on,on2)", "D", (("on2", 30.0), ("tsw", 20.0)))
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("a", [1.1, 1.5])
 def test_an_onset_chosen_by_a_condition_on_a_parameter(tmp_path, a):
     """The onset is ``on`` up to ``tsw = 20`` and ``on2`` after it, as a
@@ -1026,6 +1030,7 @@ def test_on_a_counter_a_model_with_no_case_where_nothing_is_singular(tmp_path, p
 NO_CASE_SEASONS = ("closing", "if(t<tsw,on,on2)", "4", (("on2", 30.0), ("tsw", 20.0)))
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("a", [1.1, 1.5])
 def test_a_season_chosen_onset_in_a_model_with_no_case_at_all_is_refused(tmp_path, a):
     """SIR_v5's shape, without BNG2.pl. At a root where the rate does not
@@ -1138,6 +1143,7 @@ def _from_plain_runs(build, param, start, times, h=1e-4):
     return (4 * fine - coarse) / 3
 
 
+@pytest.mark.previous_engine("on")
 @pytest.mark.parametrize("param", ["wb", "on"])
 def test_a_base_that_holds_a_condition_is_asked_to_rounding(param):
     """The numerator of the base holds the condition on ``mode``. Asked
@@ -1229,6 +1235,7 @@ def test_a_base_of_one_term_keeps_the_columns_that_are_right(a, param, start):
 # ─── A case that is for another power ────────────────────────────────────────
 
 
+@pytest.mark.previous_engine
 def test_a_case_made_for_one_window_does_not_cover_another(tmp_path):
     """``on`` is the plain onset of the first window, where it has its case,
     and the onset of the second window is chosen by a condition, which the
@@ -1391,6 +1398,7 @@ def unbudgeted(monkeypatch):
     monkeypatch.setenv("BNGSIM_SENS_DERIV_BUDGET_S", "inf")
 
 
+@pytest.mark.previous_engine("fD_2023")
 @needs_sir_v5
 @pytest.mark.parametrize("param", ["dt_2023", "fD_2023"])
 def test_sir_v5_with_a_singular_exponent_is_refused(param, unbudgeted):

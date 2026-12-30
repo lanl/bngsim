@@ -572,24 +572,28 @@ class TestJacVecAgainstFiniteDifference:
 
 @requires_cc
 class TestJacVecIsTheAnalyticalJacobian:
+    @pytest.mark.previous_engine
     def test_sir(self, tmp_path, monkeypatch):
         states = [(0.0, [2e7, 1.0, 0.0]), (3.5, [1.1e7, 4.2e5, 8.7e6])]
         _assert_jac_vec_matches_the_analytical_jacobian(
             _model(tmp_path, SIR), tmp_path, monkeypatch, states
         )
 
+    @pytest.mark.previous_engine
     def test_hill(self, tmp_path, monkeypatch):
         states = [(12.0, [0.4, 9.1]), (40.0, [3.3, 3.3])]
         _assert_jac_vec_matches_the_analytical_jacobian(
             _model(tmp_path, HILL), tmp_path, monkeypatch, states
         )
 
+    @pytest.mark.previous_engine
     def test_two_laws_with_a_fixed_row(self, tmp_path, monkeypatch):
         states = [(7.0, [4.0, 2.2, 7.3])]
         _assert_jac_vec_matches_the_analytical_jacobian(
             _model(tmp_path, TWO_LAWS), tmp_path, monkeypatch, states
         )
 
+    @pytest.mark.previous_engine
     def test_sbml_per_species(self, tmp_path, monkeypatch):
         states = [(4.0, [3.1, 6.9])]
         _assert_jac_vec_matches_the_analytical_jacobian(
@@ -755,6 +759,7 @@ class TestEndToEnd:
             fd = (y_ss(p, v + h) - y_ss(p, v - h)) / (2.0 * h)
             np.testing.assert_allclose(got[:, k], fd, rtol=1e-6, err_msg=p)
 
+    @pytest.mark.previous_engine
     def test_the_analytic_rhs_is_actually_the_one_installed(self, tmp_path):
         """Agreement proves nothing if the run did not take the new path. The
         artifact the Simulator installed has to carry the symbol. (Until #803 a

@@ -294,7 +294,7 @@ def test_a_bump_elsewhere_keeps_the_refusal_of_an_event_on_two_switches():
         warnings.simplefilter("ignore")
         with pytest.raises(
             bngsim.SimulationError,
-            match="that order depends on the parameter: the sensitivity does not exist there",
+            match="which crosses first changes the result",
         ):
             sim.run(t_span=(0, 30), n_points=4, rtol=1e-10, atol=1e-12)
 
@@ -451,6 +451,7 @@ def _count_resolves(monkeypatch) -> list[tuple[float, float]]:
     return resolved
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "law",
     [
@@ -476,6 +477,7 @@ def test_a_law_that_is_no_bump_at_any_value_is_never_searched(tmp_path, monkeypa
     assert spm._TEXTS[m._core] is None
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("run_first", [True, False], ids=["after a run", "on a model never run"])
 def test_run_batch_rows_are_not_scanned_again(tmp_path, monkeypatch, scan, run_first):
     """Each row runs on a clone, whose core is new, and read and scanned every

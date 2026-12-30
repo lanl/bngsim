@@ -17,11 +17,12 @@ rate, and, where it does not read the clock, every rate and the window rescaled.
 Three more reuse what every other check makes fresh (#1307): a run stopped and
 continued, a second run on a Simulator or a Model a first one ran, and a batch
 on threads against the same points one at a time.
-Two more, last, run the model on the held engine against today's, plain and
-with sensitivity columns (#2053, ``_held_check.py``). A refusal there is
-UNSUPPORTED with the refusal's code as its subclass, and the report's
-``_meta["held"]`` counts the models that agree, differ, and are refused, by
-code (``python _held_check.py REPORT`` prints them as a table).
+Two more, last, run the model on the engine that was the default before #2060
+against the held engine, plain and with sensitivity columns (``_held_check.py``).
+Columns the held engine refuses are UNSUPPORTED with the refusal's code as their
+subclass, and the report's ``_meta["held"]`` counts the models that agree,
+differ, and are refused, by code (``python _held_check.py REPORT`` prints them as
+a table).
 One row per (model, check), its ``method`` the check:
 
     the path agrees with its reference .............. PASS
@@ -441,7 +442,7 @@ def main(argv=None) -> int:
         "versions": stamp,
         "tally": tally(r.outcome for r in results),
         "contested": contested,
-        # The held engine against today's (#2053): agree, differ, refused by code.
+        # The previous engine against the held one: agree, differ, refused by code.
         "held": H.counts((r.method, r.outcome, r.subclass) for r in results),
         "n_jobs": len(results),
         "n_models": len(specs),

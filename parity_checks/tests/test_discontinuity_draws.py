@@ -16,7 +16,7 @@ import _draws_stats as ST
 import _flipgen as G
 import _sweep as S
 import pytest
-from _case import Judge, SteadyState, Uniform, point
+from _case import Judge, Known, SteadyState, Uniform, point
 from _cases import BY_NAME, _flips
 from _cases import _flips_input as I
 
@@ -43,13 +43,6 @@ def test_each_named_set_holds_its_values(name):
     ds = D.draw_set(name)
     assert (len(ds), D.set_digest(ds)) == SET_DIGESTS[name]
     assert all(abs(d) <= D.BOUND for d in ds)
-
-
-def test_the_flip_tables_count_their_sets_runs():
-    assert len(D.draw_set("runs1914_1915")) == _flips.RUNS == I.RUNS["RUNS"]
-    assert len(D.draw_set("runs1915")) == _flips.RUNS_1915 == I.RUNS["RUNS_1915"]
-    by_set = {sec.set: I.RUNS[sec.runs_name] for sec in I.SECTIONS}
-    assert by_set == {"runs1914_1915": 545, "runs1915": 480}
 
 
 def test_the_union_set_runs_each_atol_of_both_sets_once_past_1914s():
@@ -566,45 +559,29 @@ def test_a_signature_names_each_kind_of_failure():
 # ── Regeneration ────────────────────────────────────────────────────────────
 
 
-def _input(section, carried=None, near_text=None, overrides=None, short=(), more=()):
-    return types.SimpleNamespace(
-        SECTIONS=(section, *more),
-        RUNS={"RUNS": 10},
-        RUNS_DOC={"RUNS": "How many runs."},
-        SHORT_RUNS=3,
-        SHORT=frozenset(short),
-        CARRIED=carried or {},
-        NEAR_TEXT=near_text or {},
-        KIND_OVERRIDES=overrides or {},
-        NEAR_MARK_PHRASE={"moved": "with #1998's moved state"},
-        DOC="A test table.",
-        TAIL=I.TAIL.split("#: Every case's flips, by key.\n", 1)[0]
-        + "ALL = {k: (p, w, RUNS) for k, (p, w) in FLIPS.items()}\n\n\n"
-        + I.TAIL[I.TAIL.index("def for_case") :],
+# ── Regeneration ────────────────────────────────────────────────────────────
+
+
+#: The set the synthetic records below stand for.
+SET = "random:7:10"
+
+
+def _short_row_kind():
+    return I.Kind(
+        points=lambda key: True, failures=lambda sig: sig == "short_row", why="its row came short"
     )
 
 
-def _section(band=False):
-    return I.Section(
-        name="t",
-        set="random:7:10",
-        runs_name="RUNS",
-        flips_name="FLIPS",
-        cases=("min_state",),
-        band=band,
-        comment="",
-        why={"short": "its row came back short"},
-    )
+@pytest.fixture
+def generator(monkeypatch):
+    """The generator over one draw set, whose one kind is a short row."""
+    monkeypatch.setattr(I, "RUNS", {SET: 10})
+    monkeypatch.setattr(I, "set_of", lambda case: SET)
+    monkeypatch.setattr(I, "KINDS", {"short": _short_row_kind()})
 
 
-def _gen(tmp_path, monkeypatch, runs, **kw):
-    sec = kw.pop("section", _section())
-    monkeypatch.setattr(G, "I", _input(sec, **kw))
-    monkeypatch.setitem(
-        G.KIND_RULES, "t", lambda key, pt: "short" if set(pt.sigs) <= {"short_row"} else None
-    )
-    root = _record(tmp_path, [BY_NAME["min_state"]], runs)
-    return G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
+def _generate(tmp_path, case, runs):
+    return G.generate({SET: _record(tmp_path, [case], runs)}, {case.name: case})
 
 
 def _keys(n):
@@ -612,295 +589,252 @@ def _keys(n):
     return [case.key(p) for p in case.points()[:n]]
 
 
-def test_regeneration_measures_flips_type_flips_and_near_misses(tmp_path, monkeypatch):
-    a, b, c, d = _keys(4)
+def _diff(ratio):
+    return ("DIFF", None, ratio, None, f"species {ratio:g}x tol")
+
+
+def test_a_table_holds_the_flips_the_type_flips_and_the_near_misses(tmp_path, generator):
+    flip, types_, far, near, quiet = _keys(5)
     runs = {
-        a: [_short()] * 4 + [_pass()] * 6,
-        b: [_short()] * 5 + [("EXCEPTION", "solver", None, None, "CV_ERR_FAILURE")] * 5,
-        c: [_pass(5.0)] * 9 + [_pass(900.0)],
-        d: [_pass(5.0)] * 9 + [_pass(400.0)],
+        flip: [_short()] * 4 + [_pass()] * 6,
+        types_: [_short()] * 5
+        + [("EXCEPTION", "solver", None, None, "short, CV_ERR_FAILURE")] * 5,
+        far: [_pass(5.0)] * 9 + [_pass(900.0)],
+        near: [_pass(100.0)] * 9 + [_pass(700.0)],
+        quiet: [_pass(5.0)] * 9 + [_pass(400.0)],
     }
-    g = _gen(tmp_path, monkeypatch, runs, near_text={c: "came close once"}, overrides={b: "type"})
+    I.KINDS["two_ways"] = I.Kind(lambda key: key == types_, lambda sig: True, "both")
+    g = _generate(tmp_path, BY_NAME["min_state"], runs)
     assert g.problems == []
-    assert g.entries["t"] == {a: (6, "short"), b: (0, "type"), c: (10, "came close once")}
-    assert g.source == {a: "measured", b: "override", c: "near_text"}
+    assert g.entries[flip] == (6, 10, "short") and g.entries[types_] == (0, 10, "two_ways")
+    assert g.entries[far][:2] == g.entries[near][:2] == (10, 10)
+    assert "up to 900 times its tolerance against a median of 5" in g.entries[far][2]
+    assert "up to 700 times its tolerance against a median of 100" in g.entries[near][2]
+    assert set(g.entries) == {flip, types_, far, near}
 
 
-def test_the_band_names_its_near_misses_from_the_record(tmp_path, monkeypatch):
-    (a,) = _keys(1)
-    runs = {a: [_pass(100.0)] * 9 + [_pass(700.0)]}
-    g = _gen(tmp_path, monkeypatch, runs, section=_section(band=True))
-    assert g.entries["t"] == {a: (10, "near_700_100")}
-    assert "up to 700 times its tolerance against a median of 100" in g.why["t"]["near_700_100"]
+def test_a_flip_no_kind_covers_and_a_failure_no_mark_holds_are_problems(tmp_path, generator):
+    stall, always, mixed = _keys(3)
+    timeout = ("TIMEOUT", None, None, None, "")
+    runs = {
+        stall: [timeout] * 3 + [_pass()] * 7,
+        always: [_short()] * 10,
+        mixed: [_short(), timeout] + [_pass()] * 8,  # one of its failures is not a short row
+    }
+    g = _generate(tmp_path, BY_NAME["min_state"], runs)
+    assert g.entries == {}
+    points = [p.split(": ")[0] for p in g.problems if "|converge" not in p]
+    assert sorted(points) == sorted([stall, always, mixed])
+    assert sum("no kind covers it" in p for p in g.problems) == 2
+    assert sum("is not marked" in p for p in g.problems) == 1
 
 
-def test_near_misses_follow_1915s_rules():
-    def pt(rs, failed=0):
-        return _pt("x|1", failed, len(rs), rs)
-
-    assert G.near(pt([100.0] * 9 + [600.0]), band=False) == (600.0, 100.0)
-    assert G.near(pt([500.0] * 9 + [600.0]), band=False) is None  # its median is high
-    assert G.near(pt([500.0] * 9 + [700.0]), band=True) == (700.0, 500.0)  # past k/1.5
-    assert G.near(pt([500.0] * 9 + [650.0]), band=True) is None
-    assert G.near(pt([400.0] * 10), band=False) is None
-    assert G.near_mark(pt([1200.0] + [3000.0] * 9, failed=10)) == (1200.0, 3000.0)
-    assert G.near_mark(pt([1600.0] * 10, failed=10)) is None
-    assert G.near_mark(pt([1200.0] * 10, failed=9)) is None
-    # Over the runs its ratio judged: the rest came back short (#1799).
-    assert G.near_mark(_pt("x|1", 10, 10, [1200.0, 3000.0])) == (1200.0, 2100.0)
-    mixed = _pt("x|1", 10, 10, [1200.0, 3000.0])
-    mixed.sigs.clear()
-    mixed.sigs.update({"short_row": 8, "tol:dX()/dw": 2})
-    assert set(G._beside_short(mixed).sigs) == {"tol:dX()/dw"}
-    assert G._beside_short(pt([1.0])).sigs == {}
+def _marked(case, *keys):
+    return dataclasses.replace(case, known={k: Known(1, reason="a test") for k in keys})
 
 
-def test_1914s_and_1915s_kind_rules_read_their_keys():
-    def pt(*sigs):
-        p = _pt("x|1", 3, 10)
-        p.sigs.clear()
-        for s_ in sigs:
-            p.sigs[s_] = 1
+def test_a_mark_must_fail_every_run_one_way_and_far_from_its_allowance(tmp_path, generator):
+    good, passes, two, near = _keys(4)
+    runs = {
+        good: [_diff(5e3)] * 10,
+        passes: [_pass()] + [_diff(5e3)] * 9,
+        two: [("TIMEOUT", None, None, None, "")] + [_diff(5e3)] * 9,
+        near: [_diff(1200.0)] + [_diff(5e3)] * 9,
+    }
+    g = _generate(tmp_path, _marked(BY_NAME["min_state"], good, passes, two, near), runs)
+    assert g.entries == {} and len(g.problems) == 3
+    assert any(p.startswith(passes) and "marked, but passed 1" in p for p in g.problems)
+    assert any(p.startswith(two) and "failed as" in p for p in g.problems)
+    assert any(p.startswith(near) and "within 1.5 times" in p for p in g.problems)
+
+
+def _plateau():
+    """``step_time`` with one plain group whose last ratio breaks the
+    convergence rule: (the case, its group's convergence key, its points'
+    keys, the runs)."""
+    case = BY_NAME["step_time"]
+    g, pts = next((g, ps) for g, ps in case.groups(case.points()).items() if not ps[0].sens)
+    keys = [case.key(p) for p in pts]
+    runs = {
+        k: [("PASS", None, r, None, "")] * 10
+        for k, r in zip(keys, [5.0, 4.0, 3.0, 400.0], strict=True)
+    }
+    return case, case.converge_key(g), keys, runs
+
+
+def test_a_convergence_row_of_the_kept_points_must_hold_on_every_draw(tmp_path, generator):
+    case, row, keys, runs = _plateau()
+    g = _generate(tmp_path / "a", case, runs)
+    assert [p.split(": ")[0] for p in g.problems] == [row] and "10 of 10 draws" in g.problems[0]
+    # Read over the points the generated table keeps, and those the case does.
+    flipped = {**runs, keys[-1]: [_short()] + runs[keys[-1]][1:]}
+    g = _generate(tmp_path / "b", case, flipped)
+    assert g.problems == [] and g.entries == {keys[-1]: (9, 10, "short")}
+    left_out = dataclasses.replace(case, exclude={keys[-1]: "left out by the case"})
+    g = _generate(tmp_path / "c", left_out, runs)
+    assert g.problems == [] and g.entries == {}
+    # A marked row is known to fail.
+    assert _generate(tmp_path / "d", _marked(case, row), runs).problems == []
+
+
+def test_near_misses_are_read_against_each_runs_own_allowance():
+    """Columns held to 50 beside species to 1e3 (``Point.fracs``)."""
+
+    def pt(runs, passed=True):
+        p = ST.Point("x|1", "a", n=len(runs), passed=len(runs) if passed else 0, k=1e3)
+        p.ratios = [max(s, c) for s, c in runs]
+        p.fracs = [max(s / 1e3, c / 50.0) for s, c in runs]
         return p
 
-    assert (
-        G.kind_1914("pulse_clock[c=12.5]|rtol=1e-12,grid=u4,sens=none", pt("cverr")) == "plain1996"
-    )
-    assert (
-        G.kind_1914("pulse_clock[c=12.5]|rtol=1e-12,grid=u4,sens=kx", pt("cverr")) == "sens_cverr"
-    )
-    assert (
-        G.kind_1914("step_clock[c=1.0]|rtol=1e-12,grid=u4,sens=k0", pt("tol:dX()/dc")) == "moved"
-    )
-    assert (
-        G.kind_1914("step_clock[T0=-49.95]|rtol=1e-12,grid=u4,sens=k0", pt("tol:dX()/dc"))
-        == "short_past"
-    )
-    assert (
-        G.kind_1914("pulse_clock[T0=-49.95]|rtol=1e-10,grid=u4,sens=w", pt("tol:dX()/dw"))
-        == "lost"
-    )
-    assert (
-        G.kind_1914("pulse_clock[T0=-49.95]|rtol=1e-12,grid=u4,sens=w", pt("tol:dX()/dw"))
-        == "moved"
-    )
-    assert G.kind_1914("step_time|rtol=1e-12,grid=u4,sens=k0", pt("timeout")) is None
-    assert G.kind_1914("step_time|rtol=1e-12,grid=u4,sens=k0", pt("tol:X()")) is None
-    assert G._weak("coupling_step[a=1.03,b=0.015]|m") and G._weak(
-        "coupling_step[a=0.97,b=-0.015]|m"
-    )
-    assert not G._weak("coupling_step[a=1.1,b=0.05]|m") and not G._weak("step_clock[a=1.0]|m")
-    key = "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=u31,sens=kx"
-    assert G.kind_1915_2(key, pt("tol:dX()/dw@x")) == "moved"
-    assert (
-        G.kind_1915_2(key.replace("a=1.1,b=0.05", "a=1.01,b=0.005"), pt("tol:dX()/dw@x")) == "weak"
-    )
+    # Past k over 1.5, whatever the median.
+    assert G.near(pt([(700.0, 1.0)] * 10)) == (700.0, 700.0)
+    assert G.near(pt([(650.0, 1.0)] * 10)) is None
+    assert G.near(pt([(1.0, 45.0)] * 10)) == (45.0, 45.0)
+    # Past half of it, from a low median only.
+    assert G.near(pt([(100.0, 1.0)] * 9 + [(600.0, 1.0)])) == (600.0, 100.0)
+    assert G.near(pt([(500.0, 1.0)] * 9 + [(600.0, 1.0)])) is None
+    assert G.near(pt([(100.0, 1.0)] * 9 + [(450.0, 1.0)])) is None
+    assert G.near(pt([(5.0, 5.0)] * 9 + [(5.0, 20.0)])) is None  # 0.4 of 50
+    # The run nearest its own allowance is the one told, not the largest ratio.
+    assert G.near(pt([(600.0, 5.0), (1.0, 45.0)] + [(1.0, 5.0)] * 8)) == (45.0, 5.0)
+    # A mark's: within 1.5 times of the allowance on the other side.
+    assert G.near_mark(pt([(1.0, 70.0)] + [(1.0, 90.0)] * 9, passed=False))
+    assert not G.near_mark(pt([(1.0, 80.0)] * 10, passed=False))
+    assert not G.near_mark(pt([(1.0, 70.0)] * 10))
 
 
-def test_regeneration_refuses_what_it_cannot_read(tmp_path, monkeypatch):
-    a, b, c = _keys(3)
-    runs = {
-        a: [("TIMEOUT", None, None, None, "")] * 3 + [_pass()] * 7,  # no rule names a stall
-        b: [_short()] * 10,  # fails every run by one type, unmarked
-        c: [_pass(5.0)] * 9 + [_pass(900.0)],  # a near miss with no text, outside the band
-    }
-    g = _gen(tmp_path, monkeypatch, runs)
-    assert len(g.problems) == 3
-    assert any("no rule names" in p for p in g.problems)
-    assert any("is not marked" in p for p in g.problems)
-    assert any("near miss with no text" in p for p in g.problems)
+def test_regeneration_refuses_records_that_do_not_fit(tmp_path, generator):
+    case = BY_NAME["min_state"]
+    cases = {case.name: case}
+    assert G.generate({SET: _record(tmp_path / "a", [case], {})}, cases).problems == []
+
+    short = _record(tmp_path / "s", [case], {})
+    f = short / "runs" / "x.jsonl"
+    f.write_text("".join(x + "\n" for x in f.read_text().splitlines() if '"i": 9,' not in x))
+    g = G.generate({SET: short}, cases)
+    assert any("holds 9 runs of it, and the table counts 10" in p for p in g.problems)
+
+    root = _record(tmp_path / "b", [case], {}, set_name="random:7:9")
+    g = G.generate({SET: root}, cases)
+    assert any("holds 'random:7:9'" in p for p in g.problems)
+
+    def edited(name, **head):
+        root = _record(tmp_path / name, [case], {})
+        old = json.loads((root / "record.json").read_text())
+        (root / "record.json").write_text(json.dumps({**old, **head}))
+        runs = root / "runs" / "x.jsonl"
+        runs.write_text(
+            runs.read_text().replace(
+                '"build_id": "b"', f'"build_id": "{head.get("build_id", "b")}"'
+            )
+        )
+        return root
+
+    options = {"sim": {"jacobian": "fd"}, "run": {}}
+    g = G.generate({SET: edited("c", options=options)}, cases)
+    assert any("solver options" in p for p in g.problems)
+    g = G.generate({SET: edited("d", options={"engine": "amici"})}, cases)
+    assert any("ran on the amici engine" in p for p in g.problems)
+    other = edited("e", build_id="other")
+    g = G.generate({SET: _record(tmp_path / "f", [case], {}), "other": other}, cases)
+    assert any("different builds" in p for p in g.problems)
+    assert any("no record of draw set" in p for p in G.generate({}, cases).problems)
 
 
-def test_a_near_misss_text_the_record_does_not_bear_out_is_refused(tmp_path, monkeypatch):
+def test_a_lost_run_is_never_read_as_a_kind(tmp_path, generator):
+    (a,) = _keys(1)
+    runs = {a: [("TIMEOUT", "job", None, None, "the job made no progress")] + [_pass()] * 9}
+    g = _generate(tmp_path, BY_NAME["min_state"], runs)
+    assert g.entries == {} and "lost by their jobs" in g.problems[0]
+    pt = ST.Point(a, "min_state", n=10, passed=9)
+    pt.sigs["lost:job"] = 1
+    I.KINDS["any"] = I.Kind(lambda key: True, lambda sig: True, "any")
+    assert G.kind_of(pt) is None
+
+
+def test_the_rendered_table_reads_back_and_a_change_is_found(tmp_path, generator):
     a, b = _keys(2)
-    runs = {a: [_short()] + [_pass()] * 9}
-    g = _gen(tmp_path, monkeypatch, runs, near_text={a: "came close once", b: "came close once"})
-    assert g.entries["t"] == {a: (9, "short")}
-    assert sum("no near miss" in p for p in g.problems) == 2
-
-
-def test_a_carried_entry_the_record_contradicts_is_refused(tmp_path, monkeypatch):
-    a, b = _keys(2)
-    runs = {a: [_short()] + [_pass()] * 9}
-    g = _gen(
-        tmp_path, monkeypatch, runs, carried={a: (10, "review_short"), b: (10, "review_short")}
-    )
-    assert g.entries["t"][b] == (10, "review_short") and g.source[b] == "carried"
-    assert [p for p in g.problems if a in p] and not [p for p in g.problems if b in p]
-
-
-def _gen_step(tmp_path, monkeypatch, runs, carried=None):
-    sec = dataclasses.replace(_section(), cases=("step_time",))
-    monkeypatch.setattr(G, "I", _input(sec, carried=carried))
-    monkeypatch.setitem(G.KIND_RULES, "t", lambda key, pt: "short")
-    root = _record(tmp_path, [BY_NAME["step_time"]], runs)
-    return G.generate({"random:7:10": root}, {"step_time": BY_NAME["step_time"]})
-
-
-def _fail_marks(case):
-    return {
-        k: [("DIFF", None, 5e3, None, "species 5e3x tol")] * 10
-        for k in case.known
-        if "|converge" not in k
-    }
-
-
-def test_a_mark_that_passes_is_refused(tmp_path, monkeypatch):
-    case = BY_NAME["step_time"]
-    runs = _fail_marks(case)
-    mark = next(iter(runs))
-    runs[mark] = [_pass()] + runs[mark][1:]
-    g = _gen_step(tmp_path, monkeypatch, runs)
-    assert [p for p in g.problems if p.startswith(mark) and "marked, but passed 1" in p]
-
-
-def test_a_carrier_carried_over_another_count_of_runs_is_refused():
-    """A carrier's runs passed must be the record's: one carried over another
-    set's count (545 over a section of 480) is stale."""
-    pt = ST.Point("k", "c", n=480, passed=480)
-    assert G._carried_wrong("k", 480, "carrier_x", pt) is None
-    assert "the record holds 480" in G._carried_wrong("k", 545, "carrier_x", pt)
-    pt.passed = 479
-    assert "failed 1 runs" in G._carried_wrong("k", 480, "carrier_x", pt)
-
-
-def test_a_carrier_is_judged_by_its_own_section_only(tmp_path, monkeypatch):
-    """A section that claims some of a case's points shares the case with its
-    home section; a carrier of the home section's is judged there alone, not
-    by the claiming section, which holds none of its group."""
-    case = BY_NAME["step_time"]
-    group = case.groups(case.points())
-    g, pts = next((g, ps) for g, ps in group.items() if ps[0].sens)
-    runs = _fail_marks(case)
-    for p, srat in zip(pts, [5.0, 4.0, 3.0, 700.0], strict=True):
-        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
-    carrier = case.key(pts[-1])
-    home = dataclasses.replace(_section(), cases=("step_time",))
-    claims = dataclasses.replace(
-        _section(), name="u", cases=(), claims=lambda k: ",sens=none" in k and "|converge" not in k
-    )
-    monkeypatch.setattr(G, "I", _input(home, carried={carrier: (10, "carrier_x")}, more=(claims,)))
-    monkeypatch.setitem(G.KIND_RULES, "t", lambda key, pt: "short")
-    monkeypatch.setitem(G.KIND_RULES, "u", lambda key, pt: "short")
-    root = _record(tmp_path, [case], runs)
-    gen = G.generate({"random:7:10": root}, {"step_time": case})
-    assert G._section_of(carrier) == "t"
-    assert gen.entries["t"][carrier] == (10, "carrier_x")
-    assert not [p for p in gen.problems if p.startswith(carrier)], gen.problems
-
-
-def test_a_point_run_short_must_fail_every_run(monkeypatch):
-    """A point run ``SHORT_RUNS`` times (#2046 part 3's: one that timed out on
-    its first run, each run waiting out its time limit) is read over those
-    runs, and must fail every one; a short point read over the section's full
-    count, or a point the section runs in full read short, is refused."""
-    case = BY_NAME["step_time"]
-    mark = next(k for k in case.known if "|converge" not in k)
-    plain = next(case.key(p) for p in case._product() if case.key(p) not in case.known)
-    sec = dataclasses.replace(_section(), cases=("step_time",))
-    monkeypatch.setattr(G, "I", _input(sec, short=(mark, plain)))
-    monkeypatch.setitem(G.KIND_RULES, "t", lambda key, pt: "short")
-
-    def runs(key, n, passed):
-        pt = ST.Point(key, "step_time", n=n, passed=passed)
-        if n > passed:
-            pt.types[("TIMEOUT", None)] = n - passed
-            pt.sigs["timeout"] = n - passed
-        return pt
-
-    def problems(pts):
-        g = G.Generated()
-        G._section(g, sec, pts, {"step_time": case})
-        return g.problems
-
-    full = {case.key(p): runs(case.key(p), 10, 10) for p in case._product()}
-    got = problems(full | {mark: runs(mark, 3, 0), plain: runs(plain, 3, 1)})
-    assert not [p for p in got if p.startswith(mark)]
-    assert [p for p in got if p.startswith(f"{plain}: run 3 times") and "passed 1" in p]
-    got = problems(full | {mark: runs(mark, 10, 0), plain: runs(plain, 3, 0)})
-    assert [
-        p for p in got if p.startswith(f"{mark}: the record holds 10 runs of it, the section 3")
-    ]
-    other = next(k for k in full if k not in (mark, plain))
-    got = problems(full | {mark: runs(mark, 3, 0), other: runs(other, 3, 0)})
-    assert [
-        p for p in got if p.startswith(f"{other}: the record holds 3 runs of it, the section 10")
-    ]
-
-
-def test_a_carrier_must_carry_its_group_across_the_rule(tmp_path, monkeypatch):
-    case = BY_NAME["step_time"]
-    group = case.groups(case.points())
-    g, pts = next((g, ps) for g, ps in group.items() if not ps[0].sens)
-    runs = _fail_marks(case)
-    for p, srat in zip(pts, [5.0, 4.0, 3.0, 700.0], strict=True):
-        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
-    carrier = case.key(pts[-1])
-    gen = _gen_step(tmp_path / "a", monkeypatch, runs, carried={carrier: (10, "carrier_x")})
-    assert gen.entries["t"][carrier] == (10, "carrier_x") and gen.problems == []
-    # Without the carrier left out, its row fails on every draw.
-    gen = _gen_step(tmp_path / "b", monkeypatch, runs)
-    assert any(
-        p.startswith(case.converge_key(g)) and "fails on 10 of 10" in p for p in gen.problems
-    )
-    # A carrier whose own row would hold is refused, whatever another row does.
-    other_g, other = next((h, ps) for h, ps in group.items() if h != g and not ps[0].sens)
-    for p, srat in zip(other, [5.0, 4.0, 3.0, 700.0], strict=True):
-        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
-    calm = dict(runs) | {carrier: [("PASS", None, 2.0, None, "")] * 10}
-    gen = _gen_step(tmp_path / "c", monkeypatch, calm, carried={carrier: (10, "carrier_x")})
-    assert any(p.startswith(carrier) and "holds with it kept" in p for p in gen.problems)
-
-
-def test_the_rendered_table_reads_back_as_written(tmp_path, monkeypatch):
-    a, b = _keys(2)
-    runs = {a: [_short()] * 4 + [_pass()] * 6}
-    g = _gen(tmp_path, monkeypatch, runs, carried={b: (10, "review_short")})
+    runs = {a: [_short()] * 4 + [_pass()] * 6, b: [_pass(5.0)] * 9 + [_pass(900.0)]}
+    g = _generate(tmp_path, BY_NAME["min_state"], runs)
     ns: dict = {}
     exec(compile(G.render(g), "<t>", "exec"), ns)  # noqa: S102 - the generator's own text
-    assert ns["FLIPS"] == {a: (6, "short"), b: (10, "review_short")}
-    assert ns["RUNS"] == 10 and ns["WHY"] == {"short": "its row came back short"}
-    assert set(ns["for_case"]("min_state")) == {a, b}
+    assert ns["WHY"] == {"short": "its row came short"} and ns["FLIPS"] == g.entries
+    table = types.SimpleNamespace(**ns)
+    assert G.check(g, table) == []
+    table.FLIPS = {**table.FLIPS, a: (5, 10, "short")}
+    table.WHY = {"short": "another"}
+    assert [d.split(":")[0] for d in G.check(g, table)] == ["WHY['short']", f"FLIPS[{a!r}]"]
 
 
-def test_the_input_describes_the_committed_table():
-    """``_flips_input.py`` and the committed ``_flips.py`` say the same: the
-    table rendered from the committed entries means what it does."""
-    g = G.Generated()
-    for sec in I.SECTIONS:
-        g.entries[sec.name] = {}
-        g.why[sec.name] = {}
-    every = {n: getattr(_flips, n) for n in dict.fromkeys(s.flips_name for s in I.SECTIONS)}
-    for k, v in {k: v for d in every.values() for k, v in d.items()}.items():
-        g.entries[G._section_of(k)][k] = v  # a section's claims included
-    generated_why = set(_flips.WHY) - {w for s in I.SECTIONS for w in s.why}
-    for w in generated_why:
-        assert w.startswith(("near_", "nearmark_")) or G.MIXED in w, w
-        if G.MIXED in w:
-            assert _flips.WHY[w] == G.mixed_why(
-                w, {k: v for sec in I.SECTIONS for k, v in sec.why.items()}
-            )
-        user = next(k for k, (_, kind, _) in _flips.ALL.items() if kind == w)
-        g.why[G._section_of(user)][w] = _flips.WHY[w]
-    assert G.check(G.render(g)) == []
-    for k, v in I.CARRIED.items():
-        assert _flips.ALL[k][:2] == v, k
-    for k, text in I.NEAR_TEXT.items():
-        assert _flips.ALL[k][1] == text, k
+def test_the_committed_table_agrees_with_what_it_was_written_from():
+    assert _flips.FLIPS
+    for key, (passed, runs, why) in _flips.FLIPS.items():
+        case = key.split("|", 1)[0].split("[", 1)[0]
+        assert runs == I.runs_of(case) and 0 <= passed <= runs, key
+        reason = BY_NAME[case].exclude[key]
+        if why in I.KINDS:
+            assert passed < runs and I.KINDS[why].points(key), key
+            assert _flips.WHY[why] == I.KINDS[why].why and reason.endswith(I.KINDS[why].why)
+        else:
+            assert passed == runs and "times its tolerance" in why, key
+        assert (f"passed {passed} of {runs}" in reason) == (0 < passed < runs), key
+    assert set(_flips.WHY) == {w for _, _, w in _flips.FLIPS.values()} & set(I.KINDS)
 
 
-def test_check_finds_a_changed_count():
-    text = Path(_flips.__file__).read_text()
-    key = next(iter(_flips.FLIPS))
-    passed, kind = _flips.FLIPS[key]
-    changed = (
-        text
-        + f"\nFLIPS[{key!r}] = ({passed - 1}, {kind!r})\nALL[{key!r}] = ({passed - 1}, {kind!r}, RUNS)\n"
-    )
-    assert G.check(text) == []
-    diffs = G.check(changed)
-    assert any(d.startswith(f"FLIPS[{key!r}]") for d in diffs)
-    assert any(d.startswith("for_case(") for d in diffs)
+def test_each_set_holds_the_runs_the_table_counts_over():
+    assert {name: len(D.draw_set(name)) for name in I.RUNS} == I.RUNS
+    assert set(BY_NAME) >= I.CASES_1914
+    assert I.set_of("step_time") == "runs1914_1915" and I.set_of("clock_step") == "runs1915"
+    assert set(BY_NAME) >= set(I.FEW_RUNS)
+    assert I.runs_of("step_time") == 545 and I.runs_of("clock_step") == 480
+    assert I.runs_of("many_switches_3000") == 24
+
+
+def test_a_record_of_the_table_runs_the_draws_the_table_counts():
+    import discontinuity_draws as CLI
+
+    def parts(cases, draws=None):
+        args = types.SimpleNamespace(cases=cases, draws=draws, chunk=24)
+        names = ("clock_step", "many_switches_3000")
+        rows = D.select([BY_NAME[n] for n in names], "all")
+        return {
+            row[0].name: (len(indices), indices[-1:], chunk)
+            for part, indices, chunk in CLI._by_draws(args, rows, 480)
+            for row in part.values()
+        }
+
+    every = (480, [479], 24)
+    assert parts("table") == {"clock_step": every, "many_switches_3000": (24, [23], 2)}
+    assert parts("clock_step,many_switches_3000") == dict.fromkeys(parts("table"), every)
+    assert parts("table", "20:40")["many_switches_3000"] == (4, [23], 2)
+    assert parts("table", "24:48")["many_switches_3000"] == (0, [], 2)
+
+
+def test_each_kind_covers_its_own_failures_only():
+    def kind(key, *sigs):
+        pt = _pt(key, 3, 10)
+        pt.sigs.clear()
+        pt.sigs.update(sigs)
+        return G.kind_of(pt)
+
+    log, sens = "log_surface[kd=0.4]|rtol=1e-12,grid=u4,sens=", "kd+x0"
+    assert kind(log + sens, "stall", "EXCEPTION:SimulationError") == "log_code"
+    assert kind(log + sens, "stall", "tol:dX()/dkd") is None  # an answer, and a wrong one
+    assert kind(log + "none", "stall") is None
+    assert kind("guard_pow|rtol=1e-12,grid=u4,sens=kd+x0", "stall") is None
+    onset = "counter_onset_sbml|rtol=1e-06,grid=u11,sens=on"
+    assert kind(onset, "tol:dX/don@x") == "onset_ulp"
+    assert kind(onset, "tol:X") is None
+    gauss = "gauss_clock[T0=-49.95]|rtol={},grid=u31,sens=kx+w"
+    assert kind(gauss.format("1e-12"), "tol:dX()/dw", "tol:dY()/dw@x") == "gauss_floor"
+    assert kind(gauss.format("1e-10"), "tol:dX()/dw") is None
+    assert kind(gauss.format("1e-12"), "tol:dX()/dw", "short_row") is None
+
+
+def test_a_flip_selection_is_the_cases_flips():
+    case = BY_NAME["log_surface"]
+    chosen = {case.key(p) for _, _, ps in D.select([case], "flips").values() for p in ps}
+    assert chosen and chosen == {k for k in _flips.FLIPS if k.startswith("log_surface")}
 
 
 # ── The command line ────────────────────────────────────────────────────────
@@ -1030,7 +964,7 @@ def test_a_lost_line_never_lands_on_a_line_its_job_left_unfinished(tmp_path):
 
 
 def test_a_draw_keeps_the_points_the_sweep_leaves_out():
-    case = BY_NAME["pulse_clock"]
+    case = BY_NAME["log_surface"]
     assert case.exclude
     assert len(D.drawn(case, 1e-12).points()) == len(case._product()) > len(case.points())
 
@@ -1190,194 +1124,6 @@ def test_a_convergence_row_is_judged_only_at_draws_that_ran_its_whole_group(tmp_
 # ── More of the generator ───────────────────────────────────────────────────
 
 
-def _band_section():
-    return dataclasses.replace(_section(band=True), cases=("step_time",))
-
-
-def _gen_case(tmp_path, monkeypatch, runs, case="step_time", band=True, carried=None, rule=None):
-    sec = dataclasses.replace(_section(band=band), cases=(case,))
-    monkeypatch.setattr(G, "I", _input(sec, carried=carried))
-    monkeypatch.setitem(G.KIND_RULES, "t", rule or (lambda key, pt: "moved"))
-    root = _record(tmp_path, [BY_NAME[case]], runs)
-    return G.generate({"random:7:10": root}, {case: BY_NAME[case]})
-
-
-def test_a_mark_must_fail_as_one_type_and_outside_the_band(tmp_path, monkeypatch):
-    case = BY_NAME["step_time"]
-    runs = _fail_marks(case)
-    two, near = list(runs)[:2]
-    runs[two] = [("TIMEOUT", None, None, None, "")] + runs[two][1:]
-    runs[near] = [("DIFF", None, 1200.0, None, "species 1.2e3x tol")] + runs[near][1:]
-    g = _gen_case(tmp_path, monkeypatch, runs)
-    assert any(p.startswith(two) and "failed as" in p for p in g.problems)
-    assert any(p.startswith(near) and "within 1.5 times" in p for p in g.problems)
-
-
-def test_a_near_mark_is_measured_and_named_by_its_failure(tmp_path, monkeypatch):
-    case = BY_NAME["step_time"]
-    runs = _fail_marks(case)
-    k = next(case.key(p) for p in case.points() if case.key(p) not in case.known)
-    runs[k] = [("DIFF", None, 1300.0, None, "worst dX()/dc at t=1: 2 vs 1, 1.3e3x tol")] + [
-        ("DIFF", None, 4000.0, None, "worst dX()/dc at t=1: 2 vs 1, 4e3x tol")
-    ] * 9
-    g = _gen_case(tmp_path, monkeypatch, runs)
-    assert g.entries["t"][k] == (0, "nearmark_moved_1300")
-    assert (
-        "as little as 1300 times its tolerance against a median of 4000"
-        in g.why["t"]["nearmark_moved_1300"]
-    )
-
-
-def test_carried_entries_the_record_contradicts_each_way(tmp_path, monkeypatch):
-    a, b, c = _keys(3)
-    runs = {a: [_pass()] * 10, b: [_short()] * 10, c: [_short()] + [_pass()] * 9}
-    carried = {a: (0, "review_pass_weak"), b: (10, "carrier_x"), c: (5, "review_short")}
-    g = _gen(tmp_path, monkeypatch, runs, carried=carried)
-    assert any(p.startswith(a) and "failing every run" in p for p in g.problems)
-    assert any(p.startswith(b) and "a carrier, but failed" in p for p in g.problems)
-    assert any(p.startswith(c) and "a record measures" in p for p in g.problems)
-
-
-def test_a_marked_convergence_row_is_not_refused(tmp_path, monkeypatch):
-    case = BY_NAME["step_time"]
-    group = case.groups(case.points())
-    g, pts = next((g, ps) for g, ps in group.items() if not ps[0].sens)
-    runs = _fail_marks(case)
-    for p, srat in zip(pts, [5.0, 4.0, 3.0, 700.0], strict=True):
-        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
-    from _case import Known
-
-    marked = dataclasses.replace(
-        case, known={**case.known, case.converge_key(g): Known(1, reason="x")}
-    )
-    sec = dataclasses.replace(_section(), cases=("step_time",))
-    monkeypatch.setattr(G, "I", _input(sec))
-    monkeypatch.setitem(G.KIND_RULES, "t", lambda key, pt: "moved")
-    root = _record(tmp_path, [marked], runs)
-    gen = G.generate({"random:7:10": root}, {"step_time": marked})
-    assert not [p for p in gen.problems if "convergence row" in p]
-
-
-def test_regeneration_refuses_records_that_do_not_fit(tmp_path, monkeypatch):
-    g = _gen(tmp_path / "a", monkeypatch, {})
-    assert g.problems == []
-    short = _record(tmp_path / "s", [BY_NAME["min_state"]], {})
-    f = short / "runs" / "x.jsonl"
-    f.write_text("".join(x + "\n" for x in f.read_text().splitlines() if '"i": 9,' not in x))
-    gen = G.generate({"random:7:10": short}, {"min_state": BY_NAME["min_state"]})
-    assert any("holds 9 runs of it, the section 10" in p for p in gen.problems)
-    root = _record(tmp_path / "b", [BY_NAME["min_state"]], {}, set_name="random:7:9")
-    gen = G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
-    assert any("holds 'random:7:9'" in p for p in gen.problems)
-    root = _record(tmp_path / "c", [BY_NAME["min_state"]], {})
-    head = json.loads((root / "record.json").read_text())
-    head["options"] = {"sim": {"jacobian": "fd"}, "run": {}}
-    (root / "record.json").write_text(json.dumps(head))
-    gen = G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
-    assert any("solver options" in p for p in gen.problems)
-    root2 = _record(tmp_path / "d", [BY_NAME["min_state"]], {})
-    head = json.loads((root2 / "record.json").read_text())
-    head["build_id"] = "other"
-    (root2 / "record.json").write_text(json.dumps(head))
-    for line_file in (root2 / "runs").glob("*.jsonl"):
-        line_file.write_text(
-            line_file.read_text().replace('"build_id": "b"', '"build_id": "other"')
-        )
-    gen = G.generate({"random:7:10": root, "other": root2}, {"min_state": BY_NAME["min_state"]})
-    assert any("different builds" in p for p in gen.problems)
-
-
-def test_a_lost_run_is_never_read_as_a_kind(tmp_path, monkeypatch):
-    (a,) = _keys(1)
-    runs = {a: [("TIMEOUT", "job", None, None, "the job made no progress")] + [_pass()] * 9}
-    g = _gen(tmp_path, monkeypatch, runs)
-    assert any(p.startswith(a) and "lost by their jobs" in p for p in g.problems)
-    pt = ST.Point(a, "min_state", n=10, passed=9)
-    pt.sigs["lost:job"] = 1
-    for rule in G.KIND_RULES.values():
-        assert rule(a, pt) is None
-
-
-def test_part_rules_hold_each_kind_to_its_failure():
-    def pt(key, sigs, passed=5, types=None):
-        p = ST.Point(key, _case(key), n=10, passed=passed)
-        p.sigs.update(sigs)
-        for t in types or [("DIFF", None)]:
-            p.types[t] += 1
-        return p
-
-    def _case(key):
-        return key.split("|", 1)[0].split("[", 1)[0]
-
-    k1 = "event_clock_reset[w=4.0]|rtol=1e-12,grid=u31,sens=kx+kc+c+w+tau"
-    assert G.kind_1915_1(k1, pt(k1, {"tol:dX()/dkc@x": 3})) == "short_edge"
-    k2 = "event_clock_reset|rtol=1e-10,grid=u4,sens=kx+kc+c+w+tau"
-    assert G.kind_1915_1(k2, pt(k2, {"tol:dX()/dw": 3})) == "residue"
-    assert G.kind_1915_1(k2, pt(k2, {"tol:X()": 3})) == "located"
-    assert G.kind_1915_1(k2, pt(k2, {"short_row": 3})) == "short"
-    assert G.kind_1915_1(k2, pt(k2, {"timeout": 3})) is None
-    k3 = "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=u31,sens=k0+k1+k_clock+c"
-    assert G.kind_1915_2(k3, pt(k3, {"tol:dX()/dk_clock": 3})) == "k_clock"
-    assert G.kind_1915_2(k3, pt(k3, {"timeout": 3})) == "weak"
-    two = [("TIMEOUT", None), ("EXCEPTION", "solver")]
-    assert (
-        G.kind_1915_2(k3, pt(k3, {"timeout": 5, "stall": 5}, passed=0, types=two)) == "weak_type"
-    )
-    strong = k3.replace("a=0.97,b=-0.015", "a=1.1,b=0.05")
-    assert (
-        G.kind_1915_2(strong, pt(strong, {"timeout": 5, "conv": 5}, passed=0, types=two)) is None
-    )
-    k4 = "slide_time[b=8.0]|rtol=1e-12,grid=u31,sens=none"
-    assert G.kind_1915_3(k4, pt(k4, {"conv": 3})) == "time_slide"
-    assert G.kind_1915_3(k4, pt(k4, {"tol:X()": 3})) is None
-    k5 = "slide_exit|rtol=1e-12,grid=u31,sens=none"
-    assert G.kind_1915_3(k5, pt(k5, {"tol:X()": 3})) == "exit_offset"
-    k6 = "slide_exit[p2=0.02]|rtol=1e-10,grid=u31,sens=p1+p2+cY+k"
-    assert G.kind_1915_3(k6, pt(k6, {"conv": 3})) == "refusal_conv"
-    k7 = "parked_event_onto[q=1.0]|rtol=1e-12,grid=u4,sens=none"
-    assert (
-        G.kind_1915_3(
-            k7,
-            pt(
-                k7,
-                {"tol:Y()": 9, "conv": 1},
-                passed=0,
-                types=[("DIFF", None), ("EXCEPTION", "solver")],
-            ),
-        )
-        == "onto_type"
-    )
-    assert G.kind_1915_3(k7, pt(k7, {"tol:Y()": 3})) == "onto_short"
-    assert G.kind_1915_3(k5, pt(k5, {"conv": 1})) == "exit_conv"
-    k9 = "slide_time[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none"
-    assert G.kind_1915_3(k9, pt(k9, {"conv": 4, "tol:X()": 4})) == "time_slide_exit"
-    assert G.kind_1915_3(k9, pt(k9, {"conv": 4, "tol:dX()/dk": 4})) is None
-    err = [("DIFF", None), ("EXCEPTION", "solver")]
-    assert (
-        G.kind_1915_3(k7, pt(k7, {"tol:Y()": 9, "cverr": 1}, passed=0, types=err)) == "onto_type"
-    )
-    assert G.kind_1915_3(k7, pt(k7, {"tol:dY()/dq": 9, "cverr": 1}, passed=0, types=err)) is None
-    k8 = "slide_curved|rtol=1e-12,grid=u4,sens=none"
-    assert (
-        G.kind_1915_3(k8, pt(k8, {"timeout": 5, "conv": 5}, passed=0, types=two)) == "chatter_type"
-    )
-
-
-def test_every_kind_override_names_its_kind_and_what_its_runs_showed():
-    kinds = {w for sec in I.SECTIONS for w in sec.why}
-    for key, (kind, why) in I.KIND_OVERRIDES.items():
-        assert kind in kinds and len(why) > 30, key
-        assert _flips.ALL[key][1] == kind, key
-        assert key not in I.CARRIED and key not in I.NEAR_TEXT
-
-
-def test_check_reads_the_kinds_texts_too():
-    text = Path(_flips.__file__).read_text()
-    kind = next(iter(_flips.WHY))
-    changed = text + f"\nWHY[{kind!r}] = 'another text'\n"
-    assert any(d.startswith(f"WHY[{kind!r}]") for d in G.check(changed))
-
-
 # ── Review round 2 ──────────────────────────────────────────────────────────
 
 
@@ -1395,14 +1141,6 @@ def test_a_dead_job_has_its_draw_recorded_as_lost(tmp_path):
     )
     assert out == {"ran": 2, "lost": 2, "seconds": out["seconds"]}
     assert {x["lost"] for x in D.read_lines(root)} == {"dead"}
-
-
-def test_a_flip_selection_is_the_cases_flips():
-    case = BY_NAME["coupling_step"]
-    chosen = {case.key(p) for _, _, ps in D.select([case], "flips").values() for p in ps}
-    assert chosen == {
-        k for k in _flips.ALL if k.split("|", 1)[0].split("[", 1)[0] == "coupling_step"
-    }
 
 
 def test_options_reach_a_steady_states_simulator(monkeypatch):
@@ -1442,615 +1180,4 @@ def test_a_convergence_row_reads_no_ratio_from_a_run_that_raised(tmp_path):
     assert stats[case.converge_key(g)].outcomes == {"PASS": 10}
 
 
-def test_the_convergence_check_leaves_out_what_the_case_itself_excludes(tmp_path, monkeypatch):
-    case = BY_NAME["step_time"]
-    group = case.groups(case.points())
-    g, pts = next((g, ps) for g, ps in group.items() if not ps[0].sens)
-    runs = _fail_marks(case)
-    for p, srat in zip(pts, [5.0, 4.0, 3.0, 700.0], strict=True):
-        runs[case.key(p)] = [("PASS", None, srat, None, "")] * 10
-    left_out = dataclasses.replace(case, exclude={case.key(pts[-1]): "left out by the case"})
-    sec = dataclasses.replace(_section(), cases=("step_time",))
-    monkeypatch.setattr(G, "I", _input(sec))
-    monkeypatch.setitem(G.KIND_RULES, "t", lambda key, pt: "moved")
-    root = _record(tmp_path, [left_out], runs)
-    gen = G.generate({"random:7:10": root}, {"step_time": left_out})
-    assert not [p for p in gen.problems if "convergence row" in p]
-
-
-def test_part_rules_refuse_failures_their_texts_do_not_name():
-    def pt(key, sigs, passed=5, types=None):
-        p = ST.Point(key, "x", n=10, passed=passed)
-        p.sigs.update(sigs)
-        for t in types or [("DIFF", None)]:
-            p.types[t] += 1
-        return p
-
-    k1 = "slide_species[c=-0.1,k=0.04]|rtol=1e-12,grid=u4,sens=none"
-    assert G.kind_1915_3(k1, pt(k1, {"conv": 2})) == "slide_end_conv"
-    assert G.kind_1915_3(k1, pt(k1, {"tol:X()": 2})) is None
-    k2 = "slide_exit[p2=0.02]|rtol=1e-10,grid=u31,sens=p1+p2+cY+k"
-    assert G.kind_1915_3(k2, pt(k2, {"tol:dX()/dk": 2})) is None
-    k3 = "slide_curved|rtol=1e-12,grid=u4,sens=none"
-    two = [("TIMEOUT", None), ("DIFF", None)]
-    assert G.kind_1915_3(k3, pt(k3, {"timeout": 5, "tol:X()": 5}, passed=0, types=two)) is None
-    k4 = "coupling_step[a=0.97,b=-0.015]|rtol=1e-12,grid=u31,sens=k0+k1+k_clock+c"
-    stall_short = [("EXCEPTION", "SimulationError"), ("DIFF", None)]
-    assert (
-        G.kind_1915_2(k4, pt(k4, {"stall": 9, "short_row": 1}, passed=0, types=stall_short))
-        == "weak_type"
-    )
-    assert G.kind_1915_2(k4, pt(k4, {"stall": 9, "conv": 1}, passed=0, types=stall_short)) is None
-
-
-def test_a_near_mark_says_how_many_of_its_runs_its_ratio_judged(tmp_path, monkeypatch):
-    case = BY_NAME["step_time"]
-    runs = _fail_marks(case)
-    k = next(case.key(p) for p in case.points() if case.key(p) not in case.known)
-    runs[k] = [_short()] * 6 + [
-        ("DIFF", None, 1300.0, None, "worst dX()/dc at t=1: 2 vs 1, 1e3x tol")
-    ] * 4
-    gen = _gen_case(
-        tmp_path,
-        monkeypatch,
-        runs,
-        rule=lambda key, pt: "moved" if "short_row" not in pt.sigs else "short",
-    )
-    assert gen.entries["t"][k] == (0, "nearmark_moved_1300")
-    text = gen.why["t"]["nearmark_moved_1300"]
-    assert "4 of them with #1998's moved state" in text and "over those 4" in text
-
-
-def test_a_point_whose_runs_failed_two_ways_is_named_for_both():
-    def pt(key, sigs):
-        p = ST.Point(key, "x", n=10, passed=4)
-        p.sigs.update(sigs)
-        p.types[("DIFF", None)] = sum(sigs.values())
-        return p
-
-    key = "coupling_triangle[a=1.1,b=0.05]|rtol=1e-12,grid=aligned31,sens=kx"
-    assert G.kind_1915_2(key, pt(key, {"tol:dX()/dw@x": 5, "short_row": 1})) == "moved+short"
-    assert G.kind_1915_2(key, pt(key, {"tol:dX()/dw@x": 1, "short_row": 5})) == "short+moved"
-    assert G.kind_1915_2(key, pt(key, {"short_row": 6})) == "short"
-    why = {
-        "short": "on the runs that failed, its row came back short",
-        "moved": "on the runs that failed, a moved state",
-    }
-    assert G.mixed_why("moved+short", why) == (
-        "on most of the runs that failed, a moved state; on the others, its row came back short"
-    )
-    assert G.mixed_why("moved+lost", why) is None
-    assert G.mixed_why("moved+short", {**why, "short": "passed all, but"}) is None
-
-
-def test_a_mixed_kind_gets_its_joined_text_in_the_table(tmp_path, monkeypatch):
-    a, b = _keys(2)
-    runs = {
-        a: [_short()] * 3
-        + [("DIFF", None, 2e3, None, "worst dX()/dk at t=1: 2 vs 1, 2e3x tol")]
-        + [_pass()] * 6
-    }
-    sec = dataclasses.replace(
-        _section(),
-        why={
-            "short": "on the runs that failed, its row came back short",
-            "moved": "on the runs that failed, a moved state",
-        },
-    )
-    monkeypatch.setattr(G, "I", _input(sec))
-    monkeypatch.setitem(
-        G.KIND_RULES,
-        "t",
-        lambda key, pt: G._most(pt, lambda s: "short" if s == "short_row" else "moved"),
-    )
-    root = _record(tmp_path, [BY_NAME["min_state"]], runs)
-    g = G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
-    assert g.problems == [] and g.entries["t"] == {a: (6, "short+moved")}
-    assert g.why["t"]["short+moved"].startswith(
-        "on most of the runs that failed, its row came back short; on the others, a moved"
-    )
-
-
-def test_most_names_every_kind_by_its_runs_and_refuses_what_it_cannot():
-    def pt(sigs):
-        p = ST.Point("x|1", "x", n=20, passed=0)
-        p.sigs.update(sigs)
-        return p
-
-    def run(s):
-        return {"short_row": "short", "tol:dX/dw": "moved", "tol:dY/dw": "moved"}.get(s)
-
-    # A kind spread over two signatures is summed: 3 + 3 moved runs beat 5 short.
-    assert G._most(pt({"tol:dX/dw": 3, "tol:dY/dw": 3, "short_row": 5}), run) == "moved+short"
-    # A run no rule names leaves the point unnamed, beside named ones too.
-    assert G._most(pt({"short_row": 5, "timeout": 1}), run) is None
-    # A tie names no kind as most.
-    assert G._most(pt({"short_row": 3, "tol:dX/dw": 3}), run) is None
-    assert G._most(pt({}), run) is None
-
-
-def test_a_mixed_kind_no_text_joins_is_a_problem(tmp_path, monkeypatch):
-    (a,) = _keys(1)
-    runs = {a: [_short()] * 3 + [("TIMEOUT", None, None, None, "")] + [_pass()] * 6}
-    sec = dataclasses.replace(
-        _section(),
-        why={"short": "on the runs that failed, its row came back short", "stall": "a stall"},
-    )
-    monkeypatch.setattr(G, "I", _input(sec))
-    monkeypatch.setitem(
-        G.KIND_RULES,
-        "t",
-        lambda key, pt: G._most(pt, lambda s: "short" if s == "short_row" else "stall"),
-    )
-    root = _record(tmp_path, [BY_NAME["min_state"]], runs)
-    g = G.generate({"random:7:10": root}, {"min_state": BY_NAME["min_state"]})
-    assert a not in g.entries["t"]
-    assert any(p.startswith(a) and "which no text joins" in p for p in g.problems)
-
-
 # ── #2037: #1912's and #1913's cases ────────────────────────────────────────
-
-
-def _pt12(key, sigs, passed=5, types=None):
-    p = ST.Point(key, key.split("|", 1)[0].split("[", 1)[0], n=10, passed=passed)
-    p.sigs.update(sigs)
-    for t in types or [("DIFF", None)]:
-        p.types[t] += 1
-    return p
-
-
-def test_1912s_rule_names_clock_steps_kinds_by_tolerance_and_grid():
-    k10 = "clock_step[a=2.5,b=0.5]|rtol=1e-10,grid=aligned31,sens=kx+k_clock+c"
-    u10 = k10.replace("aligned31", "u31")
-    u4 = k10.replace("aligned31", "u4")
-    k12 = k10.replace("1e-10", "1e-12")
-    rule = G.KIND_RULES["1912"]
-    assert rule is G.kind_1912
-    assert G.kind_1912(k10, _pt12(k10, {"short_row": 3})) == "short"
-    assert G.kind_1912(k10, _pt12(k10, {"late_row": 3})) == "short"
-    # A column off past the crossing is #1984's lost jump where the grid's
-    # check catches a short row, and either where a uniform grid's does not.
-    assert G.kind_1912(k10, _pt12(k10, {"tol:dX()/dc": 3})) == "lost1984"
-    assert G.kind_1912(k10, _pt12(k10, {"tol:dX()/dk_clock@x": 3})) == "lost1984"
-    assert G.kind_1912(u10, _pt12(u10, {"tol:dX()/dc": 3})) == "lost1984_or_short"
-    assert G.kind_1912(u4, _pt12(u4, {"tol:dX()/dc": 3})) == "lost1984_or_short"
-    # At rtol 1e-12 the k_clock column is #1985's; another column is not.
-    assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dk_clock@x": 3})) == "k_clock"
-    assert G.kind_1912(k12, _pt12(k12, {"tol:dY()/dk_clock": 3})) == "k_clock"
-    # On the uniform grid a k_clock column off the crossing's row may be a row a
-    # few ulps short holding it past (#1799); at the crossing it is #1985's.
-    u12 = u10.replace("1e-10", "1e-12")
-    assert G.kind_1912(u12, _pt12(u12, {"tol:dX()/dk_clock": 3})) == "k_clock_or_short"
-    assert G.kind_1912(u12, _pt12(u12, {"tol:dX()/dk_clock@x": 3})) == "k_clock"
-    assert G.kind_1912(u12, _pt12(u12, {"tol:dX()/dc": 3})) == "c_floor"
-    # Its c column there is the same floor, not a lost jump; another, nothing.
-    assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dc@x": 3})) == "c_floor"
-    assert G.kind_1912(k12, _pt12(k12, {"tol:dY()/dc": 3})) == "c_floor"
-    assert G.kind_1912(k12, _pt12(k12, {"tol:dX()/dkx": 3})) is None
-    # A c column past the floor's size is no floor: left for a hand read.
-    big = _pt12(k12, {"tol:dX()/dc@x": 3})
-    big.ratios = [150.0, 2.7e10]
-    assert G.kind_1912(k12, big) is None
-    big.ratios = [150.0, 190.9]
-    assert G.kind_1912(k12, big) == "c_floor"
-    assert G.kind_1912(k12, _pt12(k12, {"short_row": 5, "tol:dX()/dk_clock@x": 2})) == (
-        "short+k_clock"
-    )
-    assert G.kind_1912(k12, _pt12(k12, {"short_row": 2, "tol:dX()/dk_clock@x": 5})) == (
-        "k_clock+short"
-    )
-    # A failure no text names is left unnamed: a finding, not an entry.
-    assert G.kind_1912(k10, _pt12(k10, {"tol:X()": 3})) is None
-    assert G.kind_1912(k10, _pt12(k10, {"cverr": 3})) is None
-    assert G.kind_1912(k10, _pt12(k10, {"lost:job": 1, "short_row": 3})) is None
-
-
-def test_1912s_rule_names_the_weak_clocks_kinds_by_case():
-    step = "clock_step_weak[a=3.0,b=0.08]|rtol=1e-06,grid=u4,sens=kx+k_clock"
-    saw = step.replace("clock_step_weak", "clock_sawtooth_weak")
-    tri = step.replace("clock_step_weak", "clock_triangle_weak")
-    plain = "clock_sawtooth_weak[a=3.0,b=0.001]|rtol=1e-09,grid=u4,sens=none"
-    assert G.kind_1912(step, _pt12(step, {"tol:dX()/dk_clock": 3})) == "weak_twice"
-    assert G.kind_1912(saw, _pt12(saw, {"tol:dY()/dk_clock": 3})) == "weak_cols"
-    # The triangle's columns are not known to go wrong: unnamed.
-    assert G.kind_1912(tri, _pt12(tri, {"tol:dX()/dk_clock": 3})) is None
-    # Only the k_clock column is named.
-    assert G.kind_1912(saw, _pt12(saw, {"tol:dX()/dkx": 3})) is None
-    for sig in ("timeout", "stall", "cverr", "conv"):
-        assert G.kind_1912(tri, _pt12(tri, {sig: 3})) == "weak_stall"
-    assert G.kind_1912(saw, _pt12(saw, {"timeout": 2, "tol:dX()/dk_clock": 5})) == (
-        "weak_cols+weak_stall"
-    )
-    assert G.kind_1912(plain, _pt12(plain, {"tol:Y()": 3})) == "weak_plain"
-    # A species off in a run with columns is not the plain run's kind.
-    assert G.kind_1912(saw, _pt12(saw, {"tol:Y()": 3})) is None
-    assert G.kind_1912(plain, _pt12(plain, {"short_row": 3})) is None
-
-
-def test_1912s_rule_names_no_kind_in_the_other_cases():
-    for c in ("time_window", "decay_bend", "event_row_short", "clock_sawtooth_literal"):
-        key = f"{c}|rtol=1e-10,grid=u4,sens=none"
-        for sig in ("short_row", "tol:X()", "timeout", "tol:dX()/dk_clock"):
-            assert G.kind_1912(key, _pt12(key, {sig: 3})) is None, (c, sig)
-
-
-def test_1912s_section_is_measured_on_1915s_runs_with_its_texts():
-    sec = next(s for s in I.SECTIONS if s.name == "1912")
-    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
-    assert sec.flips_name == "FLIPS_1912"
-    covered = {c for s in I.SECTIONS for c in s.cases}
-    assert covered == set(BY_NAME), set(BY_NAME) - covered
-    assert sum(len(s.cases) for s in I.SECTIONS) == len(BY_NAME)
-    assert len(sec.cases) == 24
-    why = {k: v for s in I.SECTIONS for k, v in s.why.items()}
-    for kind in ("short", "k_clock", *sec.why):
-        assert why[kind].startswith(G.ON_FAILED), kind
-    for kind in ("weak_twice", "weak_cols", "weak_stall", "weak_plain"):
-        assert "#1779" in sec.why[kind], kind
-    for kind in ("weak_twice", "weak_cols"):
-        assert "with no error" in sec.why[kind], kind
-
-
-def test_2046s_section_is_measured_on_1915s_runs_in_a_dict_of_its_own():
-    """#2046's part 1: the contract's gap cases, on #1915's 480 runs, band
-    included, their flips in ``FLIPS_2046`` and through it in ``ALL``."""
-    sec = next(s for s in I.SECTIONS if s.name == "2046-1")
-    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
-    assert sec.flips_name == "FLIPS_2046"
-    from _cases import gap
-
-    assert set(sec.cases) == {c.name for c in gap.CASES}
-    for k in _flips.FLIPS_2046:
-        assert _flips.ALL[k][2] == _flips.RUNS_1915, k
-
-
-def test_2046s_part_2_is_measured_on_1915s_runs_in_a_dict_of_its_own():
-    """#2046's part 2: its eleven cases, on #1915's 480 runs, band included,
-    their flips in ``FLIPS_2046_2`` and through it in ``ALL``."""
-    sec = next(s for s in I.SECTIONS if s.name == "2046-2")
-    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
-    assert sec.flips_name == "FLIPS_2046_2"
-    from _cases import gap2
-
-    assert set(sec.cases) == {c.name for c in gap2.CASES}
-    for k in _flips.FLIPS_2046_2:
-        assert _flips.ALL[k][2] == _flips.RUNS_1915, k
-        assert k.split("|")[0].split("[")[0] in sec.cases, k
-
-
-def test_2046s_part_2_rule_holds_each_kind_to_its_failure():
-    """#2046 part 2's kinds, read run by run: #1799's short row on a
-    sensitivity run; at ``joint_pair``'s tie p's and q's columns refused, and
-    c1's and c2's returned (with some runs refusing them as owed) or refused as
-    during the run; at the event and product ties the tie missed on some runs;
-    ``periodic_clock``'s X off. Anything else is a finding, not a kind."""
-
-    def pt(key, sigs, passed=5, types=(("DIFF", None),)):
-        p = ST.Point(key, key.split("|", 1)[0].split("[", 1)[0], n=10, passed=passed)
-        p.sigs.update(sigs)
-        for t in types:
-            p.types[t] += 1
-        return p
-
-    k = G.kind_2046_2
-    refused = "UNSUPPORTED:SensitivityRefusedForParametersError"
-    during = "UNSUPPORTED:SensitivityRefusedDuringRunError"
-    pq = "joint_pair|rtol=1e-12,grid=u4,sens=p+q"
-    assert k(pq, pt(pq, {refused: 3})) == "pq_refused"
-    assert k(pq, pt(pq, {during: 2, refused: 1})) == "pq_refused"
-    assert k(pq, pt(pq, {refused: 3, "short_row": 1})) == "pq_refused+short"
-    assert k(pq, pt(pq, {"late_row": 1})) is None
-    assert k(pq, pt(pq, {"owed_returned": 1})) is None
-    off = "joint_pair[c2=2.05]|rtol=1e-12,grid=u4,sens=p+q"
-    assert k(off, pt(off, {refused: 1})) is None  # off the tie p and q are owed and given
-    assert k(off, pt(off, {"short_row": 1})) == "short"
-    cc = "joint_pair[p=2.0,q=3.0]|rtol=1e-12,grid=u4,sens=c1+c2"
-    assert k(cc, pt(cc, {"owed_returned": 4})) == "tie_returned"
-    assert k(cc, pt(cc, {"owed_returned": 4}, passed=0)) is None  # no run refused as owed
-    assert k(cc, pt(cc, {"owed_returned": 3, during: 1})) == "tie_returned+tie_during"
-    assert k(cc, pt(cc, {refused: 1})) is None
-    for key in (
-        "state_event_tie|rtol=1e-12,grid=u4,sens=tau+k+th",
-        "state_time_and|rtol=1e-12,grid=aligned2,sens=thr+k+th",
-    ):
-        assert k(key, pt(key, {"owed_returned": 4})) == "tie_missed"
-        assert k(key, pt(key, {"owed_returned": 4}, passed=0)) is None
-    tsum = "state_time_sum|rtol=1e-12,grid=u4,sens=thr+k+th"
-    assert k(tsum, pt(tsum, {"owed_returned": 1})) is None
-    clock = "periodic_clock|rtol=1e-06,grid=aligned2,sens=none"
-    assert k(clock, pt(clock, {"tol:X()@x": 4})) == "window"
-    assert k(clock, pt(clock, {"timeout": 1})) is None
-    assert k(clock, pt(clock, {"short_row": 1})) is None  # a plain run's row
-    plain_short = "surface_start|rtol=1e-12,grid=u4,sens=k0+k1"
-    assert k(plain_short, pt(plain_short, {"tol:Y()": 1})) is None
-    assert G.KIND_RULES["2046-2"] is G.kind_2046_2
-    why = next(s for s in I.SECTIONS if s.name == "2046-2").why
-    for kind in ("pq_refused", "tie_returned", "tie_during", "tie_missed", "window"):
-        assert why[kind].startswith(G.ON_FAILED), kind
-
-
-def test_a_near_miss_is_read_against_each_runs_own_allowance():
-    """#2037: ``clock_step`` holds species to k_state = 1e3 and columns to
-    k_sens = 50. A run's column ratio of 45 is 0.9 of its allowance: near,
-    though under a tenth of the larger k; a mark failing at 70 is within 1.5
-    times of its allowance, and one at 80 is not."""
-
-    def pt(cols, failed=0, state=1.0):
-        p = ST.Point("x|1", "clock_step", n=len(cols), passed=len(cols) - failed, k=1e3)
-        p.ratios = [max(state, c) for c in cols]
-        p.fracs = [max(state / 1e3, c / 50.0) for c in cols]
-        return p
-
-    assert G.near(pt([45.0] * 10), band=True) == (45.0, 45.0)
-    assert G.near(pt([45.0] * 10), band=False) is None  # its median is high
-    assert G.near(pt([5.0] * 9 + [45.0]), band=False) == (45.0, 5.0)
-    assert G.near(pt([5.0] * 9 + [20.0]), band=True) is None  # 0.4 of 50
-    # A species ratio of 600 is 0.6 of k_state: under the band, beside columns at 5.
-    assert G.near(pt([5.0] * 10, state=600.0), band=True) is None
-    assert G.near_mark(pt([70.0] + [90.0] * 9, failed=10)) == (70.0, 90.0)
-    assert G.near_mark(pt([80.0] * 10, failed=10)) is None
-
-
-def test_1914s_rule_names_a_point_that_failed_two_ways_for_both():
-    """#2037: on #1915's runs a #1914 point failed as #1799's short row on 9
-    runs and as #2000's lost w column on 1; the rule reads each run, most
-    first, and a run it cannot name leaves the point unnamed."""
-    lost_key = "pulse_clock[T0=-49.95]|rtol=1e-10,grid=aligned31,sens=w"
-    moved_key = "step_clock[k1=30.0]|rtol=1e-12,grid=aligned2,sens=k0"
-    assert G.kind_1914(lost_key, _pt12(lost_key, {"short_row": 9, "tol:dY()/dw": 1})) == (
-        "short+lost"
-    )
-    assert G.kind_1914(moved_key, _pt12(moved_key, {"tol:dX()/dk1": 5, "short_row": 2})) == (
-        "moved+short"
-    )
-    assert G.kind_1914(moved_key, _pt12(moved_key, {"late_row": 3})) == "short"
-    plain = "pulse_clock[c=12.5]|rtol=1e-12,grid=u4,sens=none"
-    assert G.kind_1914(plain, _pt12(plain, {"cverr": 3, "short_row": 1})) == "plain1996+short"
-    assert G.kind_1914(moved_key, _pt12(moved_key, {"short_row": 3, "timeout": 1})) is None
-    assert G.kind_1914(moved_key, _pt12(moved_key, {"short_row": 2, "tol:dX()/dk1": 2})) is None
-    # The texts of #1914's kinds a mixed kind joins all open alike.
-    why = {k: v for s in I.SECTIONS for k, v in s.why.items()}
-    for kind in ("short", "lost", "moved", "abs", "plain1996", "short_past"):
-        assert why[kind].startswith(G.ON_FAILED), kind
-
-
-def test_a_near_miss_reports_the_run_nearest_its_own_allowance():
-    """A species ratio of 600 is 0.6 of k_state; a column ratio of 45 is 0.9 of
-    k_sens = 50. The near miss is the column's run, and its ratio is 45."""
-    p = ST.Point("x|1", "clock_step", n=10, passed=10, k=1e3)
-    runs = [(600.0, 5.0), (1.0, 45.0)] + [(1.0, 5.0)] * 8
-    p.ratios = [max(s, c) for s, c in runs]
-    p.fracs = [max(s / 1e3, c / 50.0) for s, c in runs]
-    assert G.near(p, band=False) == (45.0, 5.0)
-
-
-def test_check_names_a_changed_count_of_1912s_cases():
-    text = Path(_flips.__file__).read_text()
-    key = next(iter(_flips.FLIPS_1912))
-    passed, kind = _flips.FLIPS_1912[key]
-    changed = text + f"\nFLIPS_1912[{key!r}] = ({passed - 1}, {kind!r})\n"
-    assert any(d.startswith(f"FLIPS_1912[{key!r}]") for d in G.check(changed))
-
-
-def test_check_names_a_changed_count_of_2046s_cases():
-    """The check reads every section's dict, ``FLIPS_2046`` among them, not a
-    fixed list of names."""
-    text = Path(_flips.__file__).read_text()
-    key = next(iter(_flips.FLIPS_2046))
-    passed, kind = _flips.FLIPS_2046[key]
-    changed = text + f"\nFLIPS_2046[{key!r}] = ({passed - 1}, {kind!r})\n"
-    assert any(d.startswith(f"FLIPS_2046[{key!r}]") for d in G.check(changed))
-    key = next(iter(_flips.FLIPS_2046_2))
-    passed, kind = _flips.FLIPS_2046_2[key]
-    changed = text + f"\nFLIPS_2046_2[{key!r}] = ({passed - 1}, {kind!r})\n"
-    assert any(d.startswith(f"FLIPS_2046_2[{key!r}]") for d in G.check(changed))
-
-
-def test_2046s_rule_holds_each_kind_to_its_failure():
-    """#2046 part 1's kinds: #1799's short row; X's own column on the clamp's
-    and the abs's difference quotient (#2081), alone or beside short rows; and
-    ``log_surface``'s columns failing every run as two types, where D8 owes its
-    refusal. Anything else is a finding, not a kind."""
-
-    def pt(key, sigs, passed=5, types=(("DIFF", None),)):
-        p = ST.Point(key, key.split("|", 1)[0].split("[", 1)[0], n=10, passed=passed)
-        p.sigs.update(sigs)
-        for t in types:
-            p.types[t] += 1
-        return p
-
-    guard = "guard_pow|rtol=1e-12,grid=aligned2,sens=kd+x0"
-    assert G.kind_2046_1(guard, pt(guard, {"short_row": 1})) == "short"
-    assert G.kind_2046_1(guard, pt(guard, {"late_row": 1})) is None
-    plain = guard.replace("sens=kd+x0", "sens=none")
-    assert G.kind_2046_1(plain, pt(plain, {"short_row": 1})) is None
-    assert G.kind_2046_1(guard, pt(guard, {"tol:dX()/dkd": 1})) is None
-    assert G.kind_2046_1(guard, pt(guard, {"short_row": 10}, passed=0)) is None
-    for name in ("clamp_pow", "abs_pow"):
-        k = f"{name}[kd=0.4]|rtol=1e-10,grid=u31,sens=kd+x0"
-        assert G.kind_2046_1(k, pt(k, {"tol:dX()/dkd": 1})) == "dq_column"
-        assert G.kind_2046_1(k, pt(k, {"short_row": 15, "tol:dX()/dkd": 1})) == "short_or_dq"
-        # The texts say one run: two are a finding.
-        assert G.kind_2046_1(k, pt(k, {"tol:dX()/dkd": 2})) is None
-        assert G.kind_2046_1(k, pt(k, {"short_row": 15, "tol:dX()/dkd": 2})) is None
-        assert G.kind_2046_1(k, pt(k, {"tol:dY()/dkd": 1})) is None
-        assert G.kind_2046_1(k, pt(k, {"tol:dX()/dkd": 1, "tol:dY()/dkd": 1})) is None
-        assert G.kind_2046_1(k, pt(k, {"tol:dX()/dx0": 1})) is None
-        assert G.kind_2046_1(k, pt(k, {"timeout": 1})) is None
-    log = "log_surface|rtol=1e-08,grid=u31,sens=kd+x0"
-    two = (("EXCEPTION", "SimulationError"), ("EXCEPTION", "solver"))
-    sigs = {"EXCEPTION:SimulationError": 7, "conv": 2, "stall": 1}
-
-    def d8(key, sigs=sigs, passed=0, types=two, note="CVODES returned ... that does not span it"):
-        p = pt(key, sigs, passed=passed, types=types)
-        if note is not None:
-            p.example["EXCEPTION:SimulationError"] = note
-        return p
-
-    assert G.kind_2046_1(log, d8(log)) == "d8_type"
-    # Held to the run.failed its text names, and with no note to read, not named.
-    assert G.kind_2046_1(log, d8(log, note="the state has come to rest on the surface")) is None
-    assert G.kind_2046_1(log, d8(log, note=None)) is None
-    assert G.kind_2046_1(log, d8(log, types=two[:1])) is None
-    assert G.kind_2046_1(log, d8(log, sigs={**sigs, "timeout": 1})) is None
-    assert G.kind_2046_1(log, d8(log, passed=3)) is None
-    other = log.replace("log_surface", "guard_pow")
-    assert G.kind_2046_1(other, d8(other)) is None
-    why = {k: v for s in I.SECTIONS for k, v in s.why.items()}
-    for kind in ("short", "dq_column", "short_or_dq", "d8_type", "carrier_floor"):
-        assert kind in why, kind
-    assert G.KIND_RULES["2046-1"] is G.kind_2046_1
-
-
-def test_the_near_rules_take_the_median_and_the_lowest_run_by_allowance():
-    """Columns held to k_sens = 50 beside species to 1e3. A point whose species
-    lead its ratios and whose columns lead its allowance is read by the
-    allowance: its median there (0.6) is within two thirds of its nearest run
-    (0.92), though its median ratio (100) is past two thirds of that run's 46.
-    A mark failing every run is near by its run at 1.45 of its allowance (a
-    species ratio of 1450), not by its lowest ratio (a column at 76, 1.52)."""
-
-    def point(runs, passed):
-        p = ST.Point("x|1", "clock_step", n=len(runs), passed=passed, k=1e3)
-        p.ratios = [max(s, c) for s, c in runs]
-        p.fracs = [max(s / 1e3, c / 50.0) for s, c in runs]
-        return p
-
-    near = point([(100.0, 30.0)] * 3 + [(1.0, 46.0), (1.0, 5.0)], passed=5)
-    assert G.near(near, band=False) == (46.0, 100.0)
-    mark = point([(1.0, 76.0), (1450.0, 1.0), (1.0, 90.0)], passed=0)
-    assert G.near_mark(mark) == (1450.0, 90.0)
-
-
-def test_2046s_part_3_claims_the_twins_and_the_near_ties_on_1915s_runs():
-    """#2046's part 3: its eleven cases, and, wherever their case's section,
-    the compiled twins of every state-switch case's plain points, the near
-    ties' rows and ``ode``'s plain points of every case that sweeps columns
-    (``Section.claims``), on #1915's 480 runs, band included. Every point of the
-    sweep is measured by exactly one section, and the table's ``ALL`` holds
-    part 3's entries over #1915's count."""
-    sec = next(s for s in I.SECTIONS if s.name == "2046-3")
-    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
-    assert sec.flips_name == "FLIPS_2046_3" and sec.claims is not None
-    from _cases import gap3
-
-    assert set(sec.cases) == {c.name for c in gap3.CASES}
-    twin = "step_state|rtol=1e-08,grid=u4,sens=none,engine=ode-compiled"
-    assert G._section_of(twin) == "2046-3"
-    # ode's plain points of a case that sweeps columns are the interpreter's
-    # since each run type has a model of its own: part 3 measures them again.
-    assert G._section_of("step_state|rtol=1e-08,grid=u4,sens=none") == "2046-3"
-    assert G._section_of("step_state|rtol=1e-08,grid=u4,sens=k1+k2+th") == "1914"
-    # cube_switch runs both engines already, so its compiled points are its own.
-    assert G._section_of("cube_switch|rtol=1e-10,grid=u2,sens=none,engine=ode-compiled") == "1912"
-    assert G._section_of("state_event_tie[dtau=1e-06]|rtol=1e-06,grid=u31,sens=none") == "2046-3"
-    assert G._section_of("state_time_and[dthr=-1e-06]|rtol=1e-12,grid=u4,sens=none") == "2046-3"
-    assert G._section_of("state_event_tie[dtau=1.0]|rtol=1e-06,grid=u31,sens=tau+k+th") == "2046-2"
-    counted: dict[str, int] = {}
-    for s in I.SECTIONS:
-        for _, key in G._measured(s, dict(BY_NAME)):
-            counted[key] = counted.get(key, 0) + 1
-    every = {c.key(p) for c in BY_NAME.values() for p in c._product()}
-    assert set(counted) == every and set(counted.values()) == {1}
-    from _cases import _flips
-
-    assert _flips.FLIPS_2046_3
-    for key, (passed, why) in _flips.FLIPS_2046_3.items():
-        assert G._section_of(key) == "2046-3", key
-        runs = I.SHORT_RUNS if key in I.SHORT else _flips.RUNS_1915
-        assert _flips.ALL[key] == (passed, why, runs)
-    # A point that times out was run SHORT_RUNS times: its entry says so.
-    short = next(k for k in _flips.FLIPS_2046_3 if k in I.SHORT)
-    assert _flips.for_case(short.split("[")[0])[short].startswith("failed all 24 runs")
-
-
-def test_part_3s_own_kinds_name_only_the_failures_their_texts_name():
-    """At ``joint_corner`` a run chattering to its budget, one returned where
-    D16's refusal is owed and a column refused by parameters each have a
-    kind, joined where a point fails more than one way; in
-    ``many_switches_300`` a copy's k column past the judge at rtol 1e-10 or
-    1e-12 does, and nothing else."""
-
-    def kind(key, sigs, passed=0):
-        pt = ST.Point(key, key.split("[")[0].split("|")[0], k=1e3)
-        pt.n, pt.passed = 480, passed
-        for sig, n in sigs.items():
-            pt.sigs[sig] = n
-        return G.kind_2046_3(key, pt)
-
-    corner = "joint_corner|rtol=1e-10,grid=u4,sens=c1+c2"
-    assert kind(corner, {"timeout": 300, G.CORNER_REFUSED: 180}) == "corner_stall+corner_refused"
-    assert kind(corner, {"owed_returned": 300, G.CORNER_REFUSED: 180}) == (
-        "corner_returned+corner_refused"
-    )
-    assert kind(corner, {"timeout": 300, "cverr": 180}) is None
-    many = "many_switches_300|rtol=1e-10,grid=u4,sens=k+th"
-    assert kind(many, {"tol:dY62()/dk": 2}, passed=478) == "many_cols"
-    assert kind(many, {"tol:dY62()/dth": 2}, passed=478) is None
-    assert kind(many.replace("1e-10", "1e-08"), {"tol:dY62()/dk": 2}, passed=478) is None
-    assert kind("many_switches_30|rtol=1e-10,grid=u4,sens=k+th", {"tol:dY2()/dk": 2}, 478) is None
-
-
-def test_part_3s_rule_reads_another_sections_case_by_that_sections_rule_first():
-    """Part 3's rule reads a point of another section's case (a twin, a near
-    tie's row) by that section's rule first: a short row on ``step_state`` is
-    #1914's kind either way."""
-    pt = ST.Point("step_state|rtol=1e-12,grid=aligned2,sens=k1+k2+th", "step_state", k=1e3)
-    pt.n, pt.passed = 480, 470
-    pt.sigs["short_row"] = 10
-    own = G.KIND_RULES["1914"](pt.key, pt)
-    assert own is not None
-    assert G.kind_2046_3(pt.key, pt) == own
-
-
-def test_2071s_section_is_measured_on_1915s_runs_in_a_dict_of_its_own():
-    """#2071's band cases, on #1915's 480 runs, band included, their flips in
-    ``FLIPS_2071`` and through it in ``ALL``."""
-    sec = next(s for s in I.SECTIONS if s.name == "2071")
-    assert sec.set == "runs1915" and sec.runs_name == "RUNS_1915" and sec.band
-    assert sec.flips_name == "FLIPS_2071"
-    from _cases import pair
-
-    assert set(sec.cases) == {c.name for c in pair.CASES}
-    assert _flips.FLIPS_2071
-    for k in _flips.FLIPS_2071:
-        assert _flips.ALL[k][2] == _flips.RUNS_1915, k
-        assert k.split("|")[0].split("[")[0] in sec.cases, k
-
-
-def test_2071s_rule_holds_each_kind_to_its_failure():
-    """#2071's kinds, read run by run: Y, or a column of it, off by half a
-    window or more is a pair of crossings gone unread inside one step (#2055),
-    and off by less a crossing located off in time (#2005); a sensitivity run's
-    row on a stop come back short is #1799's. The event case's failures, a plain
-    run's short row and a lost run are findings, not kinds."""
-
-    def pt(key, sigs, ratios=()):
-        p = ST.Point(key, key.split("|", 1)[0].split("[", 1)[0], n=10, passed=5)
-        p.sigs.update(sigs)
-        p.ratios = list(ratios)
-        return p
-
-    k = G.kind_2071
-    plain = "band_window|rtol=1e-10,grid=u31,sens=none"
-    # The bar is half a window, 0.05 of Y's peak, over the rtol: 5e8 at 1e-10.
-    assert k(plain, pt(plain, {"tol:Y()": 3}, (1.0, 5.05e8))) == "pair"
-    assert k(plain, pt(plain, {"tol:Y()": 3}, (1.0, 4.95e8))) == "located"
-    # At rtol 1e-12 it is 5e10; #2005's located crossings run to some 1e4.
-    tight = "band_window_sbml|rtol=1e-12,grid=u4,sens=none"
-    assert k(tight, pt(tight, {"tol:Y": 2}, (2.3e4,))) == "located"
-    assert k(tight, pt(tight, {"tol:Y": 2}, (4.95e10,))) == "located"
-    assert k(tight, pt(tight, {"tol:Y": 2}, (5.05e10,))) == "pair"
-    cols = "band_window[V0=2.6,X0=2.5]|rtol=1e-10,grid=aligned2,sens=w+X0+V0"
-    assert k(cols, pt(cols, {"short_row": 4}, (10.0,))) == "short"
-    both = pt(cols, {"short_row": 1, "tol:dY()/dw": 3}, (2e3,))
-    assert k(cols, both) == f"located{G.MIXED}short"
-    assert k(plain, pt(plain, {"short_row": 1})) is None  # a plain run's row
-    assert k(plain, pt(plain, {"timeout": 1})) is None
-    assert k(plain, pt(plain, {"lost:TIMEOUT": 1, "tol:Y()": 1}, (1e9,))) is None
-    event = "band_window_event|rtol=1e-06,grid=u4,sens=none"
-    assert k(event, pt(event, {"tol:N": 3}, (1e6,))) is None
-    assert G.KIND_RULES["2071"] is G.kind_2071
-    sec = next(s for s in I.SECTIONS if s.name == "2071")
-    assert sec.why["pair"].startswith(G.ON_FAILED)
-    assert "#2055" in sec.why["pair"]

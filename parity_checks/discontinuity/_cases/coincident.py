@@ -27,24 +27,7 @@ from _case import Axes, Case, Judge, Switch, point
 from _closed_forms import coincident_state, coincident_time, switch_event
 
 from _cases import _families as F
-from _cases.pulse import MOVED_ROW, _known
 from _cases.step import STATE_GRIDS
-
-#: What each mark fails with, and why.
-TOO_CLOSE = (
-    "SimulationError",
-    "#1646: with a row on each of two instants a double apart, the sensitivity run fails with "
-    "CV_TOO_CLOSE at the first",
-)
-MERGED = (
-    AssertionError,
-    "#2003: the row on one of two switches a double apart carries the other's column jump",
-)
-REFUSED = (
-    "SensitivityRefusedDuringRunError",
-    "#2004: an event a double after a row or a stop is refused with #950's refusal, though the "
-    "columns it refuses have values",
-)
 
 UP = math.nextafter(25.0, math.inf)  # 25.000000000000004
 DOWN = math.nextafter(25.0, 0.0)  # 24.999999999999996
@@ -124,16 +107,11 @@ STATE_ROWS = (
 STATE_RATES, STATE_COLS = ("k0", "d1", "d2"), ("k0", "d1", "d2", "th1", "th2")
 STATE_JUDGE = Judge(
     peak="window",
-    converge=False,
     why=(
         "a state switch's crossing is located only to the run's own accuracy, about "
         "rtol*X/|X'|, so a row on it reads a column that jumps there at that distance into "
         "the far branch; scaled by its samples alone, a column that decays past the crossings "
-        "(to e^-2.8 of itself by t = 30) would be judged against its tail. The convergence rows "
-        "are off: on the tie at 6 the plain rows on aligned2 and aligned31 reach 66 times their "
-        "tolerance at rtol 1e-12 on one run in 240, from at most 3.6 at the looser tolerances, "
-        "and fail the rule there. Over 480 runs whose atol differed in its last digits, every "
-        "point outside _flips passes on every run, under 67 times its tolerance"
+        "(to e^-2.8 of itself by t = 30) would be judged against its tail"
     ),
 )
 SWITCH_EVENT_JUDGE = Judge(
@@ -141,9 +119,8 @@ SWITCH_EVENT_JUDGE = Judge(
     why=(
         "the a column on the event's row is X just before the event, and at rtol 1e-12 it comes "
         "back about 8e-11 of itself off, 93 times its tolerance against 7.8 at 1e-10, where X "
-        "itself is within 1.5 times its own: its convergence rows fail the rule on 52 to 185 of "
-        "240 runs whose atol differed in its last digits. Every passing point stays under 146 "
-        "times its tolerance on every one of 480 runs, 6.9 times under k"
+        "itself is within 1.5 times its own, which the convergence rule reads as an error that "
+        "stops falling"
     ),
 )
 
@@ -184,13 +161,6 @@ SWITCH_EVENT_ROWS = (
 SE_RATES, SE_COLS = ("k0", "k1", "a", "d"), ("k0", "k1", "a", "d", "c", "te")
 
 
-def _marked(case, table):
-    return F.with_marks(case, _known(case, table))
-
-
-ALL = ("1e-06", "1e-08", "1e-10", "1e-12")
-ON_BOTH = ("aligned2", "aligned31")
-
 CASES = (
     Case(
         name="coincident_sum",
@@ -216,9 +186,7 @@ CASES = (
         note=(
             "X -> Y at k0 + d1*[t>c1] + d2*[t>c2]: two time switches, each adding its own term. "
             "At c1 = c2 the order does not matter, so every column has its value there. A double "
-            "apart the case holds the run to keeping the two instants apart, as #1627 reads them "
-            "(#2003's marks); if the contract (#1916) makes instants an ulp apart one, those marks "
-            "come out."
+            "apart the run must keep the two instants apart (#1627, #2003)."
         ),
     ),
     Case(
@@ -306,7 +274,7 @@ CASES = (
             point(1e-6, F.Uniform(31), SE_COLS, a=0.5, d=2.0, te=12.0),
             point(1e-12, F.Uniform(4), (), c=P3, te=P3UP),
             point(1e-10, F.Aligned(31), (), c=P3UP, te=P3),
-            point(1e-8, F.Uniform(31), SE_RATES, te=UP),  # #2004
+            point(1e-8, F.Uniform(31), SE_RATES, te=UP),
         ),
         note=(
             "X decays at piecewise(k1, time > c, k0), and an event at time >= te sets "
@@ -318,39 +286,3 @@ CASES = (
         ),
     ),
 )
-
-#: What fails on main, on every one of 480 runs whose atol differed in its last
-#: digits (``_flips``): (row, columns, rtols, grids) per mark kind.
-_MARKS = {
-    "coincident_sum": {
-        (1646, TOO_CLOSE): [
-            (row, SUM_COLS, ALL, ON_BOTH)
-            for row in ({"c2": UP}, {"c2": DOWN}, {"c1": P3, "c2": P3UP})
-        ],
-        (2003, MERGED): [
-            ({"c2": UP}, SUM_COLS, ALL, ("u31", "offset31")),
-            ({"c2": DOWN}, SUM_COLS, ALL, ("u31",)),
-        ],
-        (1799, MOVED_ROW): [({"c2": DOWN}, SUM_COLS, ALL, ("offset31",))],
-    },
-    "coincident_and": {
-        (1799, MOVED_ROW): [
-            ({"c2": UP}, AND_RATES, ALL, (*ON_BOTH, "offset31")),
-            ({"c2": DOWN}, AND_RATES, ALL, ON_BOTH),
-            ({"c1": P3, "c2": P3UP}, AND_RATES, ALL, ON_BOTH),
-        ],
-    },
-    "switch_event": {
-        (1646, TOO_CLOSE): [
-            ({"te": UP}, SE_COLS, ALL, ON_BOTH),
-            ({"te": DOWN}, SE_RATES, ALL, ON_BOTH),
-            ({"c": P3, "te": P3UP}, SE_COLS, ALL, ON_BOTH),
-            ({"c": P3UP, "te": P3}, SE_RATES, ALL, ON_BOTH),
-        ],
-        (2004, REFUSED): [
-            ({"te": UP}, SE_RATES, ALL, ("u31", "aligned2", "aligned31", "offset31")),
-            ({"c": P3, "te": P3UP}, SE_RATES, ALL, ON_BOTH),
-        ],
-    },
-}
-CASES = tuple(_marked(c, _MARKS[c.name]) if c.name in _MARKS else c for c in CASES)

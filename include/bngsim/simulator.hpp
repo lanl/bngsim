@@ -19,6 +19,15 @@
 
 namespace bngsim {
 
+// A run far from t = 0 is integrated on its own clock, which starts at the origin
+// ode_elapsed_clock_origin gives. This moves its times there, its rows written out as sample
+// times. It returns the origins it moved them by, one after the other (none for a run it leaves
+// as it is), and moved_back() gives a time of that clock on the clock that was asked for.
+std::vector<double> onto_own_clock(TimeSpec &times);
+double moved_back(double t, const std::vector<double> &origins);
+// A failure's message with a note, where it names a time, that says what to add to it.
+std::string on_the_runs_clock(const std::string &what, double origin);
+
 // ─── CVODE ODE Simulator ─────────────────────────────────────────────────────
 //
 // Uses BDF method with Newton iteration (correct for stiff biochemical systems).
@@ -42,9 +51,7 @@ class CvodeSimulator {
     // (NetworkModel::held_copy), integrated between the instants of `plan`,
     // where its branch slots flip and the run restarts. Its own loop
     // (src/held_engine.cpp), not a mode of run(); see
-    // docs/development/held-engine.md. Refuses what it does not take yet: an
-    // event, a root, a crossing stop, a sensitivity, a stop condition, a
-    // steady-state stop and the JAX Jacobian.
+    // docs/development/held-engine.md.
     Result run_held(const TimeSpec &times, const SolverOptions &opts, const HeldPlan &plan);
 
     // find_steady_state() on the held engine (issue #2058), of a held copy: the march to the steady

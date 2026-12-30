@@ -3,14 +3,12 @@
 ``record FOLDER`` runs the held engine on these sets of runs and writes down what each
 one gave, to the last bit (``held_recorder.py``):
 
-* ``--tests``: every test file that uses the held engine, but for the few runs a test
+* ``--tests``: the test files written for the held engine, but for the few runs a test
   starts in a process of its own;
-* ``--others``: the other test files that have an event or a switch, with the default
-  engine's runs put on the held engine. Many of their checks fail there, as the two
-  engines refuse different things and say so in other words, but each run counts here.
-  They reach parts of the engine that its own tests do not;
+* ``--others``: the other test files that have an event or a switch. They reach parts of
+  the engine that its own tests do not;
 * ``--suite``: the discontinuity suite (``parity_checks/discontinuity``), 21,000 runs
-  against closed forms, with ``switches="held"``;
+  against closed forms;
 * ``--net DIR`` and ``--sbml DIR``: every model under a directory, plain and with six
   sensitivity columns, over the run ``corpus.py`` gives it.
 
@@ -50,16 +48,6 @@ sys.path.insert(0, str(HERE))
 # ── Recording ────────────────────────────────────────────────────────────────
 
 
-#: Tests that take many minutes on the held engine, which they are not written for. The
-#: planner writes out in full the rules nested 18 to 40 deep of the first, and the derived
-#: parameters nested 12 deep of the second.
-OTHERS_LEFT_OUT = (
-    "python/tests/test_jacobian_written_out_decline.py",
-    "python/tests/test_sensitivity_derived_parameter_kink.py"
-    "::test_a_bend_deep_in_a_derived_chain_is_judged_where_it_is_written",
-)
-
-
 def _test_files() -> dict[str, str]:
     return {
         file.relative_to(ROOT).as_posix(): file.read_text(encoding="utf-8")
@@ -68,7 +56,7 @@ def _test_files() -> dict[str, str]:
 
 
 def other_test_files() -> list[str]:
-    """The test files that have an event or a switch and do not run the held engine."""
+    """The test files that have an event or a switch and do not name the held engine."""
     held = held_test_files()
     # The first is an event as Antimony has it, ``at time > 5: k = 1``.
     speaks = re.compile(
@@ -84,7 +72,7 @@ def other_test_files() -> list[str]:
 
 
 def held_test_files() -> list[str]:
-    """The test files that run the held engine, but for the one that tests this tool, whose
+    """The test files that name the held engine, but for the one that tests this tool, whose
     records of its own would mix with the one being made. A file can hand ``switches`` on
     from a list or a default, so one that has the word ``"held"`` and speaks of switches is
     taken. One too many costs its time alone."""
@@ -97,14 +85,11 @@ def held_test_files() -> list[str]:
     ]
 
 
-def _record_tests(
-    files: list[str], folder: Path, workers: int, arrays: bool, force: bool = False
-) -> bool:
+def _record_tests(files: list[str], folder: Path, workers: int, arrays: bool) -> bool:
     """Runs the test files with the recorder in, and gives whether every test passed. A file
     or a process that is lost on the way ends it all (``pytest_sessionfinish``)."""
     env = {**os.environ, "HELD_RECORD_DIR": str(folder.resolve())}
     env["HELD_RECORD_ARRAYS"] = "1" if arrays else ""
-    env["HELD_RECORD_FORCE"] = "1" if force else ""
     env["PYTHONPATH"] = os.pathsep.join([str(HERE), *filter(None, [env.get("PYTHONPATH")])])
     cmd = [
         sys.executable,
@@ -118,9 +103,6 @@ def _record_tests(
     # A file's tests all go to one process: those that share a model share its runs, which
     # are recorded under the test that is the first to ask for it.
     cmd += ["-q", "-n", str(workers), "--dist", "loadfile", *files]
-    if force:
-        # What fails is no news, so not a word of it.
-        cmd += ["--tb=no", "-r", "N", *(f"--deselect={test}" for test in OTHERS_LEFT_OUT)]
     ended = subprocess.run(cmd, cwd=ROOT, env=env).returncode
     if ended not in (0, 1):  # 1 is a test that failed
         raise SystemExit(f"pytest did not run the tests: it ended with {ended}")
@@ -359,7 +341,7 @@ def record(args: argparse.Namespace) -> int:
     if args.tests:
         passed = _record_tests(held_test_files(), folder, args.workers, args.arrays)
     if args.others:
-        _record_tests(other_test_files(), folder, args.workers, args.arrays, force=True)
+        passed &= _record_tests(other_test_files(), folder, args.workers, args.arrays)
     lost = _run_jobs(jobs, folder, args.workers, args.limit, args.arrays) if jobs else []
     now = _build()
     if any(now[code] != build[code] for code in ("core", "python")):
@@ -605,11 +587,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="command", required=True)
     rec = sub.add_parser("record", help="run the held engine and write down what each run gives")
     rec.add_argument("folder", help="where the record goes: a new folder")
-    rec.add_argument("--tests", action="store_true", help="the test files of the held engine")
+    rec.add_argument("--tests", action="store_true", help="the held engine's own test files")
     rec.add_argument(
         "--others",
         action="store_true",
-        help="the default engine's test files that have an event or a switch, on the held one",
+        help="the other test files that have an event or a switch",
     )
     rec.add_argument("--suite", action="store_true", help="the discontinuity suite")
     rec.add_argument("--slow", action="store_true", help="the suite's rows that take minutes too")

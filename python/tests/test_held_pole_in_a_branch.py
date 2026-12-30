@@ -97,7 +97,7 @@ T_FALL = 1 - 0.01 * math.log(1.01 / 0.01)
     ["max(X, -9)", "piecewise(X, time < 5, 1)", "piecewise(X, X > -9, 1)", "(X - floor(Y/2))"],
 )
 def test_a_denominator_with_a_switch_in_it_is_watched(denominator):
-    """Between two crossings it is the quantity of the branch it is on. The default engine
+    """Between two crossings it is the quantity of the branch it is on. The previous engine
     watches a ``max`` here, and no ``if``."""
     at, _ = refusal(model(f"-1 - e/{denominator}", x0=1.0))
     assert at == pytest.approx(T_FALL, abs=1e-4)
@@ -138,6 +138,22 @@ def test_a_branch_left_before_the_pole_is_no_pole():
     np.testing.assert_allclose(x[2:], x[1] - np.array([1.0, 2.0, 3.0]), atol=1e-7)
 
 
+@pytest.mark.parametrize("on_the_pole", [False, True], ids=["branch left", "branch taken"])
+def test_the_watch_reads_a_branch_again_where_the_run_does_not_start_again(on_the_pole):
+    """X = 2 - t. The rate of Y is 0 at X = 1, where its branch changes, and never much more, so
+    the solver goes on from there with the step it was in the middle of. Its pole is at X = 1/2."""
+    small = "1e-14*(X - 1)/(X - 0.5)"
+    rate = f"piecewise(0, X > 1, {small})" if on_the_pole else f"piecewise({small}, X > 1, 0)"
+    m = model("-1", more=f"R2: -> Y; {rate}", x0=2.0)
+    if on_the_pole:
+        at, _ = refusal(m)
+        assert 1.5 <= at < 2
+        return
+    r = simulator(m).run(t_span=(0.0, 3.0), n_points=4, **TOL)
+    np.testing.assert_allclose(r.species[:, 0], [2, 1, 0, -1], atol=1e-9)
+    assert r.solver_stats["n_steps"] < 100
+
+
 @pytest.mark.parametrize(
     ("factor", "more"),
     [
@@ -164,7 +180,7 @@ def test_without_what_the_slots_stand_for_the_quotient_is_not_listed():
     assert len(pole_guards(copy._core, copy._branch_reads)) == 1
 
 
-def test_a_choice_between_parameters_is_watched_on_the_default_engine_too():
+def test_a_choice_between_parameters_is_watched_on_the_previous_engine_too():
     """``if(k > 5, X, 1)`` jumps nowhere in a run."""
     m = model("-1 - e/piecewise(X, k > 5, 1)", x0=1.0)
     with pytest.raises(bngsim.SimulationError) as info:

@@ -149,6 +149,7 @@ def test_inputs_that_never_settle_are_given_up_on(method):
     assert ss.n_steps < 45_000
 
 
+@pytest.mark.previous_engine
 def test_a_retry_on_difference_quotients_by_the_solve_taken_again_is_reported():
     # With only its 4th species kept, the first solve stops by its criterion
     # on the closed-form Jacobian (521 steps, unconverged). The solve taken

@@ -628,7 +628,7 @@ def bn_ode_net(
     atol: float,
     *,
     codegen: bool | None = None,
-    switches: str = "live",
+    switches: str = "held",
 ) -> tuple[np.ndarray, np.ndarray, list[str], dict]:
     """One BNGsim ODE run over a BNG2.pl ``.net``. Returns (time, values, names, timing).
 
@@ -648,7 +648,7 @@ def bn_ode_net(
     The timing's ``config.codegen`` records what actually ran.
 
     ``switches`` is the engine for the model's switches, ``Simulator(switches=...)``
-    (``_core.switches``, issue #2053): ``"held"`` runs the held engine.
+    (``_core.switches``, issue #2053): ``"live"`` runs the previous engine.
 
     ``t_span=(t_start, t_end)`` sampled at ``n_points`` uniformly — set to
     ``n_steps + 1`` by the caller so the grid matches run_network's
@@ -1652,7 +1652,7 @@ def multi_segment_replay(
     seed: int | None,
     poplevel: float,
     codegen: bool | None = None,
-    switches: str = "live",
+    switches: str = "held",
 ):
     """Drive bngsim in-process through a network protocol's segments (GH #179).
 

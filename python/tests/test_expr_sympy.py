@@ -381,6 +381,7 @@ end groups
     np.testing.assert_allclose(res.sensitivities.ravel(), [0.0, 0.0, 0.5], rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_bare_comparison_outside_if_is_wrapped_in_syntax_tree_and_refused(tmp_path):
     """``_syntax_tree`` wraps truth-valued expressions in value positions as
     ``Piecewise((1, cond), (0, True))`` so ``_comparison_a_column_moves`` sees
@@ -541,6 +542,7 @@ def test_huge_rational_in_mul_unresolved_time_and_deep_saturable():
     assert prep is None and reason is None
 
 
+@pytest.mark.previous_engine("if")
 @pytest.mark.parametrize("pname", ["true", "false", "if"])
 def test_true_false_if_named_parameters_in_kink_and_pulse_scanners(tmp_path, pname):
     """Models declaring a parameter named ``true``, ``false``, or ``if`` must
@@ -625,6 +627,7 @@ end groups
     np.testing.assert_allclose(res.sensitivities.ravel(), [0.0, 0.0, -1.5, -1.5], atol=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_python_keyword_parameters_in_comoving_plan_and_analytic_sens(tmp_path):
     """``scope.c_ref`` keys Python keywords under ``_BNG_KW_<kw>``; wrapping it
     with ``_AliasedSymbols`` lets ``_expr_tree.parse`` recognize ``lambda(2)``

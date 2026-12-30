@@ -316,6 +316,7 @@ def test_set_tolerances_without_atol_leaves_the_march_its_own(tmp_path):
     assert ss.concentrations[0] / 1e-9 == pytest.approx(1.0, rel=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_the_distance_is_measured_on_the_retried_jacobian(data_dir):
     # The closed form stops this march and the solve is retried on
     # differences; measured on the closed form, the distance of the root the

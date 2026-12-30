@@ -25,7 +25,7 @@ namespace bngsim {
 // CVODES behind the held loop's Integrator interface. The one class serves both kinds of
 // run: a plain run has no columns (columns_ is null), and is stepped on the warm cache as
 // run_warm steps it; a run with columns is built and stepped as run() builds and steps a
-// sensitivity run. So a plan with no instants, no stops and no roots gives today's
+// sensitivity run. So a plan with no instants, no stops and no roots gives the previous
 // engine's numbers to the bit. Settings are the caller's; counters are CVODES' own, banked
 // across restarts by reinit_cvode and read by record_solver_stats.
 //
@@ -105,7 +105,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // seed, and every frame left.
     void finish();
 
-    // Whether every column stands still at time(), as today's engine asks it for its stop at a
+    // Whether every column stands still at time(), as the previous engine asks it for its stop at a
     // steady state (issue #1516): the norm of its rate, over the number of species, is under
     // `tol`. One whose rate CVODES cannot read does not.
     bool columns_at_rest(double tol);

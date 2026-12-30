@@ -611,21 +611,21 @@ _UNDECLARED_CALLS = {
 _EXP_CALL = "exp(p[0])"
 
 # Run in a child: before the fix the frac case exit(1)ed, which would have taken
-# the pytest worker with it rather than failing this test. The source is handed
-# over on the model, which is where automatic codegen takes a JIT source from.
+# the pytest worker with it rather than failing this test. The source goes to the
+# JIT directly, because the default engine writes its own for each run.
 _RUN_IN_A_CHILD = """
 import sys
 import bngsim
 from bngsim import _codegen as cg
 model = bngsim.Model.from_net(sys.argv[1])
-model._codegen_c_source = cg.prepare_model_codegen_source(model).replace(sys.argv[2], sys.argv[3])
-sim = bngsim.Simulator(model, method="ode")
+source = cg.prepare_model_codegen_source(model)
+bngsim._bngsim_core._mir_jit_cached(source)  # as it is, it compiles
 try:
-    sim.run(t_span=(0.0, 5.0), n_points=6)
+    bngsim._bngsim_core._mir_jit_cached(source.replace(sys.argv[2], sys.argv[3]))
 except Exception as e:
     print(f"refused: {e}")
 else:
-    print("ran")
+    print("compiled")
 """
 
 

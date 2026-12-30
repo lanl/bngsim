@@ -31,9 +31,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     // What it reads of the solver. `data` is null on run()'s own loop, which asks for
     // stepping_event_tau alone.
     struct Solver {
-        double rtol;
-        double atol;
-        const std::vector<double> &atol_v;
+        const held::Tolerances tol;
         CvodeUserData *data = nullptr;
     };
     // `branches` are the values the slots hold. `names` are the columns, for the refusals.
@@ -51,7 +49,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     void restore_nominal();
 
     [[noreturn]] void refuse_columns(double t, const std::vector<int> &at_a_tie,
-                                     const std::vector<int> &no_tau) override;
+                                     const std::vector<int> &no_tau,
+                                     const held::Crossers &there) override;
     void note_one_sided(double t, const std::vector<int> &columns) override {
         one_sided_.push_back({t, columns, std::vector<int>(columns.size(), 1)});
     }

@@ -39,7 +39,10 @@ def test_set_param_on_a_delay_parameter_moves_the_fire_time(d):
     got = _x(written)
     assert got == _x(reloaded)
     t = np.linspace(0.0, 3.0, 7)
-    assert got == [1.0 if ti > 1 + d else 0.0 for ti in t]
+    # `time > 1` fires on the next double after 1, and the delay counts from there: the
+    # sum with 0.5 is just past 1.5, and the one with 1.5 rounds to 2.5 (the contract's D17).
+    fires = np.nextafter(1.0, 2.0) + d
+    assert got == [1.0 if ti >= fires else 0.0 for ti in t]
 
 
 def test_set_param_on_priority_parameters_changes_the_order():

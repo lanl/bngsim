@@ -47,6 +47,7 @@ def test_a_same_instant_assignment_and_resize(method, g, s, Y):
     assert _conc(r, "Y", 3) == pytest.approx(Y, rel=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_the_sensitivity_through_that_batch():
     """Set then grow: [Y] = b·p/2, so d/db = p/2 and d/dp = b/2."""
     m = bngsim.Model.from_antimony_string(BATCH.format(g=1, s=2))

@@ -257,6 +257,7 @@ def test_the_first_row_past_such_steps_is_the_one_named(tmp_path):
     assert f"the first after t = {span - 8.0!r} and by t = {span!r}," in str(found.message)
 
 
+@pytest.mark.previous_engine
 def test_the_steps_before_an_event_are_counted_after_it():
     """A restart at an event zeroes CVODE's own count; the run's total keeps
     the steps of the segment before it. After A := 0 at 1e15 + 6 the run takes

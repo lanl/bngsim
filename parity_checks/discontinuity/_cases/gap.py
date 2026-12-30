@@ -12,7 +12,7 @@ import math
 
 import sympy as sp
 from _branchwise import Spec, Surface
-from _case import Aligned, Axes, Case, Judge, Switch, Uniform, point
+from _case import Aligned, Axes, Case, Switch, Uniform, point
 from _closed_forms import (
     graze_exact,
     graze_window,
@@ -22,8 +22,6 @@ from _closed_forms import (
     zeno_time,
 )
 
-from _cases import _families as F
-from _cases.pulse import _known
 from _cases.step import STATE_GRIDS
 
 #: Every case here but zeno_time has a state switch, located only to the run's
@@ -171,19 +169,13 @@ DRAIN_LAWS = {
 #: of t* moves dY/dkd by about t*·sqrt(d/kd). d is wherever the root lands in
 #: CVODES's bracket, up to 100·uround·(|t| + |h|) (2.2e-13 at t = 10), so the
 #: error is set by the root's last bits, as their square root, and not by rtol.
-#: On main 97485c0a, as the suite judges them, the guard's columns reach 2.1e3
-#: (t* = 10) and 2.8e3 (t* = 25) times their tolerance at rtol 1e-10, and 9.5e4
-#: to 3.2e5 at 1e-12, while the row whose X never reaches 0 passes; the clamp's
-#: and the abs's columns are refused (sens.unsupported). So the q = 1/2 drains sweep plain runs, and the q = 3/2
-#: ones, whose slope at 0 is finite and whose branches are no more finite past
-#: the surface, the columns.
+#: So the q = 1/2 drains sweep plain runs, and the q = 3/2 ones, whose slope at 0
+#: is finite and whose branches are no more finite past the surface, the columns.
 SQRT_COLUMNS = (
     "plain runs only: X^0.5's slope is infinite at X = 0, so a column's integrand goes as "
     "(t* - t)^(-1/2) there, and a crossing located a time d short of t*, wherever the root "
-    "lands in CVODES's bracket, moves dY/dkd by t*·sqrt(d/kd): on main the guard's columns "
-    "reach 2.1e3 to 2.8e3 times their tolerance at rtol 1e-10 and 9.5e4 to 3.2e5 at 1e-12, and "
-    "the clamp's and the abs's are refused (sens.unsupported). The q = 3/2 drains sweep the "
-    "columns."
+    "lands in CVODES's bracket, moves dY/dkd by t*·sqrt(d/kd), whatever rtol asks. The q = 3/2 "
+    "drains sweep the columns."
 )
 
 
@@ -201,14 +193,9 @@ def _drain_spec(name: str) -> Spec:
 #: Each drain's rows: t* = 10 and 25 inside the window, and 50 past it.
 DRAIN_ROWS = ({}, {"kd": 0.4}, {"kd": 0.2})
 
-#: The clamp and abs drains at q = 3/2 run their columns on CVODES's difference
-#: quotient (Max and Abs under a power have no analytic sensitivity right-hand
-#: side), which at rtol 1e-12, with kd's and x0's columns, takes 59 to 101
-#: million steps (40 to 70 s) on every row, the row whose X never reaches 0
-#: among them
-#: (#2081 measured 19 to 44 million with kd's alone). 2 s cuts those off: the slowest run
-#: of theirs that passes took 0.093 s over #2046's 480 draws (abs_pow, offset31,
-#: rtol 1e-10), 21 times under it.
+#: The clamp and abs drains at q = 3/2 have columns whose right-hand side the
+#: previous engine took by difference quotient, for 40 to 70 s at rtol 1e-12
+#: (#2081). A run of theirs takes under 0.1 s, and 2 s would cut such a one off.
 DQ_TIMEOUT = 2.0
 
 
@@ -247,10 +234,7 @@ def _drain(name: str) -> Case:
         axes=Axes(params=DRAIN_ROWS, grids=GRIDS, sens=sens),
         slice=(
             point(1e-6, Uniform(4), ()),
-            # log_surface's base row's columns fail as one type on some runs and another on
-            # the rest (in _flips); kd = 0.4's at rtol 1e-8 on u31 fails as one, and its
-            # mark runs here.
-            point(1e-8, Uniform(31), cols, **({"kd": 0.4} if name == "log_surface" else {})),
+            point(1e-8, Uniform(31), cols),
             point(1e-10, Aligned(2), (), kd=0.4),
             point(1e-12, Aligned(31), ()),
             point(1e-8, OFFSET, cols, kd=0.2),
@@ -260,7 +244,7 @@ def _drain(name: str) -> Case:
     )
 
 
-_CASES = (
+CASES = (
     Case(
         name="graze_near",
         family="step",
@@ -311,23 +295,11 @@ _CASES = (
             point(1e-10, OFFSET, ()),
             point(1e-12, Uniform(4), ()),
         ),
-        judge=Judge(
-            k_state=5e3,
-            k_sens=5e3,
-            why=(
-                "crossings at 24 and 26 where |X'| = 0.02, c 0.01 under the peak of 6.25 "
-                "(graze_near's 0.15 under it): each is located only to the run's error in X over |X'|, about "
-                "rtol*X/|X'| = 312 rtol, and Y and every column read both crossing times, so "
-                "Y's error is about 2*312 rtol, 312 times its tolerance at a peak of 2, by the "
-                "problem's own conditioning. Over #2046's 480 draws the worst is 2,450 times "
-                "its tolerance (a plain run, u31, rtol 1e-12, where every case meets the floor, "
-                "G11) and 2,270 with columns (u4); 5e3 is G11's floor judge, 2.04 times the "
-                "worst, about the 2.1 pulse.py's judge leaves its own"
-            ),
-        ),
         note=(
             "graze_near's state, its two crossings 2 apart where |X'| = 0.02, near "
-            "enough the graze that its error is the problem's conditioning (the judge)."
+            "enough the graze that its error is the problem's conditioning: each crossing is "
+            "located only to the run's error in X over |X'|, about 312 rtol, and Y and every "
+            "column read both."
         ),
     ),
     Case(
@@ -421,123 +393,10 @@ _CASES = (
             "A switch on a clock's state, cos(w*X) > c, crossed 300 times over the "
             "window, spread out (0.1 apart at c = 0, 2/15 and 1/15 in turn at c = 0.5): "
             "G10's guard against Zeno behaviour must not trip on it, and each crossing's "
-            "column jump adds up in kx's, w's and c's columns, which #2080 refuses today. "
-            "k's column moves no crossing: it is checked on every grid, and with a row on "
-            "each crossing comes back with those rows moved, late or short (#1799's kind). "
-            "X is a clock, which "
+            "column jump adds up in kx's, w's and c's columns, which the previous engine refused "
+            "(#2080). k's column moves no crossing: it is checked on every grid. X is a clock, which "
             "BDF integrates exactly, so 300 restarts cannot move the crossings."
         ),
     ),
     *(_drain(n) for n in DRAIN_LAWS),
 )
-
-
-# ── The marks: what each fails with on main, and the issue whose fix flips it ─
-
-ALL = ("1e-06", "1e-08", "1e-10", "1e-12")
-GRAZE_ROW = {"a": 0.08, "T": 12.5}
-
-GRAZE_RETURNED = (
-    AssertionError,
-    "#2055: a grazing jump's moving columns are returned, where the contract owes their "
-    "refusal (G5, D12)",
-)
-GRAZE_REST = (
-    "SimulationError",
-    "#2055: a grazing jump's moving columns owe their refusal (G5, D12); today a row at or "
-    "near the touch (offset31's lie 2.5e-3 from T = 25) has the run refused as come to rest "
-    "on the surface (#2079)",
-)
-ZENO_FAILED = (
-    "SimulationError",
-    "#2057: Zeno behaviour is refused as run.failed (its changes could not be counted), where "
-    "D6 owes solver.chattering",
-)
-ZENO_COLUMN = (
-    "SensitivityUnsupportedError",
-    "#2057: the k column is refused as unsupported, for T in the condition (#2082), where D6 "
-    "owes solver.chattering",
-)
-READ_TWICE = (
-    "SensitivityRefusedForParametersError",
-    "#2080: the switch is read as a state switch and as a clock condition, and its columns are "
-    "refused as a tie with themselves",
-)
-DQ_STALL = (
-    "SimulationTimeout",
-    "#2081: the columns run on the difference quotient, which at rtol 1e-12 takes millions of "
-    "steps, past the case's 2 s",
-)
-ROW_MOVED = (
-    AssertionError,
-    "#1799: with k's column, the rows asked for on crossings come back moved off their "
-    "times, nearly all late (a median of 12 to 14 ulps; up to about 4,800 ulps, and up to "
-    "9.9e-13 in time), on "
-    "every run; #1799 as filed describes short rows",
-)
-LOG_RETURNED = (
-    AssertionError,
-    "#2055: the run returns a value where D8 owes solver.branch_not_finite (today's live "
-    "comparison flips the branch inside a step, which G1 forbids)",
-)
-LOG_SOLVER = (
-    "SimulationError",
-    "#2055: the run fails with a solver code (CV_CONV_FAILURE, or no progress), where D8 owes "
-    "solver.branch_not_finite",
-)
-GRAZE_SENS = (GRAZE_COLS, ("c",))
-
-MARKS = {
-    "graze_exact": {
-        (2055, GRAZE_RETURNED): [
-            *(({}, cols, ALL, ("u4",)) for cols in GRAZE_SENS),
-            *((GRAZE_ROW, cols, ALL, ("u4", "u31", "offset31")) for cols in GRAZE_SENS),
-        ],
-        (2055, GRAZE_REST): [
-            *(
-                ({}, cols, ALL, ("u31", "aligned2", "aligned31", "offset31"))
-                for cols in GRAZE_SENS
-            ),
-            *((GRAZE_ROW, cols, ALL, ("aligned2", "aligned31")) for cols in GRAZE_SENS),
-        ],
-    },
-    "zeno_time": {
-        (2057, ZENO_FAILED): [(row, (), ALL, ("u4", "u31")) for row in ({}, {"T": 12.5})],
-        (2057, ZENO_COLUMN): [(row, ("k",), ALL, ("u4", "u31")) for row in ({}, {"T": 12.5})],
-    },
-    "many_crossings": {
-        (1799, ROW_MOVED): [
-            (row, ("k",), ALL, ("aligned2", "aligned31"))
-            for row in ({}, {"w": math.pi}, {"c": 0.5})
-        ],
-        (2080, READ_TWICE): [
-            (row, MANY_COLS, ALL, F.ALL_GRIDS) for row in ({}, {"w": math.pi}, {"c": 0.5})
-        ],
-    },
-    **{
-        name: {
-            (2081, DQ_STALL): [(row, DRAIN_COLS, ("1e-12",), F.ALL_GRIDS) for row in DRAIN_ROWS]
-        }
-        for name in ("clamp_pow", "abs_pow")
-    },
-    "log_surface": {
-        (2055, LOG_RETURNED): [(row, (), ALL, F.ALL_GRIDS) for row in ({}, {"kd": 0.4})],
-        (2055, LOG_SOLVER): [
-            ({"kd": 0.4}, DRAIN_COLS, ALL, ("u4",)),
-            (
-                {"kd": 0.4},
-                DRAIN_COLS,
-                ("1e-06", "1e-08", "1e-12"),
-                ("aligned2", "aligned31", "u31"),
-            ),
-        ],
-    },
-}
-
-
-def _marked(case: Case) -> Case:
-    table = MARKS.get(case.name)
-    return F.with_marks(case, _known(case, table)) if table else case
-
-
-CASES = tuple(_marked(c) for c in _CASES)

@@ -260,6 +260,7 @@ def test_a_net_model(tmp_path):
     )
 
 
+@pytest.mark.previous_engine
 def test_a_sensitivity_run_keeps_cvode_s_refusal_without_blaming_the_rate_law(caplog):
     """A sensitivity run never takes run_warm, and one whose first sample is a
     double after the start keeps CVODE's refusal on purpose: its row would come

@@ -15,7 +15,7 @@ checked here:
   argument that vanishes on the surface, and nowhere else;
 * switches in event expressions and algebraic equations are listed where they
   are, and deep trees and cycles of functions are read without recursion;
-* on the models the repository holds, the table holds every switch today's
+* on the models the repository holds, the table holds every switch the previous engine's
   code handles, and the discontinuity suite's declared switches, as
   ``parity_checks/switch_table/oracle.py`` checks over the larger corpora.
 """
@@ -2075,12 +2075,12 @@ def test_the_corpus_here_is_large_enough_to_mean_something():
 
 @pytest.mark.parametrize("model", _MODELS)
 def test_the_table_holds_every_switch_todays_code_handles(model):
-    """Each of today's root conditions and stops, read back, is a switch of
-    the table; each switch of the table that today has no surface for has a
+    """Each of the previous engine's root conditions and stops, read back, is a switch of
+    the table; each switch of the table that the previous engine has no surface for has a
     reason (it reads parameters only, no rate law reads it, it sits inside
     another switch's residual, ...); and the engine finds no reading, clock or
     kind wrong: no residual moves where its reading says it cannot, each clock
-    moves at one rate, no bend's ``if`` jumps, and each of today's unit-rate
+    moves at one rate, no bend's ``if`` jumps, and each of the previous engine's unit-rate
     counters is a clock."""
     row = _oracle().check_one(_REPO / model)
     for key in ("load_error", "table_error", "today_error"):
@@ -2096,7 +2096,7 @@ def test_the_table_holds_every_switch_todays_code_handles(model):
 # A jump and two bends on a species (the residual of one changes sign at a
 # pole too, where Xo^2 = k, which no float lands on exactly), a jump at a
 # time, a species made at a rate that reads another (no clock), and one made
-# at rate 1 (a clock, and one of today's unit-rate counters).
+# at rate 1 (a clock, and one of the previous engine's unit-rate counters).
 _DOCTORED_NET = """\
 begin parameters
     1 c  0.5
@@ -2221,7 +2221,7 @@ def test_the_engine_checks_catch_a_table_doctored_wrong(tmp_path):
     species or on time listed as reading parameters only (or one on a
     species as reading time or a clock); a species whose rate reads state,
     or a clock that grows, listed as a clock; a clock a reaction makes listed
-    as one at rate 0; and a unit-rate counter of today's left out of the
+    as one at rate 0; and a unit-rate counter of the previous engine's left out of the
     clocks. The table as the pass builds it is caught by none: bends
     continuous through a zero and a pole of their residual, and one whose
     residual only jumps (at the floor's surface, which is the floor's), are

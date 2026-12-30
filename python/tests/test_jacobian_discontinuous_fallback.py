@@ -392,6 +392,7 @@ class _FailsFirst:
         return self._inner.run(times, opts, *args)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("message", "retried"),
     [
@@ -437,6 +438,7 @@ class _TimesOutAfterAdvancing(_FailsFirst):
         return self._inner.run(times, opts, *args)
 
 
+@pytest.mark.previous_engine
 def test_a_timeout_is_not_retried(data_dir: Path) -> None:
     # Issue #691: SimulationTimeout is a RuntimeError, and the retry once caught
     # it and ran again on a fresh budget, so run(timeout=T) raised after about 2T
@@ -454,6 +456,7 @@ def test_a_timeout_is_not_retried(data_dir: Path) -> None:
     assert np.array_equal(m.get_state(), start)
 
 
+@pytest.mark.previous_engine
 def test_a_batch_row_timeout_is_not_retried(
     data_dir: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -488,6 +491,7 @@ class _FailsAfterAdvancing(_FailsFirst):
 _FAILED = "CVODE integration failed at t=1.000000 with flag=-3 (CV_ERR_FAILURE)."
 
 
+@pytest.mark.previous_engine
 def test_the_retry_starts_where_the_failed_attempt_started(data_dir: Path) -> None:
     # Seen on a derived pulse onset with sensitivities: the analytical attempt
     # stalled at t=3 with x(3) written back, and the FD retry integrated from
@@ -628,6 +632,7 @@ def test_the_retry_matches_the_messages_the_core_raises(
 # from the state it stops at.
 
 
+@pytest.mark.previous_engine
 def test_steady_state_auto_falls_back_and_converges(data_dir: Path) -> None:
     """The default config converges, on the difference quotient, and says so."""
     m = bngsim.Model.from_net(_net(data_dir))
@@ -638,6 +643,7 @@ def test_steady_state_auto_falls_back_and_converges(data_dir: Path) -> None:
     assert ss.solver_jacobian_source == "finite-difference"
 
 
+@pytest.mark.previous_engine
 def test_steady_state_fallback_matches_explicit_fd(data_dir: Path) -> None:
     """The retry selects the FD Jacobian and nothing else, so the retried solve
     is the explicit-FD solve — bit for bit, and to the same step count."""
@@ -654,6 +660,7 @@ def test_steady_state_fallback_matches_explicit_fd(data_dir: Path) -> None:
     assert np.array_equal(np.asarray(auto.concentrations), np.asarray(fd.concentrations))
 
 
+@pytest.mark.previous_engine
 def test_steady_state_explicit_analytical_is_not_second_guessed(data_dir: Path) -> None:
     """``jacobian="analytical"`` surfaces the failure: the march does not retry,
     and reports the unconverged answer the closed form gave it. On the
@@ -672,6 +679,7 @@ _SS = dict(method="integration", rtol=TOL, atol=TOL, criterion="residual")
 _UNPARKED = {"k_v_stim": 30.0}
 
 
+@pytest.mark.previous_engine
 def test_steady_state_each_solve_places_its_own_bet(
     data_dir: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -700,6 +708,7 @@ def test_steady_state_each_solve_places_its_own_bet(
     assert len(fallbacks) == 1
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("n_workers", [None, 4], ids=["serial", "threaded"])
 def test_a_steady_state_batch_entry_does_not_depend_on_the_entries_before_it(
     data_dir: Path, n_workers: int | None
@@ -718,6 +727,25 @@ def test_a_steady_state_batch_entry_does_not_depend_on_the_entries_before_it(
         assert not entry.solver_jacobian_retried
         assert entry.solver_jacobian_source == alone.solver_jacobian_source
         assert np.array_equal(np.asarray(entry.concentrations), np.asarray(alone.concentrations))
+
+
+@pytest.mark.parametrize("n_workers", [None, 4], ids=["serial", "threaded"])
+def test_the_held_engine_solves_these_steady_states_with_no_second_march(
+    data_dir: Path, n_workers: int | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It holds the branch of a step, so no step has the closed form of one branch and the rate
+    of another. The answers are explicit FD's, whatever the entry before."""
+    parked = {"k_v_stim": 49.99999999999}
+    entries = [parked, _UNPARKED, {}, _UNPARKED]
+    sim = bngsim.Simulator(bngsim.Model.from_net(_net(data_dir)), method="ode")
+    with caplog.at_level("WARNING", logger="bngsim"):
+        found = sim.steady_state_batch(entries, n_workers=n_workers, **_SS)
+    fd = bngsim.Simulator(bngsim.Model.from_net(_net(data_dir)), method="ode", jacobian="fd")
+    for got, want in zip(found, fd.steady_state_batch(entries, **_SS), strict=True):
+        assert got.converged and not got.solver_jacobian_retried
+        np.testing.assert_allclose(got.concentrations, want.concentrations, rtol=1e-5, atol=1e-7)
+    assert np.array_equal(found[1].concentrations, found[3].concentrations)
+    assert not [r for r in caplog.records if FALLBACK.search(r.getMessage())]
 
 
 @pytest.mark.filterwarnings("ignore")

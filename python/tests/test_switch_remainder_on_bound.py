@@ -164,17 +164,18 @@ def test_the_warning_can_be_made_an_error(tmp_path):
 
 
 @pytest.mark.parametrize("clock", CLOCKS)
-def test_a_threshold_that_falls_with_its_parameter_is_delayed_by_lowering_it(tmp_path, clock):
-    # sigma = t0 - t_delta: the direction that delays sigma is t_delta decreasing,
-    # and on that side X decays from sigma = t0 - t_delta: dX/dt_delta = -k·X.
+def test_a_threshold_that_falls_with_its_parameter_gives_the_slope_for_raising_it(tmp_path, clock):
+    # sigma = t0 - t_delta: with t_delta raised sigma is the earlier, X decays from t0,
+    # and dX/dt_delta = 0. The slope is the one for t_delta increasing (the contract's
+    # D20), whichever crossing that delays. For t_delta decreasing it is -k·X.
     params = ["t0 3", "t_delta 0", "sigma t0-t_delta", "k 0.5"]
     model = _net(tmp_path, clock, params, PRODUCT)
     result, raised = _run(model, ["t0", "t_delta"])
     x = 100 * math.exp(-0.5 * (T_END - 3))
-    assert _column(result, 0, "t_delta") == pytest.approx(-0.5 * x, rel=1e-6)
+    assert _column(result, 0, "t_delta") == pytest.approx(0.0, abs=1e-6)
     assert _column(result, 0, "t0") == pytest.approx(0.5 * x, rel=1e-6)
-    assert result.one_sided_sensitivities == [(3.0, {"t_delta": "decreasing"})]
-    assert len(raised) == 1 and "'t_delta' decreasing" in str(raised[0].message)
+    assert result.one_sided_sensitivities == [(3.0, {"t_delta": "increasing"})]
+    assert len(raised) == 1 and "'t_delta' increasing" in str(raised[0].message)
 
 
 @pytest.mark.parametrize("clock", CLOCKS)
@@ -223,6 +224,7 @@ def test_a_window_of_no_width_gives_the_side_on_which_it_opens(tmp_path, clock):
 # ─── What is still refused ───────────────────────────────────────────────────
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("clock", CLOCKS)
 def test_two_crossings_with_no_parameter_of_their_own_are_refused(tmp_path, clock):
     # t_delta = t_delta2 = 0: t0 moves all three, t_delta moves sigma and tau1.
@@ -242,6 +244,7 @@ def test_two_crossings_with_no_parameter_of_their_own_are_refused(tmp_path, cloc
     assert "coincidence" not in message
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("clock", CLOCKS)
 def test_two_composed_crossings_that_each_have_a_parameter_are_refused_as_before(tmp_path, clock):
     # tA = tB by value. Either can be moved alone, neither comes first, and the
@@ -256,6 +259,7 @@ def test_two_composed_crossings_that_each_have_a_parameter_are_refused_as_before
         _run(model, ["tA", "tB"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("clock", CLOCKS)
 def test_three_on_an_instant_with_two_composed_isolated_ones_are_refused(tmp_path, clock):
     # t0 is left over; s1 and s2 each have a parameter, and one law multiplies
@@ -307,6 +311,7 @@ def test_a_later_switch_on_its_own_is_not_reported_as_one_sided(tmp_path, clock)
     assert len(raised) == 1 and "'late'" not in str(raised[0].message)
 
 
+@pytest.mark.previous_engine
 def test_on_a_clock_a_requested_parameter_moves_the_left_over_rule_is_not_used(tmp_path):
     # The counter rises at `one`, and `one` is asked for: every crossing on the
     # counter moves with it, and a column there is not a jump times dt*/dp alone.
@@ -329,6 +334,7 @@ def test_on_a_clock_a_requested_parameter_moves_the_left_over_rule_is_not_used(t
 TWO_LAWS = {"a": "if(CLOCK>=t0,k,0)", "b": "if(CLOCK>=sigma,k2,0)"}
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("t_delta", ["8e-14", "1e-13", "1e-12"])
 def test_crossings_past_the_nudge_and_within_the_instant_are_refused(tmp_path, t_delta):
     params = ["t0 3", f"t_delta {t_delta}", "sigma t0+t_delta", "k 0.5", "k2 0.25"]
@@ -346,6 +352,7 @@ def test_crossings_within_the_nudge_take_the_merged_jump(tmp_path, t_delta):
     assert _column(result, 1, "t0") == pytest.approx(0.25 * x2, rel=1e-6)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "laws",
     [
@@ -369,6 +376,7 @@ def test_a_crossing_on_another_clock_is_refused(tmp_path, laws):
         _run(model, requested)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "power,reason",
     [("1.5", "is not a jump"), ("0.2", "singular at its switch")],
@@ -420,6 +428,7 @@ def test_a_result_cut_by_a_stop_condition_keeps_the_entries(tmp_path):
     assert result.one_sided_sensitivities == [(3.0, {"t_delta": "increasing"})]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "power,reason",
     [("1.5", "is not a jump"), ("0.2", "singular at its switch")],
@@ -436,6 +445,7 @@ def test_a_power_read_after_a_gate_in_another_law_is_refused(tmp_path, power, re
         _run(model, ["a0", "ad"])
 
 
+@pytest.mark.previous_engine
 def test_a_left_over_crossing_that_folds_two_thresholds_apart_is_refused(tmp_path):
     # `t0` gates two laws, one of them 5e-14 later: one crossing to the
     # detector, and the nudge about it flips only the nearer. dX3/dt0 came back
@@ -452,6 +462,7 @@ def test_a_left_over_crossing_that_folds_two_thresholds_apart_is_refused(tmp_pat
 AT_THE_NUDGE = 64 * 2.0**-52 * 3  # 64 ulp of t0 = 3: where the core reads f⁻ and f⁺
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "sigma,gate",
     [("t0-d", ">="), ("t0+d", ">")],
@@ -467,6 +478,7 @@ def test_a_crossing_at_the_end_of_the_nudge_is_refused(tmp_path, sigma, gate):
         _run(model, ["t0", "d"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("requested", [["t_delta"], ["t0", "t_delta"]])
 @pytest.mark.parametrize("t_delta", ["-1e-12", "1e-12", "3e-13"])
 def test_a_pair_a_few_hundred_ulp_apart_is_refused_whatever_is_asked(tmp_path, t_delta, requested):
@@ -502,6 +514,7 @@ def test_a_batch_run_from_another_thread_still_warns(tmp_path):
     assert len(seen) == 2
 
 
+@pytest.mark.previous_engine("33-False", "63-False")
 @pytest.mark.parametrize("units,runs", [(31, True), (32, True), (33, False), (63, False)])
 def test_the_left_over_rule_reaches_half_the_nudge_and_no_further(tmp_path, units, runs):
     # In units of eps·max(|t0|, 1) at t0 = 3.
@@ -548,6 +561,7 @@ def test_a_run_that_was_returned_before_is_not_refused_by_the_jump_test():
     assert raised == []
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "laws",
     [
@@ -588,11 +602,12 @@ def test_an_event_on_the_instant_is_not_matched_against_a_difference():
     b.add_event("dose", "time()>=t0", [(x1, "O1+50")])
     model = bngsim.Model(_core=b.build())
     with pytest.raises(
-        SensitivityUnsupportedError, match="shares its instant with another switch"
+        SensitivityUnsupportedError, match="which crosses first changes the result"
     ):
         _run(model, ["t0"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "laws",
     [
@@ -619,6 +634,7 @@ CLOSING = [
 ]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("law", CLOSING)
 @pytest.mark.parametrize("requested", [["d"], ["t0", "d"]])
 def test_a_composed_reading_that_is_no_jump_is_refused_whatever_is_asked(tmp_path, law, requested):
@@ -631,6 +647,7 @@ def test_a_composed_reading_that_is_no_jump_is_refused_whatever_is_asked(tmp_pat
         _run(model, requested)
 
 
+@pytest.mark.previous_engine
 def test_the_column_by_column_retry_does_not_return_what_the_run_refuses(tmp_path):
     # compute_all_sensitivities retries a refused chunk one column at a time,
     # and `d` alone was the request that came back wrong.
@@ -660,6 +677,7 @@ def _twice_as_fast(power_law: str, event: bool):
     return bngsim.Model(_core=b.build())
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "power_law,event",
     [

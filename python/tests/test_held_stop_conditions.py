@@ -580,7 +580,7 @@ def test_run_until_and_a_scan_end_at_the_condition(model):
 
 
 def test_sample_times_are_the_rows_a_condition_is_asked_at(model):
-    """Asked from the first sample time to the last, as today's engine asks."""
+    """Asked from the first sample time to the last, as the previous engine asks."""
     at = [1.0, 2.0, 4.0]
     for condition in ("Zobs >= 1.7", "Zobs >= 2.5", "Xobs < 0.5", "Xobs < 0.3", "Xobs < 0.96"):
         ends = {}
@@ -658,7 +658,7 @@ end groups
 @pytest.mark.parametrize("columns", [(), ("k", "s")])
 @pytest.mark.parametrize("law", ["s", "if(Xobs<1,3,s)"])
 def test_a_run_ends_at_a_steady_state(tmp_path, law, columns):
-    """At the row today's engine ends at, with the state and the columns at rest."""
+    """At the row the previous engine ends at, with the state and the columns at rest."""
     path = tmp_path / "rest.net"
     path.write_text(REST.format(law=law))
     ends = {}
@@ -722,8 +722,8 @@ def test_a_batch_ends_each_row_at_its_steady_state(tmp_path):
 
 @pytest.mark.parametrize("switches", ["live", "held"])
 def test_the_steady_state_is_asked_before_the_conditions(tmp_path, switches):
-    """At a row where both hold, as on today's engine: the run ends at rest, and the condition is
-    then found met in its result."""
+    """At a row where both hold, as on the previous engine: the run ends at rest, and the
+    condition is then found met in its result."""
     path = tmp_path / "rest.net"
     path.write_text(REST.format(law="s"))
     run = {"t_span": (0.0, 100.0), "n_points": 101, "steady_state": True}

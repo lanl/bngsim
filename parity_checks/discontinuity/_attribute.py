@@ -220,7 +220,7 @@ def _check_pair(hb: dict, ha: dict) -> None:
         raise PairError("the AMICI record did not run on the amici engine")
     if hb.get("options", {}).get("sim") or hb.get("options", {}).get("run"):
         raise PairError(
-            "the bngsim record ran with solver options; attribute reads the default engine"
+            "the bngsim record ran with solver options; attribute reads the previous engine"
         )
     for name in ("set", "suite"):
         if hb.get(name) != ha.get(name):
@@ -265,8 +265,8 @@ def attribute(bngsim: Path, amici: Path, cases: dict, q: float = Q) -> dict:
         }
         if pb.known is not None:
             line["mark"] = pb.known
-        if k in _flips.ALL:
-            line["flip"] = _flips.ALL[k][1]
+        if k in _flips.FLIPS:
+            line["flip"] = _flips.FLIPS[k][2]
         if pb.failed or pa.failed:
             line["q"] = _sig(q_rate[k])
             line["bk"], line["ak"] = kinds(pb), kinds(pa)

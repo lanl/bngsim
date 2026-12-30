@@ -185,9 +185,10 @@ def test_a_call_while_another_thread_derives_waits_for_the_terms(tmp_path, monke
     ref = np.asarray(_unwarmed(tmp_path / "m.net", names, p, False, sens=True).sensitivities)
 
     attach = jacobian.attach_functional_jacobian
-    second_calling = threading.Event()
+    deriving, second_calling = threading.Event(), threading.Event()
 
     def slow(core):
+        deriving.set()
         # Hold the derivation open until the second call is on its way in.
         second_calling.wait(timeout=10)
         time.sleep(0.5)
@@ -207,8 +208,7 @@ def test_a_call_while_another_thread_derives_waits_for_the_terms(tmp_path, monke
 
     first = threading.Thread(target=call, args=("first",))
     first.start()
-    while not model._jac_attempted:  # the first call is inside the derivation
-        time.sleep(0.001)
+    assert deriving.wait(timeout=60)
     second = threading.Thread(target=call, args=("second",))
     second.start()
     first.join()

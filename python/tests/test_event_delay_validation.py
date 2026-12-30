@@ -36,7 +36,8 @@ def _x(model: bngsim.Model) -> list[float]:
 
 
 _FIRES_AT_1 = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
-_FIRES_AT_2 = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
+# On the next double after 1, whose sum with a delay of 1 rounds to 2 (the contract's D17).
+_FIRES_AT_2 = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
 
 
 # ─── Controls ───────────────────────────────────────────────────────────────

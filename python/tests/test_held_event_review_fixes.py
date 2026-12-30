@@ -201,7 +201,7 @@ def test_a_leg_that_ends_on_a_time_trigger_fires_it_once(op):
     strict trigger at 5, on the first leg's last instant, where it is false;
     the second leg found it false at 5 and fired it again just after: A(10)
     came back 1.2131 for e^-0.5 = 0.6065. It fires once, just after 5, in the
-    second leg (``>=`` at 5, in the first), as on today's engine."""
+    second leg (``>=`` at 5, in the first), as on the previous engine."""
     text = f"species A; A = 0; dose = 1\nJ0: A -> ; 0.1*A\nE1: at (time {op} 5): A = A + dose\n"
     for switches in ("held", "live"):
         sim = bngsim.Simulator(

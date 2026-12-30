@@ -150,6 +150,7 @@ def _assert_no_core_crossed_threads(tracker, what: str):
     )
 
 
+@pytest.mark.previous_engine
 def test_run_batch_workers_each_get_their_own_clone(tracker):
     sim = bngsim.Simulator(_model(), method="ode")
     _exercise(
@@ -164,6 +165,7 @@ def test_run_batch_workers_each_get_their_own_clone(tracker):
     )
 
 
+@pytest.mark.previous_engine
 def test_compute_all_sensitivities_chunks_each_get_their_own_clone(tracker):
     sim = bngsim.Simulator(_model(), method="ode")
     _exercise(
@@ -175,6 +177,7 @@ def test_compute_all_sensitivities_chunks_each_get_their_own_clone(tracker):
     )
 
 
+@pytest.mark.previous_engine
 def test_steady_state_batch_workers_each_get_their_own_clone(tracker):
     sim = bngsim.Simulator(_model(), method="ode")
     _exercise(

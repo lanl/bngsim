@@ -15,7 +15,7 @@ The items are those of the integrator contract's D10.
 | The corpora agree with BioNetGen, RoadRunner and AMICI as well as before, or better | yes | No leg passes fewer cases, and the discontinuity leg passes 2,480 more. |
 | Runs are no slower | yes in the median, no for some models | A repeated run to t = 10 with new parameter values takes 0.77 of the default engine's time in the median. All the models together take 0.13, mostly because the default engine works out its stops again when a parameter changes: with the same values again they take 0.85. 15 of 446 models take more than twice as long, and 17 of 439 in runs to t = 100. Most of these runs take under 3 ms. In runs to t = 10,000 with new values, the median is 0.84, 19 of 414 models take more than twice as long, and all the models together take 1.02 times the default engine's time. With the same values again they take 0.94 times. Building a `Simulator` takes longer: 9.8 ms against 2.0 ms in the median, once the model's code is compiled. `coupling_window` with sensitivities, which #2036 timed at 12.5 to 17 ms on bngsim and 0.3 ms in AMICI, now takes 6.9 ms on the default engine and 4.6 ms on the held one, so AMICI is still about 15 times faster there. |
 
-Where the held engine does worse than the default engine:
+Where the held engine does worse than the previous engine:
 
 - A model whose threshold passes 1e-11 from a resting state: the held engine is wrong, with no error, at 701 of 1,120 settings. The default engine is wrong at 9 and refuses 564. This is the `moving` model of [#1451](https://github.com/lanl/bngsim/issues/1451), which was made as a test. No published model is known to do this.
 - Sensitivities that are wrong, or that have no single value, are returned with no warning in three kinds of model: two crossings less than about 2e-5 apart at rtol 5e-7 or looser; one point of `state_time_sum` in the table of points below; and a state that settles exactly on the threshold of a rate like `max(X - th, 0)`. In the same places the default engine repeats the run at a tighter tolerance, refuses the run, or returns one of the two one-sided values. No published model is known to do any of this.
@@ -50,7 +50,7 @@ The points that failed on at least one draw:
 | step | 3052 | 771 | 34 |
 | all | 22738 | 3299 | 47 |
 
-Failures of the points that nearly always pass, pooled over each family (D10's fourth item). These are the points that fail on at most 5% of the draws on both engines. A point that always fails on the default engine and rarely on the held one is not among them. It is in the next table.
+Failures of the points that nearly always pass, pooled over each family (D10's fourth item). These are the points that fail on at most 5% of the draws on both engines. A point that always fails on the previous engine and rarely on the held one is not among them. It is in the next table.
 
 | family | points | default failed/runs | held failed/runs |
 |---|---|---|---|
@@ -118,7 +118,7 @@ Failures of the points that nearly always pass, pooled over each family (D10's f
 | `parked_event_onto[q=1.0]\|converge,grid=u31,sens=none,engine=ode-compiled` | 0/480 | 341/480 | `converge:DIFF` |  |
 | `state_time_sum[dthr=-1e-06]\|rtol=1e-06,grid=aligned2,sens=thr+k+th` | 480/480 | 480/480 | `tol:dV()/dth@x` | [#2056](https://github.com/lanl/bngsim/issues/2056) |
 
-In the `log_surface` points the rate is `if(X>0, log(X), 0)` and X reaches 0, where the rate goes to minus infinity. The run is right to stop. The points ask for the held engine's own error code, and it sometimes stops with a general `SimulationError` or a stalled solver instead. The default engine fails them on every draw.
+In the `log_surface` points the rate is `if(X>0, log(X), 0)` and X reaches 0, where the rate goes to minus infinity. The run is right to stop. The points ask for the held engine's own error code, and it sometimes stops with a general `SimulationError` or a stalled solver instead. The previous engine fails them on every draw.
 
 ### By issue
 
@@ -182,7 +182,7 @@ Each ODE leg of the nightly parity run, on the held engine, against the committe
 
 `steady_state()` was called at its defaults on the 634 models of the next section, on both engines. 96 models converge on both, to the same state within 1e-6. On these a repeated call takes 1.5 times as long on the held engine in the median (0.5 ms against 0.3 ms), and more than twice as long on 23 of them. It takes the same number of steps, but it also looks inside each step for a switch that turns on and off again. 365 models are refused by both engines, because they have events or read the time, and 167 converge on neither. On three more neither engine converges, but the held engine raises an error where the default engine reports that it did not converge: BIOMD0000000336 and MODEL1006230121 (`solver.branch_not_finite`) and MODEL1006230090 (`solver.chattering`). `Dolan2015` ran out of time. BIOMD0000000696 converges on the default engine alone, and one test model on the held engine alone.
 
-## What the held engine refuses and the default engine runs
+## What the held engine refuses and the previous engine runs
 
 634 models with a switch or an event were run on both engines to t = 10, 100, 1,000 and 10,000, with and without sensitivities to four parameters, at rtol 1e-8 and atol 1e-10, with 101 output points, on the code that #2497 merged: 375 from BioModels, 81 from this repository's BioNetGen parity runs and 178 small test models. The test models are small ones that came up in bngsim's own development, and are not in the repository. Four models timed out on both and were not compared (BIOMD0000000577, MODEL0406793751, MODEL1006230090, Hawse_full), and 19 BioModels files over 1.5 MB were left out. BIOMD0000000412 (to t = 10,000) and BIOMD0000000445 (to t = 10,000 with sensitivities) reached the limit of 8 s on the held engine alone. They are slow there, not refused.
 
@@ -192,7 +192,7 @@ Where both engines ran, their answers were compared too: the plain runs at all f
 
 The runs at the default tolerances under "Repeated runs", with parameters moved by up to 0.1%, were compared in the same way. The 64 that failed on either engine were repeated at other tolerances. They added BIOMD0000000659 to the table, and three models that the held engine refused for an amount a rounding error below 0, which is now fixed (the next section). MODEL1006230034 and MODEL1112050001 fail at some tolerances and with some values on either engine. Ten models ran on the held engine alone, at some or all of these values, among them MODEL1006230027, MODEL1912090001 and MODEL7908934508.
 
-| model | run | code | was the default engine right | why |
+| model | run | code | was the previous engine right | why |
 |---|---|---|---|---|
 | BIOMD0000000659 | t = 100, at the default tolerances | `solver.failed` | no | A rate takes the power 1.4 of a concentration that decays to 0. The solver's error makes the concentration slightly negative, where the power has no value. At the default tolerances the default engine then leaves 0, and returns pRaf_cyto = 0.037 with no error. The right value is 0. At 42 tolerances from 8e-5 to 1e-10 (atol = rtol/100), the default engine is right at 27, wrong with no error at 14, and fails at 1. The held engine is right at 28, fails at 14, and is never wrong. It fails inside a step of the solver, so the last fix in the next section, which is for the rates read at a switch or an event, does not change it. |
 | BIOMD0000000858 | t = 10,000, with and without sensitivities | `solver.pole_crossed` | no | The run steps across a pole of a rate law. At rtol 1e-8 and atol 1e-10 the default engine steps over it and returns −33.9 where 75.3 is right, with no error. The held engine does not always see the pole either: at the default tolerances both engines step over it, and return −0.29 (held) and −0.88 (default). From rtol 1e-9 both are right. |
@@ -252,7 +252,7 @@ These were faults of the held engine alone. The records above are of the engine 
 
 What is known to be wrong, refused or slow on the held engine, besides the points and the models listed above. A row that cites a pull request is described there, under "Left alone". Such a row names no published model, because none is known to meet it.
 
-| on the held engine | on the default engine | recorded in |
+| on the held engine | on the previous engine | recorded in |
 |---|---|---|
 | A threshold that passes 1e-11 from a resting state: wrong, with no error, at 701 of 1,120 settings, and refused at 253. | wrong at 9, refused at 564 | [#1451](https://github.com/lanl/bngsim/issues/1451) |
 | A switch or an event whose own condition takes a power that is not a whole number, or the logarithm, of an amount that came out of the solver a rounding error below 0, such as `X - k*P^1.5 >= 1`. The condition has no value there, so the switch or event is passed over, with no error: 120 of 156 runs of three test models are wrong. | wrong in 50 of the 156 | [#2060](https://github.com/lanl/bngsim/issues/2060) |

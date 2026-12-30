@@ -129,6 +129,7 @@ def test_a_derived_rate_constant_over_the_call_is_differentiated(tmp_path, case)
     np.testing.assert_allclose(s[-1], -dk(p) * math.exp(-k(p)), rtol=1e-7, atol=1e-14)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("call", ["floor", "ceil", "round", "trunc", "frac", "sgn", "sign"])
 def test_a_call_that_steps_still_has_no_derivative(tmp_path, call):
     model = _decay(tmp_path, f"{call}(p)", 0.5)

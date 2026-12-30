@@ -248,21 +248,12 @@ def test_each_family_closed_form_agrees_with_its_spec_integrated_branch_by_branc
         np.testing.assert_array_less(gap, 1e-12 * peak + 1e-20, err_msg=side)
 
 
-# ── The family cases' marks ─────────────────────────────────────────────────
+# ── The family cases ─────────────────────────────────────────────────
 
 import dataclasses  # noqa: E402
 
 from _case import CaseError  # noqa: E402
 from _cases import _families as F  # noqa: E402
-
-
-def test_a_mark_names_a_point_the_sweep_has():
-    case = BY_NAME["pulse_time"]
-    cols = F.columns("window", "time")
-    (k,) = F.keys(case, [({}, cols, ("1e-10",), ("u4",))])
-    assert k == "pulse_time|rtol=1e-10,grid=u4,sens=kx+c+w"
-    with pytest.raises(CaseError, match="no point"):
-        F.keys(case, [({"w": 0.5}, cols, ("1e-10",), ("u4",))])
 
 
 def test_a_clock_row_puts_its_crossing_at_the_time_it_names():
@@ -321,15 +312,3 @@ def test_the_state_steps_offset_lies_outside_its_crossings_uncertainty():
     )
     assert S.run_point(case, p_case).outcome == "PASS"
     assert S.run_point(hair, point(1e-6, Offset(31), cols, k2=1.0)).outcome == "DIFF"
-
-
-def test_every_flip_is_left_out_of_its_case_with_its_count():
-    from _cases import _flips
-
-    assert len(_flips.FLIPS) >= 60
-    for key, (passed, kind) in _flips.FLIPS.items():
-        case = BY_NAME[key.split("|", 1)[0].split("[", 1)[0]]
-        why = case.exclude[key]
-        assert f"{passed} of {_flips.RUNS}" in why or f"all {_flips.RUNS}" in why
-        assert key not in case.known and key not in {case.key(p) for p in case.slice}
-        assert kind in _flips.WHY or len(kind) > 40

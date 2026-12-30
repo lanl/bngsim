@@ -113,6 +113,7 @@ def test_jacobian_fd_still_differences_the_polish():
     )
 
 
+@pytest.mark.previous_engine
 def test_jacobian_fd_with_no_dual_evaluation_differences_the_certificate(monkeypatch):
     """With no dual evaluation the certificate's matrix at the root is a
     difference quotient: one RHS evaluation per unknown."""
@@ -130,6 +131,7 @@ def test_jacobian_fd_with_no_dual_evaluation_differences_the_certificate(monkeyp
     )
 
 
+@pytest.mark.previous_engine
 def test_march_installs_the_closed_form_jacobian():
     """The CVODE march too — its setups are the other half of issue #127.
 

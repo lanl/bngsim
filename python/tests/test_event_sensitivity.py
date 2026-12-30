@@ -551,6 +551,7 @@ class TestStateDependentTrigger:
         expected = np.where(t < t_star, np.exp(-k * t), 2.0 * np.exp(-k * (t - t_star)) / s0)
         np.testing.assert_allclose(ana, expected, rtol=1e-6, atol=1e-8)
 
+    @pytest.mark.previous_engine
     def test_unresolvable_crossing_rate_refuses_rather_than_dividing(self):
         """The transversality condition is the denominator of dt*/dθ.
 
@@ -723,6 +724,7 @@ class TestStateDependentTrigger:
         ana = np.asarray(r.sensitivities_ic)[:, 0, 0]
         np.testing.assert_allclose(ana, np.zeros_like(ana), atol=1e-9)
 
+    @pytest.mark.previous_engine
     def test_event_triggered_by_another_event_refuses(self):
         """SBML "events triggering events" is a second jump at the same instant.
 
@@ -1397,6 +1399,7 @@ class TestADerivedTriggerParameterGetsItsOwnColumn:
         assert sens[:, 0] == pytest.approx(sens[:, 1], rel=1e-12, abs=1e-14)
 
 
+@pytest.mark.previous_engine("t_first*floor(time())")
 @pytest.mark.parametrize("rule", ["t_first + 0.1*time()", "t_first*floor(time())"])
 def test_a_refused_rule_threshold_names_the_identifier_that_blocks_it(rule):
     """Issue #822: when the core refuses an event the ahead-of-run detector also

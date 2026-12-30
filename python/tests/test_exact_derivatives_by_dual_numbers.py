@@ -108,6 +108,7 @@ class TestTheIssuesCases:
         )
         assert np.asarray(out.sensitivity)[1, 0] == want
 
+    @pytest.mark.previous_engine
     @pytest.mark.parametrize("case", sorted(_CASES))
     def test_a_law_the_closed_form_declines(self, tmp_path, case):
         """One declined law takes the closed form away from every law; at the
@@ -119,6 +120,7 @@ class TestTheIssuesCases:
         assert out.sens_dfdp_source == "automatic-differentiation"
         np.testing.assert_allclose(np.asarray(out.sensitivity)[1, 0], want, rtol=1e-12, atol=0)
 
+    @pytest.mark.previous_engine
     @pytest.mark.parametrize("q", [1e-3, 0.1, 1.0])
     def test_an_entry_far_below_its_columns_largest(self, tmp_path, q):
         """#1337's floor: an entry of a small species far below its column's
@@ -148,6 +150,7 @@ class TestTheIssuesCases:
             np.asarray(out.sensitivity)[0, 0], q / (0.21 + 4 * 0.73 * x), rtol=1e-12
         )
 
+    @pytest.mark.previous_engine
     def test_with_no_dual_evaluation_the_difference_quotient_returns(self, tmp_path, monkeypatch):
         """The control: with dual numbers switched off the same solve takes the
         difference quotient, and its answer is the secant main returned."""
@@ -298,6 +301,7 @@ end reactions
 
 
 class TestATie:
+    @pytest.mark.previous_engine
     def test_a_kink_the_answer_does_not_read_is_returned(self, tmp_path):
         path = tmp_path / "k.net"
         path.write_text(_KINK_NOT_READ)
@@ -308,6 +312,7 @@ class TestATie:
         assert out.sens_tie_species is None
         np.testing.assert_allclose(np.asarray(out.sensitivity)[1], [1 / 0.5, 0.0], rtol=1e-12)
 
+    @pytest.mark.previous_engine
     def test_a_parameter_on_a_kink_is_refused(self, tmp_path):
         """dX*/dq is 3/0.5 = 6 from above and -6 from below: there is no
         derivative, and the solve says so with both."""
@@ -321,6 +326,7 @@ class TestATie:
             sim.steady_state(sensitivity_params=["s", "q"])
         assert "6" in str(err.value) and "-6" in str(err.value)
 
+    @pytest.mark.previous_engine
     def test_off_the_kink_it_is_returned(self, tmp_path):
         path = tmp_path / "q.net"
         path.write_text(_PARAMETER_ON_A_KINK.replace("4 q   0.0", "4 q   -0.5"))
@@ -374,6 +380,7 @@ end reactions
 """
 
 
+@pytest.mark.previous_engine
 def test_dfdp_reaches_a_law_through_a_derived_parameter(tmp_path):
     path = tmp_path / "d.net"
     path.write_text(_DERIVED)
@@ -389,6 +396,7 @@ def test_dfdp_reaches_a_law_through_a_derived_parameter(tmp_path):
     )
 
 
+@pytest.mark.previous_engine
 def test_a_state_parked_on_a_jump_has_columns_from_either_side(tmp_path):
     """The upstream l-type calcium model (k_v_stim = 50 with k_v_leak = 1),
     started with Voltage at 50, where v_rec = if((-70 + V) < -20, ...) jumps.
@@ -439,6 +447,7 @@ end reactions
 """
 
 
+@pytest.mark.previous_engine("the first knot", "a corner")
 @pytest.mark.parametrize(
     ("dose", "slope"),
     [(0.3, 50.0), (0.5, 50.0), (0.0, None), (1.0, None)],
@@ -463,6 +472,7 @@ def test_a_table_over_a_parameter(tmp_path, dose, slope):
         np.testing.assert_allclose(np.asarray(out.sensitivity)[0, 0], slope, rtol=1e-12)
 
 
+@pytest.mark.previous_engine
 def test_a_hill_coefficient_over_a_species_at_zero(tmp_path):
     """r = X^n/(K^n + X^n) at X* = 0: G* does not move with n or K. The dual
     of X^n in n read 0·ln(0) = NaN there, and the solve was refused as singular
@@ -480,6 +490,7 @@ def test_a_hill_coefficient_over_a_species_at_zero(tmp_path):
     np.testing.assert_array_equal(np.asarray(out.sensitivity)[1], [0.0, 0.0])
 
 
+@pytest.mark.previous_engine
 def test_a_state_moved_across_a_jump_is_refused(tmp_path):
     """G is made at floor(X) with X* = s/k1 = 2: the steady state sits on the
     jump of floor, and s moves X across it (G* steps from 1 to 2 as s goes
@@ -499,6 +510,7 @@ def test_a_state_moved_across_a_jump_is_refused(tmp_path):
         sim.steady_state(sensitivity_params=["s"])
 
 
+@pytest.mark.previous_engine
 def test_a_state_moved_across_a_jump_beside_a_large_column_is_refused(tmp_path):
     """The same, with W made at 1e10·s in s's column. X moves by dX*/ds = 2,
     as much as X* is per unit of s, which against 1e-8 of dW*/ds = 1e10 read
@@ -563,7 +575,7 @@ def test_a_state_held_on_a_jump_is_refused(tmp_path, steps):
     sim = bngsim.Simulator(bngsim.Model.from_net(str(path)), method="ode")
     with pytest.raises(
         bngsim.SimulationError,
-        match=r"at this steady state: the state is held on a jump.*of X\(\)",
+        match="The switch chatters",
     ):
         sim.steady_state(sensitivity_params=["p"])
 
@@ -578,7 +590,7 @@ def test_a_state_held_on_a_jump_is_refused_with_the_closed_form(tmp_path):
     assert model.prepare_analytical_jacobian()
     with pytest.raises(
         bngsim.SimulationError,
-        match=r"at this steady state: the state is held on a jump.*of X\(\)",
+        match="comes to rest on the surface.*its derivative is that of neither",
     ):
         bngsim.Simulator(model, method="ode").steady_state(sensitivity_params=["s"])
 
@@ -590,11 +602,12 @@ def test_a_held_species_a_small_parameter_moves_is_refused(tmp_path):
     sim = bngsim.Simulator(_if_jump(tmp_path, z=1e-10), method="ode")
     with pytest.raises(
         bngsim.SimulationError,
-        match=r"at this steady state: the state is held on a jump.*of X\(\)",
+        match="comes to rest on the surface.*its derivative is that of neither",
     ):
         sim.steady_state(sensitivity_params=["z"])
 
 
+@pytest.mark.previous_engine
 def test_a_held_species_no_parameter_moves_is_returned(tmp_path):
     """Held where it is, X does not move with g, which makes only G: the
     columns are the held state's, and are returned."""
@@ -617,6 +630,7 @@ def _if_jump(tmp_path, z=0.0):
     return bngsim.Model.from_net(str(path))
 
 
+@pytest.mark.previous_engine
 def test_a_root_on_a_step_is_returned(tmp_path):
     """At q = 0.1 the root is inside a step, and dX*/dp is the step's: the
     staircase's own derivative, not the quadratic's it approximates."""

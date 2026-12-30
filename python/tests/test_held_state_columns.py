@@ -1563,7 +1563,7 @@ def _power_on_surface_errors(x0, xth, k, p, event, rtol=1e-8):
 def test_the_issues_model_runs_with_its_event_2377():
     """The issue's model: the event writes q, which nothing reads, at t = 1, and
     X reaches Xth = 5 at t = 5. The held run stopped there, refusing the column
-    for Xth; it now gives today's engine's dX(8)/dXth = -11.0885."""
+    for Xth; it now gives the previous engine's dX(8)/dXth = -11.0885."""
     times = [0.0, 3.0, 8.0]
     got = {}
     for switches in ("live", "held"):
@@ -1603,7 +1603,7 @@ def test_columns_infinite_on_the_surface_at_other_exponents_2377(p):
 def test_a_column_not_finite_inside_the_branch_is_still_refused_2377():
     """d/dp of sqrt(p - q) with p = q is infinite on the whole branch, not only
     on its surface, so a read inside the branch is no start for the column: the
-    run is still refused by name, as today's engine refuses it."""
+    run is still refused by name, as the previous engine refuses it."""
     model = bngsim.Model.from_antimony_string(
         "species X; X = 0; Xth = 5; k = 1; p = 2; q = 2; e = 0\n"
         "J0: -> X; k + piecewise(sqrt(p - q), X >= Xth, 0)\n"
@@ -1628,7 +1628,7 @@ def test_a_column_not_finite_inside_the_branch_is_still_refused_2377():
 def test_a_column_start_no_step_can_resolve_runs_2059(p, x0, xth, k, rtol):
     """At a small exponent and a tight tolerance, the column grows like
     (X - Xth)^p faster than the error test allows over any step the clock can
-    take. These runs were refused by name (issue #2377), and today's engine
+    take. These runs were refused by name (issue #2377), and the previous engine
     refuses or stalls on them. The start past the surface is now worked out
     apart from the solver, and both columns match the closed form."""
     errs = _power_on_surface_errors(x0, xth, k, p, False, rtol=rtol)

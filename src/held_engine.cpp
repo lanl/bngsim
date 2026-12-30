@@ -12,7 +12,7 @@
 //   x⁺ = x⁻ to the bit.
 // * G4: the run restarts exactly at (t*, x(t*)), on the new branches, and the
 //   restart takes its first step. It restarts at a smooth pulse's stop too,
-//   where no branch flips, as today's engine does (#1286).
+//   where no branch flips, as the previous engine does (#1286).
 // * G6, D1: a row asked at t reports the solution at t, and a row exactly on
 //   an instant the state and columns after it (D1 (a)): the instants at or
 //   before a row are applied before the row is recorded. It reads a switch
@@ -157,6 +157,7 @@ void Loop::go_by_crossings(double tout) {
         host.on_event_step(t, integ.state());
         host.on_event_advance(t, integ.state(), /*at_output=*/true);
     }
+    host.lift_surfaces(t, integ.state());
     unless_closing_in(t, [&] {
         host.check_rest(t, t_prev_row, ended_at.value_or(t_last), integ.state(),
                         /*from_root=*/false);

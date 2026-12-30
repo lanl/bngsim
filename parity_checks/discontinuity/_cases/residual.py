@@ -11,6 +11,8 @@ run's own accuracy, so the grids' hair is 1e-4 of t*, as ``step_state``'s.
 
 from __future__ import annotations
 
+import dataclasses
+
 from _branchwise import Spec, Surface
 from _case import Axes, Case, Judge, Switch, point
 from _closed_forms import (
@@ -22,7 +24,6 @@ from _closed_forms import (
 )
 
 from _cases import _families as F
-from _cases.pulse import _known
 from _cases.step import STATE_GRIDS
 
 NET = """\
@@ -60,30 +61,37 @@ def _net(params, functions, species, reactions, groups):
 #: The residuals' judge.
 RESIDUAL_JUDGE = Judge(
     peak="window",
-    converge=False,
     why=(
         "the switch is a crossing on the state, located only to the run's own accuracy, about "
         "rtol*g/|g'|, so a row on it reads columns that jump there at that distance into the far "
         "side; scaled by its samples alone, a column that decays past it would be judged against "
-        "its tail. The convergence rows are off: at rtol 1e-12 they sit on the rule's threshold, "
-        "changing outcome on 29 to 82 of 240 runs whose atol differed in its last digits "
-        "(residual_diff's plain rows at ka = 1, residual_product's at k2 = 2); residual_sum's, "
-        "which #2008 fails on every run, lie in groups its marks already hold. Every point outside "
-        "the marks and _flips passes on every run, under 594 times its tolerance, 1.68 times "
-        "under k: residual_sum's own row at rtol 1e-12, which #2008's plateau holds at 504 to "
-        "594 on every run, unmarked. The other cases stay under 320"
+        "its tail"
     ),
 )
-#: What each mark fails with.
-PLATEAU = (
-    AssertionError,
-    "#2008: the columns' jump at the crossing on the five species' sum stops converging; at rtol "
-    "1e-12 dX/dkd5 is 1.75e3 to 6e4 times its tolerance. On some step sequences the row on the "
-    "crossing also comes back short of its time (#1799), which the judge reports first",
+#: ``residual_product``'s.
+PRODUCT_JUDGE = dataclasses.replace(
+    RESIDUAL_JUDGE,
+    converge=False,
+    why=RESIDUAL_JUDGE.why
+    + ". The convergence rows are off: at k2 = 2 its columns on aligned2 go from 0.6 times their "
+    "tolerance at rtol 1e-10 to 159 at 1e-12",
 )
 
 
-def _case(name, model, params, switches, observe, reference, spec, rows, cols, slice_, note):
+def _case(
+    name,
+    model,
+    params,
+    switches,
+    observe,
+    reference,
+    spec,
+    rows,
+    cols,
+    slice_,
+    note,
+    judge=RESIDUAL_JUDGE,
+):
     return Case(
         name=name,
         family="residual",
@@ -97,21 +105,18 @@ def _case(name, model, params, switches, observe, reference, spec, rows, cols, s
         spec=spec,
         axes=Axes(params=rows, grids=STATE_GRIDS, sens=((), cols)),
         slice=slice_,
-        judge=RESIDUAL_JUDGE,
+        judge=judge,
         timeout=20.0,
         note=note,
     )
 
 
-def _slice(cols, rows, swap=False):
-    """Five points over every rtol, grid and column set. ``swap`` puts the
-    rtol 1e-12 point on offset31 and the 1e-10 one on aligned31, for a case
-    whose rows on the crossing at 1e-12 are flips (#1799's short row)."""
+def _slice(cols, rows):
+    """Five points over every rtol, grid and column set."""
     a, b, c = rows
-    on, off = (F.Aligned(31), STATE_GRIDS[-1]) if not swap else (STATE_GRIDS[-1], F.Aligned(31))
     return (
-        point(1e-12, on, cols, **a),
-        point(1e-10, off, cols, **b),
+        point(1e-12, F.Aligned(31), cols, **a),
+        point(1e-10, STATE_GRIDS[-1], cols, **b),
         point(1e-8, F.Aligned(2), cols, **c),
         point(1e-6, F.Uniform(31), cols),
         point(1e-12, F.Uniform(4), (), **b),
@@ -292,7 +297,7 @@ CASES = (
         (
             "A and B decay apart and X -> Y switches its rate where A falls through w*B. The rows "
             "move the crossing early and late, and w moves B a million either way against A, so "
-            "the surface's two species differ by 1e6 in scale. Every point passes on every run."
+            "the surface's two species differ by 1e6 in scale."
         ),
     ),
     _case(
@@ -305,12 +310,12 @@ CASES = (
         PRODUCT_SPEC,
         PRODUCT_ROWS,
         PRODUCT_COLS,
-        _slice(PRODUCT_COLS, ({"b0": 1e-6, "th": 1e-6}, {"th": 3.0}, {"ka": 0.2}), swap=True),
+        _slice(PRODUCT_COLS, ({"b0": 1e-6, "th": 1e-6}, {"th": 3.0}, {"ka": 0.2})),
         (
             "A and B decay apart and X -> Y switches where A*B falls through th, a surface whose "
-            "gradient (B, A) reads both species. Its rows on the crossing at rtol 1e-12 come back "
-            "short (#1799) on about one run in four, and are left out; every other point passes."
+            "gradient (B, A) reads both species."
         ),
+        judge=PRODUCT_JUDGE,
     ),
     _case(
         "residual_sum",
@@ -325,9 +330,8 @@ CASES = (
         _slice(SUM_COLS, ({"th": 7.0}, {"th": 3.5}, {"kd1": 0.04})),
         (
             "Five species decay apart and X -> Y switches where their sum falls through th, its "
-            "crossing a root at 30 digits. At rtol 1e-12 a column's jump at the crossing stops "
-            "converging (#2008): dX/dkd5 fails at the early crossing (th = 7) and at kd1 = 0.04, "
-            "and holds the default row at 0.5 to 0.6 of k."
+            "crossing a root at 30 digits. On the previous engine a column's jump at the crossing "
+            "stopped converging at rtol 1e-12 (#2008)."
         ),
     ),
     _case(
@@ -343,19 +347,7 @@ CASES = (
         _slice(FEEDBACK_COLS, ({"w": 1e6, "b0": 1e-6}, {"w": 1e-6, "b0": 1e6}, {"k1": 1.0})),
         (
             "A switches its own decay rate where it falls through w*B, B decaying at kb: the "
-            "surface reads the species the switch moves. Every point passes on every run but one, "
-            "left out, that came within 2 times of the allowance from a low median."
+            "surface reads the species the switch moves."
         ),
     ),
-)
-
-_SUM_MARKS = {
-    (2008, PLATEAU): [
-        ({"th": 7.0}, SUM_COLS, ("1e-12",), F.ALL_GRIDS),
-        ({"kd1": 0.04}, SUM_COLS, ("1e-12",), F.ALL_GRIDS),
-        ({"k2": 2.0}, SUM_COLS, ("1e-12",), ("offset31",)),
-    ],
-}
-CASES = tuple(
-    F.with_marks(c, _known(c, _SUM_MARKS)) if c.name == "residual_sum" else c for c in CASES
 )

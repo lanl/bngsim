@@ -1,4 +1,4 @@
-# `crossing_schedule` — the crossing schedule against today's code and the discontinuity suite
+# `crossing_schedule` — the crossing schedule against the previous engine's code and the discontinuity suite
 
 The check behind #2050 (phase 3.3 of
 [#1781](https://github.com/lanl/bngsim/issues/1781)).
@@ -26,18 +26,18 @@ checks five properties:
    stand-in in the C check of that clock's rate: the schedule evaluates the
    rate in ExprTk only and leaves a switch on the clock to a root. A table in
    any other tree is an error.
-3. **Stop times against today's code.** Compares the schedule's evaluated
-   crossing and smooth-pulse times against today's `crossings_with_periodic`,
+3. **Stop times against the previous engine's code.** Compares the schedule's evaluated
+   crossing and smooth-pulse times against the previous engine's `crossings_with_periodic`,
    `table_function_stops`, and `smooth_pulse_stops`, counting exact IEEE-754
    bit-matches, ulp-level rounding differences, and classifying every extra or
    absent stop by cause.
-4. **Sensitivities `∂T/∂p`.** Compares `total_derivs` against today's
-   `compute_switch_time_sens` on every crossing today computes (reconstructing
-   today's full `dT/dp = ∂threshold/∂p − s_clock(t*)` on unit-rate clocks where
-   today leaves `−s_clock(t*)` to the C++ engine), and on `--suite` also runs an
+4. **Sensitivities `∂T/∂p`.** Compares `total_derivs` against the previous engine's
+   `compute_switch_time_sens` on every crossing the previous engine computes (reconstructing
+   the previous engine's full `dT/dp = ∂threshold/∂p − s_clock(t*)` on unit-rate clocks where
+   the previous engine leaves `−s_clock(t*)` to the C++ engine), and on `--suite` also runs an
    independent central finite-difference check of `schedule.evaluate` on every
    case's crossings (including D7 clocks, D11 numerical solves, and periodic
-   switches that today refuses or leaves to state roots).
+   switches that the previous engine refuses or leaves to state roots).
 5. **Against the discontinuity suite's `Switch.reads` (`--suite`).** Lists every
    clock switch that the suite declares `state` and the schedule takes under
    contract D7 as an expected difference rather than a wrong declaration.
@@ -73,7 +73,7 @@ Measured on fresh `_bngsim_core` built from `b0429ee1739a`.
   missing (all 8 on `quasi_time`, intentionally marked `root_on_t` under D11(a)
   because `sin(t) + sin(sqrt(2)*t)` is quasi-periodic and unbracketable).
   - On `triangle_time` (`24.9985`), `gauss_time` (`25.0`), and `gauss_clock`
-    (`25.0`), the schedule produces the exact IEEE-754 value where today's code
+    (`25.0`), the schedule produces the exact IEEE-754 value where the previous engine's code
     is 1 ulp off.
   - On `periodic_window` (#1805), `many_crossings`, and `kepler_time`, times
     agree within 1–2 ulps (different operation order in trig / bisection).
@@ -81,7 +81,7 @@ Measured on fresh `_bngsim_core` built from `b0429ee1739a`.
   - `d7_clock_schedule`: **104** stops across the 30 suite cases whose counter
     clocks are scheduled directly under contract D7 (listed below).
   - `table_index_function_or_clock`: **2** stops on `table_index_function`
-    (#1657, where today misses table functions indexed by a function).
+    (#1657, where the previous engine misses table functions indexed by a function).
   - `event_trigger_stop`: **1** stop (event trigger scheduled on time).
 - **Sensitivities vs `compute_switch_time_sens`:** **26** checked, **0**
   mismatches; independent central-FD cross-check: **0** mismatches across all
@@ -112,7 +112,7 @@ Measured on fresh `_bngsim_core` built from `b0429ee1739a`.
   `closed`: **8,287**, `periodic`: **883**, `constant`: **665**,
   `numerical`: **3** (`SIR_v5.bngl.net`, `SIR_v5.bngl.xml`,
   `Westerhoff2020.xml`), **`root_on_t`: 0**.
-- **Today's legacy code timed out (>15 s):** **1** (`BIOMD0000000988/Westerhoff2020.xml`,
+- **The previous engine's legacy code timed out (>15 s):** **1** (`BIOMD0000000988/Westerhoff2020.xml`,
   filed as [#2281](https://github.com/lanl/bngsim/issues/2281): SymPy's
   `piecewise_fold` explodes exponentially as 2⁵² on its 52-term `n_lockdowns`
   sum; `crossing_schedule` builds it in 37 ms and evaluates in 4 ms with zero
@@ -121,12 +121,12 @@ Measured on fresh `_bngsim_core` built from `b0429ee1739a`.
   - **5,695** exact bit-matches (RHS and event triggers).
   - **976** exact matches on non-RHS helper functions.
   - **2,985** within 1–14 ulps across 29 models (e.g., `BIOMD0000000577` where
-    our schedule produces exact `4.0` vs today's `3.9999999999999964`;
-    `BIOMD0000000695` exact `7/3 = 2.3333333333333335` vs today's
-    `2.33333333333333`; `BIOMD0000000171` exact `12.0` vs today's
+    our schedule produces exact `4.0` vs the previous engine's `3.9999999999999964`;
+    `BIOMD0000000695` exact `7/3 = 2.3333333333333335` vs the previous engine's
+    `2.33333333333333`; `BIOMD0000000171` exact `12.0` vs the previous engine's
     `12.000000000000002`; and 1–2 ulp trig differences on `BIOMD0000000055`/
     `0078`/`0083`).
-  - **714** today-nudged duplicates (today's code emits adjacent shifted copies
+  - **714** nudged duplicates (the previous engine's code emits adjacent shifted copies
     around a periodic step where our schedule emits the single exact crossing).
   - **368** event-moved later-leg stops (`BIOMD0000000613`, `BIOMD0000000620`,
     `BIOMD0000000621`: events reassign held parameters/clocks on later legs,
@@ -144,7 +144,7 @@ Measured on fresh `_bngsim_core` built from `b0429ee1739a`.
     - `BIOMD0000000312` (1 stop): `floor(time()/tau)` crossing right at
       `t = 100.0 = t_end` (`(t_start, t_end]` inclusive of `t_end`).
 - **Smooth pulses:** **0** missing, **9** extra (genuine Gaussian/exp-quadratic
-  bumps in `BIOMD0000000381`, `MODEL1006230045`, `MODEL2105110001` that today's
+  bumps in `BIOMD0000000381`, `MODEL1006230045`, `MODEL2105110001` that the previous engine's
   detector missed).
 - **Sensitivities vs `compute_switch_time_sens`:** **1,723** checked, **0**
   mismatches.

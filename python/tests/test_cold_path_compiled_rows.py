@@ -84,6 +84,7 @@ def test_a_compiled_cold_run_makes_no_function_pass_per_row(name, monkeypatch):
     assert many - few < 100, (few, many)
 
 
+@pytest.mark.previous_engine
 def test_an_interpreted_cold_run_makes_one_pass_per_row(monkeypatch):
     """The interpreter's rows are unchanged: one pass each, with the RHS's."""
     _, few = _run("event", 11, codegen=False, monkeypatch=monkeypatch)
@@ -286,6 +287,7 @@ def _relax(tmp_path, kind, a0):
     return bngsim.Model.from_net(str(path))
 
 
+@pytest.mark.previous_engine("observable-from-below-301")
 @pytest.mark.parametrize("n_points", [301, 1001])
 @pytest.mark.parametrize("a0", [10.0, 0.0], ids=["from-above", "from-below"])
 @pytest.mark.parametrize(

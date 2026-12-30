@@ -121,7 +121,7 @@ def known_rows_passing(cases, baseline: dict) -> list[str]:
 
 
 def test_the_rule_names_a_known_failure_the_baseline_records_as_passing():
-    case = BY_NAME["clock_step"]
+    case = BY_NAME["late_switch"]
     k1, k2, *rest = sorted(case.known)
     baseline = {
         "cases": {k: {"outcome": "DIFF"} for k in rest}

@@ -156,6 +156,7 @@ def test_the_compiled_path_matches_the_interpreter(tmp_path, tag, a, b, body, a0
     assert abs(interpreted[-1] - interpreted[0]) > 1e-6
 
 
+@pytest.mark.previous_engine
 def test_a_sensitivity_run_builds_and_falls_back(tmp_path):
     """The shape the issue was reported in, and the fallback it should reach.
 

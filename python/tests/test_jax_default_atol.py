@@ -319,6 +319,7 @@ def _binding_gradient(tmp_path):
     return np.asarray(run.sensitivities)[-1, 0, :]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("kw", [{}, {"chunk_size": 1}], ids=["one call", "chunked"])
 def test_a_gradient_on_the_difference_quotient_is_the_plain_calls(tmp_path, kw):
     """Issue #1446. The run a gradient takes on a model whose sensitivities
@@ -385,6 +386,7 @@ def _count_steps(monkeypatch):
     return steps
 
 
+@pytest.mark.previous_engine
 def test_a_tight_rtol_gradient_on_the_difference_quotient_ends(tmp_path, monkeypatch):
     """Read at rtol of each species' scale at the start, the scalar held Y, Z
     and C to 1e-16 at rtol 1e-12, and the difference quotient cannot resolve a
@@ -457,6 +459,7 @@ def _gradient_runs(tmp_path, monkeypatch, text, rtol, **kw):
     return readings
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("kw", [{}, {"chunk_size": 1}], ids=["one call", "chunked"])
 def test_the_gradients_run_on_the_quotient_integrates_at_what_it_resolves(
     tmp_path, monkeypatch, kw

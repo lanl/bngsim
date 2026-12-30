@@ -24,11 +24,11 @@ from __future__ import annotations
 import functools
 import math
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import combinations, islice
 from types import MappingProxyType
-from typing import cast
+from typing import NamedTuple, cast
 
 from bngsim._expr_tree import (
     CONSTANTS,
@@ -69,7 +69,9 @@ from bngsim._switch_table import (
     Switch,
     SwitchTable,
     TableSpec,
+    _number,
     breaking_knots,
+    domain_edges,
     read_switches,
 )
 
@@ -117,6 +119,8 @@ _MAX_BRACKET_DEPTH = 16
 # of two exponentials is about twice the last: sixteen of them took minutes, and then gave up.
 _MAX_DERIVATIVE_NODES = 2000
 _STEP_FUNCTIONS = ("floor", "ceil", "trunc", "frac", "round", "rint", "mod")
+# A guard that no time meets, for a crossing that stands only where the whole condition turns.
+_NEVER = Compare("<", Sym(_T_VAR), Neg(Num("1e300")))
 # Smooth-pulse reach factors (issue #1286): exp(-6^2) ~ 2.3e-16, 4*exp(-2*19) ~ 1.2e-16.
 _REACH_EXP = 6.0
 _REACH_HYPERBOLIC = 19.0
@@ -959,6 +963,7 @@ def _normalize_node(node: Node) -> Node:
     - ``ln(u)`` -> ``Func('log', (u,))``
     - ``Const('true')`` / ``Const('false')`` -> ``1`` / ``0`` (C-printable!)
     - ``sum``/``mul``/``avg`` -> arithmetic
+    - an exponent written as arithmetic, ``u^(1/2)`` -> ``u^0.5``
     - ``equal(a, b)`` / ``not_equal(a, b)`` kept as-is (handled elsewhere)
     """
 
@@ -1011,6 +1016,8 @@ def _normalize_node(node: Node) -> Node:
             return Logic(n.op, a_k, b_k)
         if not kids:
             return n
+        if isinstance(n, Arith) and n.op == "^" and (e := _number(kids[1])) is not None:
+            return Arith("^", kids[0], _num(e))
         return _rebuild(n, kids)
 
     return cast(Node, fold_shared(node, combine))
@@ -1618,8 +1625,7 @@ def _mv_rational(node: Node) -> tuple[_MvPoly, _MvPoly] | None:
 # ─── Model context & clock trajectories ───────────────────────────────────────
 
 
-@dataclass(frozen=True)
-class _RxnMeta:
+class _RxnMeta(NamedTuple):
     stat_factor: float = 1.0
     per_species_volume_scaling: bool = False
 
@@ -2488,6 +2494,31 @@ def _solve_affine(
     return [_make_term(ctx, val, use_dt, guard=g, touch=touch, label=label)]
 
 
+def _poly_about(expr: Node, less: Node = _ZERO) -> Callable[[Node], _TPoly | None]:
+    """``expr - less`` as a polynomial, with what is asked read for ``_T_VAR``."""
+
+    def about(at: Node) -> _TPoly | None:
+        poly = _as_poly(_subst(expr, {_T_VAR: at}), _T_VAR, max_deg=2)
+        return None if poly is None else _tp_sub(poly, () if _is_num(less, 0.0) else (less,))
+
+    return about
+
+
+def _rational_about(expr: Node, part: int) -> Callable[[Node], _TPoly | None]:
+    """The numerator (``part`` 0) or the denominator (1) of ``expr``, so read."""
+
+    def about(at: Node) -> _TPoly | None:
+        rational = _as_rational(_subst(expr, {_T_VAR: at}), _T_VAR, max_deg=2)
+        return None if rational is None else rational[part]
+
+    return about
+
+
+def _middle(c1: Node, c2: Node) -> Node:
+    """Halfway between the two roots of ``c2*u^2 + c1*u + c0``."""
+    return _div(_neg(c1), _mul(_TWO, c2))
+
+
 def _solve_quadratic(
     ctx: _BuildCtx,
     c0: Node,
@@ -2497,8 +2528,13 @@ def _solve_quadratic(
     guard: Node | None,
     touch: bool,
     label: str,
+    about: Callable[[Node], _TPoly | None],
 ) -> list[CrossingTerm]:
-    """Solve ``c2*u^2 + c1*u + c0 = 0`` in closed form."""
+    """Solve ``c2*u^2 + c1*u + c0 = 0`` in closed form, as ``u = m ± sqrt(-c/a)`` about its
+    middle ``m``. ``about(m + u)`` is the quadratic with ``m + u`` read for ``u``, whose first and
+    last coefficients are ``c`` and ``a``. ``((t - 50)/1e-6)^2 < 1`` has its two times 2e-6 apart,
+    and multiplied out about 0 it is ``1e12*t^2 - 1e14*t + 2.5e15 - 1``, whose last digits the
+    doubles do not hold."""
     if _is_num(c2, 0.0):
         return _solve_affine(ctx, c0, c1, use_dt, guard, touch, label)
     terms: list[CrossingTerm] = []
@@ -2518,20 +2554,21 @@ def _solve_quadratic(
         terms.append(_make_term(ctx, _ZERO, use_dt, guard=zero_g, touch=True, label=f"{label}0"))
         return terms
 
-    disc = _sub(_pow(c1, _TWO), _mul(_num(4.0), _mul(c2, c0)))
-    two_a = _mul(_TWO, c2)
+    middle = _middle(c1, c2)
+    moved = about(_add(middle, Sym(_T_VAR)))
+    if moved is None or len(moved) != 3:
+        moved = (_add(c0, _mul(middle, _add(c1, _mul(c2, middle)))), _ZERO, c2)
+    square = _div(_neg(moved[0]), moved[2])
     nz = None if isinstance(c2, Num) else Compare("!=", c2, _ZERO)
-    # Distinct roots when disc > 0
-    pos_g = _and(guard, _and(nz, Compare(">", disc, _ZERO)))
-    sq = _func("sqrt", disc)
-    r1 = _div(_sub(_neg(c1), sq), two_a)
-    r2 = _div(_add(_neg(c1), sq), two_a)
-    terms.append(_make_term(ctx, r1, use_dt, guard=pos_g, touch=touch, label=f"{label}-"))
-    terms.append(_make_term(ctx, r2, use_dt, guard=pos_g, touch=touch, label=f"{label}+"))
-    # Double root (touch) when disc == 0
-    zero_g = _and(guard, _and(nz, Compare("==", disc, _ZERO)))
-    r0 = _div(_neg(c1), two_a)
-    terms.append(_make_term(ctx, r0, use_dt, guard=zero_g, touch=True, label=f"{label}0"))
+    # Two roots where the square is above 0
+    pos_g = _and(guard, _and(nz, Compare(">", square, _ZERO)))
+    off = _func("sqrt", square)
+    before, after = _sub(middle, off), _add(middle, off)
+    terms.append(_make_term(ctx, before, use_dt, guard=pos_g, touch=touch, label=f"{label}-"))
+    terms.append(_make_term(ctx, after, use_dt, guard=pos_g, touch=touch, label=f"{label}+"))
+    # Double root (touch) where it is 0
+    zero_g = _and(guard, _and(nz, Compare("==", square, _ZERO)))
+    terms.append(_make_term(ctx, middle, use_dt, guard=zero_g, touch=True, label=f"{label}0"))
     # Degenerate linear root when c2 can vanish (not a nonzero literal).
     if not isinstance(c2, Num):
         deg_g = _and(guard, _and(Compare("==", c2, _ZERO), Compare("!=", c1, _ZERO)))
@@ -2596,7 +2633,15 @@ def _peel_solve(
             if len(diff_poly) == 3:
                 terms.extend(
                     _solve_quadratic(
-                        ctx, diff_poly[0], diff_poly[1], diff_poly[2], use_dt, tg, is_touch, label
+                        ctx,
+                        diff_poly[0],
+                        diff_poly[1],
+                        diff_poly[2],
+                        use_dt,
+                        tg,
+                        is_touch,
+                        label,
+                        _poly_about(lhs, target),
                     )
                 )
                 continue
@@ -3756,7 +3801,17 @@ def _collect_poles_and_edges(
             poles.extend(_solve_affine(ctx, poly[0], poly[1], use_dt, None, True, "pole"))
         elif len(poly) == 3:
             poles.extend(
-                _solve_quadratic(ctx, poly[0], poly[1], poly[2], use_dt, None, True, "pole")
+                _solve_quadratic(
+                    ctx,
+                    poly[0],
+                    poly[1],
+                    poly[2],
+                    use_dt,
+                    None,
+                    True,
+                    "pole",
+                    _poly_about(sp_expr),
+                )
             )
         else:
             return None
@@ -4010,7 +4065,15 @@ def _solve_single_branch(
             elif len(poly) == 3:
                 all_terms.extend(
                     _solve_quadratic(
-                        ctx, poly[0], poly[1], poly[2], use_dt, cur_guard, cur_touch, cur_label
+                        ctx,
+                        poly[0],
+                        poly[1],
+                        poly[2],
+                        use_dt,
+                        cur_guard,
+                        cur_touch,
+                        cur_label,
+                        _poly_about(cur_expr),
                     )
                 )
             continue
@@ -4034,7 +4097,14 @@ def _solve_single_branch(
             p_num, p_den = rat
             den_node = _poly_to_node(p_den, Sym(_T_VAR))
             num_node = _poly_to_node(p_num, Sym(_T_VAR))
-            ng = _and(cur_guard, Compare("!=", den_node, _ZERO)) if len(p_den) > 1 else cur_guard
+            den_at = den_node
+            if len(p_num) == 3 and len(p_den) > 1 and not _is_num(p_num[1], 0.0):
+                # About the middle of the numerator's roots, as those are found.
+                middle = _middle(p_num[1], p_num[2])
+                moved = _rational_about(cur_expr, 1)(_add(middle, Sym(_T_VAR)))
+                if moved is not None:
+                    den_at = _poly_to_node(moved, _sub(Sym(_T_VAR), middle))
+            ng = _and(cur_guard, Compare("!=", den_at, _ZERO)) if len(p_den) > 1 else cur_guard
             if len(p_num) == 2:
                 all_terms.extend(
                     _solve_affine(ctx, p_num[0], p_num[1], use_dt, ng, cur_touch, cur_label)
@@ -4042,7 +4112,15 @@ def _solve_single_branch(
             elif len(p_num) == 3:
                 all_terms.extend(
                     _solve_quadratic(
-                        ctx, p_num[0], p_num[1], p_num[2], use_dt, ng, cur_touch, cur_label
+                        ctx,
+                        p_num[0],
+                        p_num[1],
+                        p_num[2],
+                        use_dt,
+                        ng,
+                        cur_touch,
+                        cur_label,
+                        _rational_about(cur_expr, 0),
                     )
                 )
             # Poles of Q(t) where P(t) != 0 also flip sign for inequalities!
@@ -4075,6 +4153,7 @@ def _solve_single_branch(
                             pg_pole,
                             force_touch,
                             f"{cur_label}.pole",
+                            _rational_about(cur_expr, 1),
                         )
                     )
             continue
@@ -4210,9 +4289,13 @@ def _schedule_zero_expr(
     all_sub_periodic: list[SubPeriodicFamily] = []
     all_numerical: list[NumericalBracket] = []
 
-    # What the crossings of a residual with several pieces are checked against.
+    # The edges past which the residual is no number, as `sqrt(t - 100) - 2` is before 100. A
+    # comparison is false there, and may turn at the edge with no zero of the residual.
+    edges = [] if depth else [e for e in domain_edges(expanded) if _contains_sym(e, _T_VAR)]
+
+    # What the crossings of a residual with several pieces, or with an edge, are checked against.
     turns = None
-    if _find_split_site(expanded, _T_VAR) is not None:
+    if edges or _find_split_site(expanded, _T_VAR) is not None:
         condition = Compare(eff_holds, expanded, _ZERO)
         _, turns = _split_guard_t_vs_param(condition, use_dt, uses_shift)
 
@@ -4220,7 +4303,8 @@ def _schedule_zero_expr(
     # may jump across zero where one of those turns (e.g. `piecewise(t - 2, t > 5, t - 8) > 0`
     # goes from -3 to +3 at t = 5, and `piecewise(1, t > 5, 0) == 1` turns true there).
     work: list[tuple[Node, str, Node | None, int, str]] = [
-        (expanded, eff_holds, None, depth, label)
+        (expanded, eff_holds, None, depth, label),
+        *((e, ">", _NEVER, depth + 1, f"{label}e{i}") for i, e in enumerate(edges)),
     ]
     for g, op, flips, at_depth, g_label in work:
         branches = _split_branches(g, _T_VAR)
@@ -5107,13 +5191,13 @@ def crossing_schedule(model, *, table: SwitchTable | None = None) -> CrossingSch
     data = core.codegen_data()
     param_names = [p["name"] for p in data["parameters"]]
 
-    rxn_meta = tuple(
-        _RxnMeta(
-            stat_factor=float(r.get("stat_factor", 1.0)),
-            per_species_volume_scaling=bool(r.get("per_species_volume_scaling", False)),
-        )
-        for r in data["reactions"]
-    )
+    metas: dict[tuple, _RxnMeta] = {}  # a network's reactions have a few between them
+
+    def meta_of(r: dict) -> _RxnMeta:
+        said = (r.get("stat_factor", 1.0), r.get("per_species_volume_scaling", False))
+        return metas.get(said) or metas.setdefault(said, _RxnMeta(float(said[0]), bool(said[1])))
+
+    rxn_meta = tuple(map(meta_of, data["reactions"]))
     species_meta = tuple(
         _SpeciesMeta(
             amount_valued=bool(s.get("amount_valued", False)),

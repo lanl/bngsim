@@ -126,6 +126,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("jacobian", ["analytical", "fd"])
 def test_a_state_held_on_its_threshold_ends_where_it_did(tmp_path, monkeypatch, jacobian):
     """Control. S is made at 2 below 0.5 and not above, and removed at 1: the
@@ -196,6 +197,7 @@ R2: S -> ; S
 """
 
 
+@pytest.mark.previous_engine
 def test_a_march_over_a_slide_that_runs_away_returns_where_it_stopped_rooting():
     """The SBML form of the slide above. Past 1000 crossings the march goes
     on over the switch with its history, and under the difference quotient

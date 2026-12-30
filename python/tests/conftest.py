@@ -188,6 +188,30 @@ def _own_jacobian_term_records() -> Iterator[None]:
     _jacobian._TERMS_CACHE_DIR = before
 
 
+# ─── Tests of the previous integrator ─────────────────────────────────────────
+#
+# A Simulator integrates on the held engine unless it is asked for another
+# (issue #2060). A test marked `previous_engine` is about the one before it,
+# switches="live": how it works inside, or something it refuses that the held
+# engine runs. Such a test builds its Simulators without naming an engine and
+# gets that one here. Where only some of its cases are about it, the mark names
+# them by their ids. The marked tests go with that engine (issue #2064).
+@pytest.fixture(autouse=True)
+def _the_engine_a_test_is_about(request: pytest.FixtureRequest) -> Iterator[None]:
+    mark = request.node.get_closest_marker("previous_engine")
+    case = getattr(request.node, "callspec", None)
+    if mark is None or (mark.args and (case is None or case.id not in mark.args)):
+        yield
+        return
+    from bngsim import _simulator
+
+    # By hand, not through the test's monkeypatch, whose undo() a test may call.
+    before = _simulator._runs_held
+    _simulator._runs_held = lambda *args, **kwargs: False
+    yield
+    _simulator._runs_held = before
+
+
 # ─── Wall-clock timeouts on a slower build ────────────────────────────────────
 #
 # sanitizers.yml runs this suite against an ASan + UBSan build, two to

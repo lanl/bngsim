@@ -68,8 +68,8 @@ inline constexpr int kHeldMostScreenPoints = 1000;
 inline constexpr int kHeldCrossingsPassed = 5;
 
 // G9 (#1548): number of tolerance bands within which a state at rest on both
-// sides of a jumping surface is refused as come to rest, matching today's
-// kStateSwitchResolveMargin's 4·√N bands.
+// sides of a jumping surface is refused as come to rest, matching the
+// previous engine's kStateSwitchResolveMargin's 4·√N bands.
 inline constexpr double kHeldRestBand = 4.0;
 
 // From 1 to 2, and another for each species `i`: moved by a step times this, no two of them move
@@ -163,6 +163,12 @@ struct HeldEventFireInfo {
     bool is_cascade = false;       // true if armed by an earlier fire in this batch
 };
 
+// What crosses at an instant, for a refusal to name: events, and branch slots.
+struct Crossers {
+    std::vector<int> events;
+    std::vector<int> slots;
+};
+
 // What the loop asks of a run that carries columns, beyond Host (Host::columns).
 class ColumnsHost {
   public:
@@ -171,9 +177,10 @@ class ColumnsHost {
     // Refuses the run's columns at the instant `t` that have no derivative
     // there (contract D12, owed): `at_a_tie`, those the order of the instant's
     // crossings decides, which their τ order differently; `no_tau`, those whose
-    // τ is not finite.
+    // τ is not finite. `there` is what crosses.
     [[noreturn]] virtual void refuse_columns(double t, const std::vector<int> &at_a_tie,
-                                             const std::vector<int> &no_tau) = 0;
+                                             const std::vector<int> &no_tau,
+                                             const Crossers &there) = 0;
 
     // Notes that `columns` have one slope at the instant `t` for their parameter increasing and
     // another for it decreasing, and carry the first from there on (contract D20).
@@ -395,6 +402,12 @@ class Host {
     virtual void check_departing_instant_refusals(double t, const double *x,
                                                   const HeldInstant &instant,
                                                   const HeldClocks *clocks) = 0;
+
+    // Reads a guard on a sum of species from a little above 0 once it has been well above it,
+    // where what it guards goes to 0 with the sum (HeldRoot::fades).
+    virtual void lift_surfaces(double, const double *) {}
+    // Whether surface `r` is one it reads so. What jumps across it is below the tolerances.
+    virtual bool lifted(int) const { return false; }
 
     // Checks #1548's rest refusal at (t, x) over horizon [t_prev, t_end]:
     // refuses a jump switch whose state came to rest within tolerance of its

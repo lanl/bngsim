@@ -124,9 +124,9 @@ class Loop {
     bool ends_at(double t, double tout);
     // Takes at the row at `tout`, where the run is, the crossing of an event's timer that the plan
     // has a little later, where the two are apart by the timer's rounding alone. In exact numbers
-    // the timer is on its threshold there, and the row shows the event, as today's engine has it.
-    // On the last row the event would else be left to a run that goes on from this one, and be lost
-    // where the timer is set again between the two. Whether there was one.
+    // the timer is on its threshold there, and the row shows the event, as the previous engine has
+    // it. On the last row the event would else be left to a run that goes on from this one, and be
+    // lost where the timer is set again between the two. Whether there was one.
     bool take_timers_at_the_row(double tout);
     // The other way round: a trigger that turns just past its threshold (`T > 2`) and has its stop
     // on the row, or a little before, by the timer's rounding alone, turns after the row. Not where

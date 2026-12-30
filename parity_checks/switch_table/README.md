@@ -1,4 +1,4 @@
-# `switch_table` — the switch table against today's code and the engine
+# `switch_table` — the switch table against the previous engine's code and the engine
 
 The check behind #1922 (phase 2.5 of
 [#1781](https://github.com/lanl/bngsim/issues/1781)). `bngsim._switch_table`
@@ -6,22 +6,22 @@ lists every comparison and kink of a model off the expression tree; [the switch
 table](../../docs/development/switch-table.md) says what each entry holds. This
 suite checks that list three ways:
 
-1. **Against today's code**, over every model on hand. For each model,
+1. **Against the previous engine's code**, over every model on hand. For each model,
    [`oracle.py`](oracle.py) builds the table and reads back every surface
-   today's engine stops or roots at: the time stops a run places
+   the previous engine stops or roots at: the time stops a run places
    (`time_discontinuity_conditions`, the SBML loader's registered conditions
    among them), the state roots a plain run gives CVODE
    (`state_switch_root_conditions`), and the knots of a table read at time or
-   at a unit-rate counter (`table_function_breaks`). Today's lists hold
+   at a unit-rate counter (`table_function_breaks`). The previous engine's lists hold
    rewritten texts (a `floor(u)` as `sin(pi*(u))<0`, a `min` as each pair of
    its arguments, an `abs(u)` inside a comparison as `u` and `-u`), so each is
    read back to the surfaces it stands for. A surface is keyed by its residual
    up to a factor of a number and parameters, functions followed. Every one of
-   today's surfaces must match a switch of the table, and every switch of the
-   table that today has no surface for must have a reason. A switch found only
-   in an event's trigger is counted apart: today roots on the trigger as a
+   the previous engine's surfaces must match a switch of the table, and every switch of the
+   table that the previous engine has no surface for must have a reason. A switch found only
+   in an event's trigger is counted apart: the previous engine roots on the trigger as a
    whole, and the pass's own walk finds the switches in it. The keys are the
-   pass's own polynomials, so this check shows that no surface of today's is
+   pass's own polynomials, so this check shows that no surface of the previous engine's is
    missing, not that a residual is right.
 2. **Against the engine**, over the same models. The engine binds each name and
    refreshes each observable and function at a state as a run does, so it can
@@ -74,7 +74,7 @@ suite checks that list three ways:
      share, or a `floor` in the residual), or where a jump's residual is read
      on one side only, is that jump's, and is not read; the run counts them.
 
-   And every one of today's unit-rate counters must be a clock of the table.
+   And every one of the previous engine's unit-rate counters must be a clock of the table.
    These checks share nothing with the pass but its parser and its residuals.
    They are one-sided. A surface the walk does not reach (a narrow band the
    half-decade grid steps over), and a jump that shows only at states the
@@ -109,10 +109,10 @@ tracks, and the third over the whole suite.
 
 - **A construct dropped.** With `floor`, `ceil`, `trunc` and `frac` taken out of
   the pass (`_INTEGER_STEPS`'s branch made unreachable), the oracle finds a
-  surface of today's that the table does not hold in 34 of the 49 files in
+  surface of the previous engine's that the table does not hold in 34 of the 49 files in
   `rr_parity/models` that hold a `floor` or a `ceiling` and load, such as
   BIOMD0000000214's `floor(time()/24)`. In 8 of the other 15 every `floor` sits
-  inside a comparison, which today roots on through it, or in an expression no
+  inside a comparison, which the previous engine roots on through it, or in an expression no
   rate law reads; in 7 another switch of the table has the same surface.
 - **The engine checks.** A network written for the test, its table doctored
   wrong, is caught by each check. A jump is listed as a bend where the
@@ -126,7 +126,7 @@ tracks, and the third over the whole suite.
   A switch on a species is listed as reading parameters only, time or a
   clock, and one on time as reading parameters only. A species whose rate
   reads the state, and one whose rate grows, are listed as clocks; a clock a
-  reaction makes is listed as one at rate 0; and one of today's unit-rate
+  reaction makes is listed as one at rate 0; and one of the previous engine's unit-rate
   counters is left out of the clocks.
   The table as the pass builds it is caught by none: its bends are continuous
   through a zero and a pole of the residual (`1 - c/Xo` deciding
@@ -196,7 +196,7 @@ tracks, and the third over the whole suite.
     mark on the surface put on a part not shown to be one.
   - The engine checks as they now stand, 16 changes: each check weakened (never
     a jump, each reading allowed to move, a clock's rate or its rate 0 not
-    checked, today's counters not checked, the species lines not walked, a
+    checked, the previous engine's counters not checked, the species lines not walked, a
     bend's jump not counted); one branch read for both; a bend read at its
     first sign change, or each line at its first; a pole set aside, or a jump
     of the residual read; the clocks a reaction makes held still; and the
@@ -628,10 +628,10 @@ At fd7adeaf, 2026-12-06.
 | ... reading parameters only / time / a clock / the state | 1,063 / 2,951 / 3,439 / 1,232 |
 | counter clocks (contract D7) | 18,608, 3,251 of them made by a reaction |
 | switches reading a delayed value | 0 |
-| surfaces of today's code | 4,257 |
+| surfaces of the previous engine's code | 4,257 |
 | ... that the table does not hold | 0 |
 | ... that could not be read back | 0 |
-| switches of the table that today has no surface for, without a reason | 0 |
+| switches of the table that the previous engine has no surface for, without a reason | 0 |
 
 Most counter clocks are species that no reaction changes, or that the engine
 holds fixed, which are clocks at rate 0. No model on hand reads a delayed value
@@ -668,7 +668,7 @@ the same table for every file.
 | switches on the state that moved at the probe's points | 1,129 of 1,228 |
 | clocks checked | 18,608 |
 | ... whose rate was not one number, or not 0 at rate 0 | 0 |
-| today's unit-rate counters that are no clock of the table | 0 |
+| the previous engine's unit-rate counters that are no clock of the table | 0 |
 | comparisons listed as bends, probed | 427: 427 continuous |
 | ... whose `if` jumps | 0 |
 | comparisons listed as jumps, probed (at most 40 a model) | 2,788: 2,114 jump, 433 continuous, 82 unclear, 159 unchecked |
@@ -685,9 +685,9 @@ with a slope does; `unchecked` means the walk found no sign change that is a
 zero or a pole of the residual, or, for the rate check, none where the
 rates are finite.
 
-### What each switch reads, by the list of today's that holds it
+### What each switch reads, by the list of the previous engine's that holds it
 
-| reads | today's list | switches |
+| reads | the previous engine's list | switches |
 |---|---|---|
 | a clock | time stops | 3,178 |
 | time | registered | 1,917 |
@@ -704,7 +704,7 @@ rates are finite.
 
 A switch on "registered" is one the SBML loader registers as a condition to stop
 at. 32 more are found only in an event's trigger and are not counted here. The
-3,178 clock switches today stops at as time are its unit-rate counters
+3,178 clock switches the previous engine stops at as time are its unit-rate counters
 (`_structurally_unit_rate`). The 141 + 2 it roots on as state read clocks at
 rate 0 (119), such as an input no reaction changes, or at another constant rate
 (24), such as `tics` made at `tics_per_second`; contract D7 schedules those
@@ -715,13 +715,13 @@ parameters only are comparisons of parameters in SBML event triggers, such as
 GemcitabineCorrected's `Cycle_Int < 0`, which the loader registers. The engine
 checks every one of these readings.
 
-### The table's switches that today has no surface for
+### The table's switches that the previous engine has no surface for
 
 | reason | switches |
 |---|---|
 | it reads parameters only, so no run crosses it | 1,021 |
 | no rate law reads it (an observable's function, or one nothing reads) | 151 |
-| it is inside another switch's condition, as `floor(time()/24)` in `floor(time()/24) > 3`, which today writes the outer comparison through | 71 |
+| it is inside another switch's condition, as `floor(time()/24)` in `floor(time()/24) > 3`, which the previous engine writes the outer comparison through | 71 |
 | it is in an event's assignment, read only when the event fires | 19 |
 | it is an equality, which a run crosses only by landing on it | 11 |
 | a value read as a truth value, as `if(Aobs, …)` | 1 |

@@ -181,10 +181,9 @@ def _assert_runs_as_the_model(
     At a fire time the two report different sides of the instant, so the
     sample there is no check of the trajectory: the run records its row after
     the executions on its stop there (a trigger read on it) and before those
-    it reads just past it (a strict trigger, or a delay that rounds to
-    nothing), while the actions end their phase there and make the changes
-    after it. The start is the one such row the actions write after their
-    changes; see
+    it reads just past it (a strict trigger), while the actions end their phase
+    there and make the changes after it. The start is the one such row the
+    actions write after their changes; see
     test_a_strict_trigger_on_the_start_differs_in_the_first_row_alone."""
     schedule = _schedule(report)
     fire_times = {ft for ft, _, _ in schedule}
@@ -1088,11 +1087,11 @@ def test_a_strict_trigger_beside_an_event_that_sets_a_species_differently_is_ref
 
 
 def test_strict_triggers_with_and_without_a_twin_are_refused(tmp_path):
-    """E1's and E4's strict triggers have a twin on their residual, E0's
-    non-strict one, and the run holds them to a second part of the instant,
-    where they tie; E3's reads the same double through another spelling and
-    runs in the first part. By priority alone E3 sets B last, at 7; the run
-    leaves 5 or 7 as its draw falls, on some grids."""
+    """E1's, E4's and E3's strict triggers read one double through two spellings,
+    and E1's and E4's have a twin on their residual, E0's non-strict one. By
+    priority E3 sets B last, at 7, and the run does so whatever its draw; the
+    engine before #2060 left 5 or 7 as its draw fell, on some grids. The
+    translation, which cannot place them, refuses."""
     x = f"<apply><times/>{_cn('0.009523809523809525')}{_cn(3)}{_cn(7)}</apply>"
     y = f"<apply><times/>{_ci('p')}{_cn(3)}{_cn(7)}</apply>"
     xml = _sbml(
@@ -1130,7 +1129,7 @@ def test_strict_triggers_with_and_without_a_twin_are_refused(tmp_path):
         i = int(np.searchsorted(times, 0.21 - 1e-9))
         b = float(np.asarray(res.species)[i, res.species_names.index("B")])
         after.add(round(b * math.exp(_K * (times[i] - 0.2)), 3))
-    assert after == {5.0, 7.0}
+    assert after == {7.0}
 
 
 def test_writers_the_run_may_order_either_way_are_named_as_such(tmp_path):
@@ -1511,8 +1510,9 @@ _ROUNDS_TO_NOTHING = f"<apply><minus/>{_times(_cn(0.1), _cn(3))}{_cn(0.3)}</appl
     ],
 )
 def test_a_delay_that_rounds_to_nothing_is_not_on_its_trigger_s_double(tmp_path, delay):
-    """1 + 5.6e-17 is 1, but the run queues E1, finds it due, and executes it
-    after the rest of the instant, whatever its priority: E0 sets A last."""
+    """1 + 5.6e-17 is 1. The ODE engine executes E1 with the rest of the instant, in
+    the order of the priorities, and another engine after it, whatever its priority:
+    the translation places neither, and refuses."""
     xml = _sbml(
         _a("E0", _at(_cn(1)), 5, priority=_cn(1)),
         _a("E1", _at(_cn(1)), 10, delay=delay, priority=_cn(2)),
@@ -1521,7 +1521,8 @@ def test_a_delay_that_rounds_to_nothing_is_not_on_its_trigger_s_double(tmp_path,
         _convert(tmp_path, xml)
 
 
-def test_the_run_executes_a_delay_that_rounds_to_nothing_after_its_instant():
+def test_the_run_executes_a_delay_that_rounds_to_nothing_within_its_instant():
+    """E1 first, at priority 2, and then E0, which leaves A = 5."""
     xml = _sbml(
         _a("E0", _at(_cn(1)), 5, priority=_cn(1)),
         _a("E1", _at(_cn(1)), 10, delay=_ROUNDS_TO_NOTHING, priority=_cn(2)),
@@ -1533,7 +1534,7 @@ def test_the_run_executes_a_delay_that_rounds_to_nothing_after_its_instant():
                 t_span=(0.0, 3.0), n_points=7, seed=seed
             )
         a3 = float(np.asarray(res.species)[-1, res.species_names.index("A")])
-        assert a3 == pytest.approx(10 * math.exp(-_K * 2), rel=1e-5)
+        assert a3 == pytest.approx(5 * math.exp(-_K * 2), rel=1e-5)
 
 
 @pytest.mark.parametrize(
@@ -1565,21 +1566,24 @@ def test_a_delayed_event_triggered_at_an_instant_enters_its_tie(tmp_path, priori
 
 
 @pytest.mark.parametrize(
-    ("event", "t_span"),
+    ("event", "t_span", "first"),
     [
-        pytest.param(_a("E1", _gt(_cn(0)), 5), (0.0, 3.0), id="time > 0"),
+        pytest.param(_a("E1", _gt(_cn(0)), 5), (0.0, 3.0), _X0["A"], id="time > 0"),
         pytest.param(
             _a("E1", _at(_cn(5)), 5, initial_value=False, delay=_cn("1e-17")),
             (5.0, 8.0),
+            5.0,
             id="time >= 5 from 5, a delay that rounds to nothing",
         ),
     ],
 )
-def test_a_strict_trigger_on_the_start_differs_in_the_first_row_alone(tmp_path, event, t_span):
-    """`time > 0` fires just past 0, and so does a trigger true at the start
-    whose delay is too small to move it off the start. The actions set A = 5
-    before the first simulate, so their first row has it; the run's first row
-    has A = 1, from before. Every later row agrees."""
+def test_a_strict_trigger_on_the_start_differs_in_the_first_row_alone(
+    tmp_path, event, t_span, first
+):
+    """`time > 0` fires just past 0. The actions set A = 5 before the first simulate,
+    so their first row has it; the run's first row has A = 1, from before. A trigger
+    true at the start whose delay is too small to move it off the start executes
+    there, and both first rows have it. Every later row agrees."""
     xml = _sbml(event)
     rep = _convert(tmp_path, xml, t_span=t_span)
     assert rep.ok, rep.lossy
@@ -1591,5 +1595,5 @@ def test_a_strict_trigger_on_the_start_differs_in_the_first_row_alone(tmp_path, 
             t_span=t_span, n_points=7, rtol=1e-10, atol=1e-12
         )
     a = np.asarray(res.species)[:, res.species_names.index("A")]
-    assert a[0] == pytest.approx(_X0["A"])
+    assert a[0] == pytest.approx(first)
     _assert_runs_as_the_model(xml, rep, t_span=t_span)

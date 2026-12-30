@@ -126,6 +126,7 @@ def test_no_parking_gap_and_budget_combination_is_captured(tmp_path, data_dir, k
     )
 
 
+@pytest.mark.previous_engine
 def test_the_auto_path_inherits_the_escape(fixture_net):
     """The #127 retry re-marches on difference quotients, and that is the path the
     default config actually takes on this model, so it has to escape too."""

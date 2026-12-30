@@ -492,6 +492,7 @@ ANT_FLOOR = "species A, B; A = 10; B = 0; k1 = 1; k2 = floor(k1) + 2;\nR1: A -> 
 ANT_ABS = "species A, B; A = 10; B = 0; k1 = 1; k2 = abs(k1 - 3); F := k2*A;\nR1: A -> B; k2*A*A\n"
 
 
+@pytest.mark.previous_engine
 def test_whether_the_code_holds_the_analytic_columns_is_asked_of_the_new_code():
     """``k2 = floor(k1) + 2`` cannot be differentiated, so while it is attached
     there is no analytic sensitivity right-hand side. Pinned, there is one, and
@@ -518,6 +519,7 @@ def test_a_new_simulator_is_not_told_what_another_attachment_s_code_holds():
     assert not _sim(model).has_analytic_sens_rhs
 
 
+@pytest.mark.previous_engine
 def test_an_expression_that_can_be_differentiated_once_pinned():
     """``F := k2*A`` over ``k2 = abs(k1 - 3)`` has no output sensitivity while
     ``k2`` is attached. A Simulator built then went on saying so after the pin,
@@ -602,6 +604,7 @@ ON_THE_QUOTIENT = (
 )
 
 
+@pytest.mark.previous_engine
 def test_what_is_kept_about_a_run_on_the_quotient_goes_with_the_attachment():
     """``set_params({"k2": 5.0, "k1": 2.5})`` names ``k2`` first, so the first
     such write pins it and the second, an identity by then, attaches it again:
@@ -743,9 +746,8 @@ def _gated(e: float) -> list[float]:
 
 
 def test_a_write_that_changes_how_a_condition_is_read_is_followed_by_a_rebuild():
-    """The switch is at ``sqrt(E)``. At ``E = 0`` it does not resolve to a time
-    a column can be carried across, a model loaded there has no analytic
-    right-hand side and the run is refused. On the artifact built at 0.25 the
+    """The switch is at ``sqrt(E)``, whose slope is infinite at ``E = 0``: the
+    switch time has no derivative there and the run is refused. On the artifact built at 0.25 the
     run went ahead and returned dA/dE = 0, where the derivative is unbounded.
     Back at 0.25 the Simulator runs again."""
     model = _model(GATED)
@@ -754,21 +756,28 @@ def test_a_write_that_changes_how_a_condition_is_read_is_followed_by_a_rebuild()
     model.reset()
     model.set_param("E", 0.0)
     model.reset()
-    with pytest.raises(bngsim.SensitivityUnsupportedError, match="crossing time"):
+    with pytest.raises(
+        bngsim.SensitivityUnsupportedError,
+        match="crosses there has no derivative with respect to it",
+    ):
         sim.run(**TIGHT)
-    assert not sim.has_analytic_sens_rhs
     model.reset()
-    with pytest.raises(bngsim.SensitivityUnsupportedError, match="crossing time"):
+    with pytest.raises(
+        bngsim.SensitivityUnsupportedError,
+        match="crosses there has no derivative with respect to it",
+    ):
         sim.compute_all_sensitivities(params=["k", "E"], **TIGHT)
     clone = model.clone()
     clone.reset()
-    with pytest.raises(bngsim.SensitivityUnsupportedError, match="crossing time"):
+    with pytest.raises(
+        bngsim.SensitivityUnsupportedError,
+        match="crosses there has no derivative with respect to it",
+    ):
         _sim(clone, ["k", "E"]).run(**TIGHT)
     model.reset()
     model.set_param("E", 0.25)
     model.reset()
     _close(_columns(sim.run(**TIGHT)), _gated(0.25))
-    assert sim.has_analytic_sens_rhs
 
 
 def test_every_column_at_once_is_asked_of_the_conditions_as_they_are():
@@ -780,7 +789,10 @@ def test_every_column_at_once_is_asked_of_the_conditions_as_they_are():
     model.reset()
     model.set_param("E", 0.0)
     model.reset()
-    with pytest.raises(bngsim.SensitivityUnsupportedError, match="crossing time"):
+    with pytest.raises(
+        bngsim.SensitivityUnsupportedError,
+        match="crosses there has no derivative with respect to it",
+    ):
         sim.compute_all_sensitivities(params=["k", "E"], **TIGHT)
 
 
@@ -799,6 +811,7 @@ def _scheduled(e: float) -> list[float]:
     return [-on * a, a / np.sqrt(e)]
 
 
+@pytest.mark.previous_engine
 def test_a_repeating_schedule_whose_duty_stops_resolving_is_followed_by_a_rebuild():
     """The same for a schedule, which the pass reads on another path: on for
     ``(t mod P) >= sqrt(E)``. At ``E = 0`` it is always on and dA/dE is
@@ -835,6 +848,7 @@ def test_a_repeating_schedule_whose_duty_stops_resolving_is_followed_by_a_rebuil
     assert sim.has_analytic_sens_rhs
 
 
+@pytest.mark.previous_engine
 def test_a_batch_after_a_write_made_on_the_model_is_asked_what_a_run_is():
     """The write is made on the model, as the row refusal says to make it, and
     the batch's rows change nothing. It is refused as a ``run()`` is, for the
@@ -851,6 +865,7 @@ def test_a_batch_after_a_write_made_on_the_model_is_asked_what_a_run_is():
     _close(_columns(sim.run_batch(params=[{}], **TIGHT)[0]), _gated(0.25))
 
 
+@pytest.mark.previous_engine
 def test_a_batch_asks_its_own_model_again_only_after_something_has_changed(monkeypatch):
     """The pass on the batch's own model is made once for the values, the
     attachment, the columns and the window it was made for. A batch of one row
@@ -933,6 +948,7 @@ def test_rate_laws_that_cannot_be_read_do_not_let_the_old_code_through(monkeypat
         sim.run(**TIGHT)
 
 
+@pytest.mark.previous_engine
 def test_a_chunk_that_finds_the_condition_itself_is_a_refusal_by_name(monkeypatch):
     """``compute_all_sensitivities`` asks the conditions of its own model before
     it cuts a chunk. Were that pass to miss one, the chunk's finding is a
@@ -975,6 +991,7 @@ def test_a_counter_that_becomes_a_clock_runs_on_the_code_it_has(monkeypatch):
     assert calls[0] == 0
 
 
+@pytest.mark.previous_engine
 def test_a_condition_the_solver_roots_builds_nothing(monkeypatch):
     """Control. ``C >= sqrt(E)`` with ``C`` a counter species: at ``E = 0`` the
     switch-time pass cannot compensate it, and the solver locates it as a root
@@ -1028,11 +1045,15 @@ def test_a_batch_row_that_changes_how_a_condition_is_read_is_refused():
     at_zero = _model(GATED)
     at_zero.set_param("E", 0.0)
     at_zero.reset()
-    with pytest.raises(bngsim.SensitivityUnsupportedError, match="crossing time") as run:
+    with pytest.raises(
+        bngsim.SensitivityUnsupportedError,
+        match="crosses there has no derivative with respect to it",
+    ) as run:
         _sim(at_zero, ["k", "E"]).run(**TIGHT)
     assert str(refusal.value) == f"run_batch row 1: {run.value}"
 
 
+@pytest.mark.previous_engine
 def test_a_batch_on_the_quotient_asks_each_row_what_a_run_is_asked():
     """Control. ``-> C`` at ``one``: at 2, ``C`` is a species like another, and
     at 1 it is a clock, so the row reads ``C > 3.4`` otherwise than the batch's
