@@ -58,8 +58,9 @@ def _check_jax():
 _WARM_LOCK = threading.Lock()
 
 
-def _warm_clone(model):
-    """A clone of *model* that inherits its analytical Jacobian (issue #919).
+def _warm_clone(model, switches: str | None):
+    """A clone of *model* that inherits its analytical Jacobian (issue #919) and,
+    where the solve runs on the held engine, its held copy.
 
     Every call solves on a fresh clone, and a clone of a model that has not
     derived its analytical Jacobian derives it for itself: the same SymPy work
@@ -75,7 +76,12 @@ def _warm_clone(model):
     Jacobian. Once *model* is warm, the call under the lock is a no-op.
     """
     with _WARM_LOCK:
-        model.prepare_analytical_jacobian()
+        if switches == "live":
+            model.prepare_analytical_jacobian()
+        elif model._held_kept is None:
+            from bngsim._simulator import Simulator
+
+            Simulator(model, method="ode", switches=switches)  # leaves its engine on the model
     return model.clone()
 
 
@@ -124,7 +130,7 @@ def differentiable_solve(
     chunk_size: int = 0,
     n_workers: int = 0,
     flat: bool = False,
-    switches: str = "live",
+    switches: str | None = None,
 ):
     """JAX-traceable ODE solve via CVODE + CVODES forward sensitivities.
 
@@ -203,8 +209,9 @@ def differentiable_solve(
         ``False`` (default), differentiate over primary parameters only;
         derived parameters are propagated via the model's set_param
         chain so gradients reflect the chain rule. See ``params``.
-    switches : {"live", "held"}
+    switches : {"held", "live"}, optional
         The engine each solve runs on, as :class:`~bngsim.Simulator` takes it.
+        Left out, the default one.
 
     Returns
     -------
@@ -441,7 +448,7 @@ def _run_primal(model, params_jnp, t_span, n_points, opts):
     flat = bool(opts[6]) if len(opts) > 6 else False
 
     # Clone for thread safety
-    clone = _warm_clone(model)
+    clone = _warm_clone(model, opts[7])
 
     # Set the requested parameters in order. ``set_param`` re-evaluates
     # remaining ``is_expression`` parameters so derived parameters track
@@ -526,7 +533,7 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
         # primaries in order via set_param so derived parameters track — or pin
         # every parameter as its own axis under ``flat=True`` (issue #188; see
         # ``_solve_impl``).
-        clone = _warm_clone(model)
+        clone = _warm_clone(model, opts[7])
         _write_params(clone, diff_param_names, params_np, flat)
         clone.reset()
 
@@ -560,7 +567,7 @@ def _run_with_sensitivity(model, params_jnp, t_span, n_points, opts):
     # those jumps sit on.
     from bngsim._simulator import Simulator
 
-    clone = _warm_clone(model)
+    clone = _warm_clone(model, opts[7])
     _write_params(clone, diff_param_names, params_np, flat)
     clone.reset()
 

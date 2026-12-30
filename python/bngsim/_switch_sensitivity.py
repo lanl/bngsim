@@ -8401,10 +8401,16 @@ def model_moving_crossings(core, ctx=None) -> tuple[str, ...]:
     pre-gate over the same function bodies and functional rate expressions, and
     the same inlining before the atoms are read — so a threshold written inside
     a called function definition is found under its call site.
+
+    A held copy (issue #2054) has none. Its switches are parameters the engine
+    sets between one leg of a run and the next, with the jump at each applied
+    there, and the conditions left in its laws only keep a root or a power
+    inside its domain at a stop.
     """
+    from bngsim._held import SLOT_PREFIX
     from bngsim._jacobian import _inline_functions, has_condition_construct
 
-    if core.n_functions == 0:
+    if core.n_functions == 0 or any(n.startswith(SLOT_PREFIX) for n in core.param_names):
         return ()
     if ctx is None:
         ctx = core.functional_jacobian_context()

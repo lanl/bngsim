@@ -9570,15 +9570,16 @@ def say_sens_decline(reason: str, *, emit: bool = True, record: bool = True) -> 
         "sens.rhs_difference_quotient",
         "Forward sensitivity: %s, so the analytic sensitivity RHS is declined for "
         "this model and CVODES' internal difference quotient is used instead "
-        "(correct, but slower, where every rate law is continuous in the state along "
-        "the run, though a column can still be wrong where a min(), max(), abs() or "
+        "(correct, but slower. With switches='live' it is correct where every rate law "
+        "is continuous in the state along the run, though a column can still be wrong "
+        "where a min(), max(), abs() or "
         "clamp() over the state bends a narrow pulse: by a fifth to six-fold, with the "
         "tolerance, at a triangle of width 0.01. Of these, min, max and "
         "abs are left here only in a model whose rate laws hold a condition, or where "
         "one sits in anything but a sum, a product, a whole power, an exp() or another "
         "bend, or in a product with a division or a fractional power of the state or "
         "the clock; clamp likewise, and also where its bounds are not numbers with lo "
-        "<= hi. A time course is refused for the jumps that are found in the rate "
+        "<= hi. A time course is refused there for the jumps that are found in the rate "
         "laws' text; one written some other way is read across and is not "
         "seen).",
         reason,

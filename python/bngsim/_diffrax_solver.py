@@ -380,7 +380,7 @@ def _pieces(model, t_start: float, t_end: float) -> tuple[Any, list[_Piece]]:
     from bngsim._crossing_schedule import crossing_schedule
     from bngsim._expr_tree import to_exprtk
     from bngsim._held import HeldCopyError, held_model
-    from bngsim._held_plan import _READ_AT
+    from bngsim._held_plan import _probe_reader, read_points
     from bngsim._switch_sensitivity import (
         _PLAIN_INSTANT_FLOOR,
         _RUN_STOP_BUDGET,
@@ -465,15 +465,23 @@ def _pieces(model, t_start: float, t_end: float) -> tuple[Any, list[_Piece]]:
         ) from e
     y = np.asarray(model._core.get_initial_state(), dtype=float)
     rates = schedule.clock_rates(model, t_start)
-    pieces = []
-    for a, b in spans:
-        # Each switch reads the time and the clocks alone, and crosses nowhere within
-        # the piece, so its side at one time is its side throughout. The exception is
-        # an equality, `t == 2`, which holds at 2 alone. Such times are round, as is the
-        # middle of (0, 4), so the piece is read at a time that is not.
-        t = a + (b - a) * _READ_AT[0]
+
+    def at(t: float) -> list[float]:
         there = y.copy()
         for i, rate in rates.items():
             there[i] += rate * (t - t_start)
-        pieces.append(_Piece(a, b, held.live_branches(t, there.tolist())))
+        return there.tolist()
+
+    probe = _probe_reader(held._live, at)
+    pieces = []
+    for a, b in spans:
+        # Each switch reads the time and the clocks alone, and crosses nowhere within
+        # the piece, so its side at one time is its side throughout. The exceptions are
+        # an equality, `t == 2`, which holds at 2 alone, and a comparison that rounds onto
+        # its threshold, as `exp(-t) > 0` does late in a run: read_points avoids both.
+        branches = []
+        for k in range(len(held.slots)):
+            points = read_points(min(a, b), max(a, b), held.edges.get(k, ()), probe, lambda: stops)
+            branches.append(probe(points[0], k))
+        pieces.append(_Piece(a, b, branches))
     return held.model, pieces

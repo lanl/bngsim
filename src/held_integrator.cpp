@@ -315,23 +315,28 @@ bool CvodeSimulator::Impl::CvodesIntegrator::ends_past(double t) const {
                                  (std::fabs(t_internal_) + h);
 }
 
-// Where the run stands, at the middle of what is left of the step, and at its end. The three can
-// differ: a burst that begins at the crossing (`if(X < thr, 100*exp(-100*(time - t0)), 0)`) can be
-// over by the middle, and a state that turns back to the surface by the end of the step is farthest
-// from it on the way.
+// Where the run stands, just past it, at the middle of what is left of the step, and at its end.
+// They can differ: a state that turns back to the surface by the end of the step is farthest from
+// it on the way, and a burst that begins at the crossing can be over by the middle. One of
+// `if(X < thr, 100*exp(-100*(time - t0)), 0)` shows at the crossing, and one of
+// `max(0, (time - t0)*exp(-(time - t0)))`, which grows from nothing, just past it.
 bool CvodeSimulator::Impl::CvodesIntegrator::flows_ahead(std::vector<double> &f) {
     if (!screen_ || columns_ || !stepped_ || roots_->sliding() || crossed_too_often() ||
         !ends_past(t_now_))
         return false;
-    const double middle = t_now_ + 0.5 * (t_internal_ - t_now_);
-    const double *x = screen_->state_at(middle);
-    if (x == nullptr)
-        return false;
     const auto n = static_cast<std::size_t>(n_);
-    f.resize(3 * n);
-    Integrator::flows(middle, x, f.data());
-    Integrator::flows(t_internal_, x_internal_.data(), f.data() + n);
-    Integrator::flows(t_now_, state(), f.data() + 2 * n);
+    f.clear();
+    for (const double part : {0.5, 1e-7}) {
+        const double t = t_now_ + part * (t_internal_ - t_now_);
+        const double *x = screen_->state_at(t);
+        if (x == nullptr)
+            return false;
+        f.resize(f.size() + n);
+        Integrator::flows(t, x, f.data() + f.size() - n);
+    }
+    f.resize(f.size() + 2 * n);
+    Integrator::flows(t_internal_, x_internal_.data(), f.data() + f.size() - 2 * n);
+    Integrator::flows(t_now_, state(), f.data() + f.size() - n);
     screen_->read_at(t_internal_, x_internal_.data(), g_ahead_);
     return true;
 }
@@ -540,7 +545,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::refuse_an_output_outside_the_step(d
     throw std::runtime_error(msg.str());
 }
 
-// To min(tout, stop) in one call of CVODES, as today's engine integrates to an output; or
+// To min(tout, stop) in one call of CVODES, as the previous engine integrates to an output; or
 // step by step while a rung of the columns' error floor lies before it, or where the caller
 // is to have each step.
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to(double tout, double stop) {

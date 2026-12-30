@@ -2756,6 +2756,39 @@ static std::string describe_sensitivity_witness(NetworkModel &model, const NonFi
     return os.str();
 }
 
+// At most this many laws, and species, that are not finite are named: the point is to
+// identify the law, and a model whose whole expression graph has gone nan would otherwise
+// paste thousands of entries into one exception message.
+constexpr int kMaxNamed = 3;
+
+// The expressions that are not finite at (t, y), as " Non-finite there: law() =
+// text -> nan.", or "" where each is; `n_laws` counts them. It reads the model
+// at the state through its evaluator, so its caches are left there.
+std::string describe_nonfinite_laws(NetworkModel &model, double t, const double *y, int &n_laws) {
+    model.update_observables(y);
+    model.evaluate_functions(t);
+    const std::vector<double> &values = model.function_value_cache();
+    const auto fnames = model.function_names();
+    const auto fexprs = model.function_expressions();
+    std::string laws;
+    n_laws = 0;
+    for (std::size_t i = 0; i < values.size() && i < fnames.size(); ++i) {
+        if (std::isfinite(values[i]))
+            continue;
+        if (++n_laws > kMaxNamed)
+            continue;
+        if (!laws.empty())
+            laws += ", ";
+        laws += fnames[i];
+        if (i < fexprs.size() && !fexprs[i].empty())
+            laws += "() = " + fexprs[i];
+        laws += " -> " + diag_number(values[i]);
+    }
+    if (n_laws == 0)
+        return "";
+    return " Non-finite there: " + laws + (n_laws > kMaxNamed ? ", ..." : "") + ".";
+}
+
 // Turn a captured witness (see NonFiniteWitness) into something the user can act
 // on, or "" when there is nothing to say. Two things get named, most direct
 // first: the rate laws that answer non-finite at the witness state, and the
@@ -2775,36 +2808,12 @@ static std::string describe_sensitivity_witness(NetworkModel &model, const NonFi
 static std::string describe_nonfinite_witness(NetworkModel &model, const NonFiniteWitness &w) {
     if (!w.captured || w.y.empty())
         return "";
-    // At most this many of each are named: the point is to identify the law, and
-    // a model whose whole expression graph has gone nan would otherwise paste
-    // thousands of entries into one exception message.
-    constexpr int kMaxNamed = 3;
     try {
         std::ostringstream os;
         os << " " << w.source << " returned a non-finite value at t=" << diag_number(w.t) << ".";
 
-        model.update_observables(w.y.data());
-        model.evaluate_functions(w.t);
-        const std::vector<double> &values = model.function_value_cache();
-        const auto fnames = model.function_names();
-        const auto fexprs = model.function_expressions();
-        std::string laws;
         int n_laws = 0;
-        for (std::size_t i = 0; i < values.size() && i < fnames.size(); ++i) {
-            if (std::isfinite(values[i]))
-                continue;
-            if (++n_laws > kMaxNamed)
-                continue;
-            if (!laws.empty())
-                laws += ", ";
-            laws += fnames[i];
-            if (i < fexprs.size() && !fexprs[i].empty())
-                laws += "() = " + fexprs[i];
-            laws += " -> " + diag_number(values[i]);
-        }
-        if (n_laws > 0) {
-            os << " Non-finite there: " << laws << (n_laws > kMaxNamed ? ", ..." : "") << ".";
-        }
+        os << describe_nonfinite_laws(model, w.t, w.y.data(), n_laws);
 
         const auto species = model.species_names();
 
@@ -2883,11 +2892,7 @@ static std::string describe_nonfinite_witness(NetworkModel &model, const NonFini
                   " p < 1 — which no constraint on S removes. jacobian=\"fd\""
                   " differences the right-hand side instead.";
         } else {
-            os << " bngsim evaluates a rate law literally, so a state outside its"
-                  " domain — a logarithm, a sqrt or a fractional power of a negative"
-                  " value — stays nan, and the corrector cannot converge through"
-                  " one. Constrain the species, or write the law so it is defined"
-                  " there.";
+            os << outside_its_domain();
         }
         return os.str();
     } catch (const std::exception &e) {
@@ -3310,6 +3315,8 @@ static int cvode_rhs_body(sunrealtype t, N_Vector y, N_Vector ydot, void *user_d
     // that restoring behavior; clamping unconditionally would freeze such a
     // species at a small negative value and make the solve chatter.
     if (rhs_has_nonfinite(data, ydot_ptr)) {
+        if (!data->clamp_retries)
+            return 0;
         const int rc = retry_interpreted_rhs(data, t, y, ydot_ptr);
         // The run integrates f at the retry's state here, and the sensitivity
         // RHS reads its columns there too (issue #1298).
@@ -3477,6 +3484,8 @@ static int cvode_codegen_rhs_body(sunrealtype t, N_Vector y, N_Vector ydot, void
     if (rc != 0)
         return rc; // codegen RHS already signalled (recoverable or fatal)
     if (rhs_has_nonfinite(data, ydot_ptr)) {
+        if (!data->clamp_retries)
+            return 0;
         // Conditional nonnegative-clamp retry, identical rationale to cvode_rhs:
         // byte-identical wherever the RHS is finite, engages only on a genuine
         // non-finite (e.g. pow(conc, 3.98) at a transiently-negative conc).
@@ -3934,6 +3943,8 @@ static int cvode_analytical_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /
     // transiently-negative concentration. Byte-identical otherwise.
     const std::size_t n = static_cast<std::size_t>(model->n_species());
     if (jac_has_nonfinite(jac, n * n)) {
+        if (!data->clamp_retries)
+            return 0;
         auto read_at = [&](double *x) {
             model->fill_dense_analytical_jacobian(static_cast<double>(t), x, jac);
             return read_values(jac, n * n);
@@ -4007,6 +4018,8 @@ static int cvode_codegen_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy
     // memsets the matrix first, so the re-fill on the clamped state overwrites it.
     const std::size_t n = static_cast<std::size_t>(data->model->n_species());
     if (jac_has_nonfinite(jac, n * n)) {
+        if (!data->clamp_retries)
+            return 0;
         auto read_at = [&](double *x) {
             if (data->codegen_jac_fn(static_cast<double>(t), x, jac, &data->codegen_so_data) != 0)
                 return ClampReading::nan_only;
@@ -4217,6 +4230,8 @@ static int cvode_analytical_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy*/,
     // Conditional nonnegative-clamp retry (see jac_has_nonfinite); the sparse fill
     // memsets the nnz value array first, so the re-fill cleanly overwrites it.
     if (jac_has_nonfinite(jac_data, static_cast<std::size_t>(sp.nnz))) {
+        if (!data->clamp_retries)
+            return 0;
         auto read_at = [&](double *x) {
             model->fill_sparse_analytical_jacobian(static_cast<double>(t), x, jac_data);
             return read_values(jac_data, static_cast<std::size_t>(sp.nnz));
@@ -4295,6 +4310,8 @@ static int cvode_codegen_sparse_jac_body(sunrealtype t, N_Vector y, N_Vector /*f
     // Conditional nonnegative-clamp retry (see jac_has_nonfinite); the compiled
     // sparse mirror memsets the nnz value array first.
     if (jac_has_nonfinite(jac_data, static_cast<std::size_t>(sp.nnz))) {
+        if (!data->clamp_retries)
+            return 0;
         auto read_at = [&](double *x) {
             if (data->codegen_jac_sparse_fn(static_cast<double>(t), x, jac_data,
                                             &data->codegen_so_data) != 0)
@@ -7444,11 +7461,7 @@ void CvodeSimulator::Impl::register_roots(void *cvode_mem, SUNContext ctx, int n
         // the warnings go, and they go there. Hard errors still throw via the
         // flag<0 checks. The context (and this logger) is freed when the run's
         // SunContextGuard goes out of scope.
-        SUNLogger logger = nullptr;
-        if (!caller_routes_sundials_warnings() &&
-            SUNContext_GetLogger(ctx, &logger) == SUN_SUCCESS && logger != nullptr) {
-            SUNLogger_SetWarningFilename(logger, bngsim::null_device);
-        }
+        drop_sundials_warnings(ctx);
     }
 }
 

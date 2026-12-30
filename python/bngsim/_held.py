@@ -1,6 +1,6 @@
 """Held copies: a model whose switches read a branch vector (issue #2051).
 
-Phase 3.4 of the integrator refactor (#1781). Today's engine decides every
+Phase 3.4 of the integrator refactor (#1781). The previous engine decides every
 comparison and kink from the state each time a rate law is evaluated. The
 contract (``docs/development/integrator-contract.md``, G1) holds each switch's
 branch between crossings instead: a value ``b[k]`` per switch of the switch
@@ -11,9 +11,9 @@ loaded one and its runs as they were. Its functions and derived parameters
 read one internal parameter per switch, its branch slot, in place of the
 comparison or kink the switch stands for. Both the interpreter and generated C
 read the copy's texts, so both read ``b``; so do the analytic Jacobian and the
-sensitivity right-hand side, built from the same texts. No engine sets ``b``
-in a run yet: :meth:`HeldModel.fill` sets it from today's comparisons at a
-state, through probes read on a clone of the loaded model.
+sensitivity right-hand side, built from the same texts. A run sets ``b`` from its
+plan; :meth:`HeldModel.fill` sets it from the live comparisons at a state,
+through probes read on a clone of the loaded model.
 
 What a slot holds, by construct:
 
@@ -30,7 +30,7 @@ What a slot holds, by construct:
   where the index is past it, 0 to n, and the copy reads the table's piece
   there.
 
-With ``b`` filled from the state, the copy's right-hand side is today's to the
+With ``b`` filled from the state, the copy's right-hand side is the model's to the
 bit, but for ``a % m``, where ``a - b*m`` rounds where ``fmod`` does not.
 
 Contract D8: where the switch table marks a branch as not finite past its
@@ -62,10 +62,11 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
-from typing import TypeGuard
+from typing import NamedTuple, TypeGuard
 
 from ._exceptions import SimulationError
 from ._expr_tree import (
@@ -125,7 +126,7 @@ class HeldCopyError(ValueError):
 @dataclass(frozen=True)
 class Slot:
     """One switch's branch slot: the switch's id in the table, the internal
-    parameter the held texts read, and the probe that reads today's value of
+    parameter the held texts read, and the probe that reads the live value of
     ``b`` at a state."""
 
     switch: int
@@ -156,6 +157,28 @@ class Refusal:
     text: str
     on_surface: bool = True
     holds: str = ">"
+
+
+class Edge(NamedTuple):
+    """A switch that can round onto its surface: the indexes of the probes of its residual's two
+    sides, or of the residual alone, and the switch."""
+
+    probes: tuple[int, ...]
+    switch: Switch
+
+    def on_it(self, read: Callable[[int], float]) -> bool:
+        """Whether the residual is on the surface to the bit, its probes read by ``read``."""
+        s = self.switch
+        g = read(self.probes[0])
+        if len(self.probes) == 2:
+            return g == read(self.probes[1])
+        if s.surfaces == "zero":
+            return g == 0.0
+        if s.surfaces == "knots":
+            return g in s.knots
+        if not math.isfinite(g):
+            return False
+        return (g if s.surfaces == "integers" else g + 0.5) % 1.0 == 0.0
 
 
 # ─── Trees ────────────────────────────────────────────────────────────────────
@@ -1119,6 +1142,7 @@ class HeldModel:
         event_probe_texts: Sequence[str] = (),
         in_rates: AbstractSet[int] = frozenset(),
         first: Mapping[int, int] | None = None,
+        edges: Mapping[int, tuple[Edge, ...]] | None = None,
     ):
         from ._model import Model
 
@@ -1144,6 +1168,8 @@ class HeldModel:
         #: By switch that is a condition written again, the switch that has the slot of both
         #: (:func:`_same_condition`).
         self.copies: dict[int, int] = {s: f for s, f in (first or {}).items() if s != f}
+        #: By probe, the switches it reads that can round onto their surfaces (:func:`_edges`).
+        self.edges: dict[int, tuple[Edge, ...]] = dict(edges or {})
 
     def another(self) -> HeldModel:
         """This held model with a copy, and a model its probes read, of its own; what is read off
@@ -1170,13 +1196,13 @@ class HeldModel:
         self.model._core._set_branch_values([float(v) for v in b])
 
     def live_branches(self, t: float, y: Sequence[float]) -> list[float]:
-        """Today's ``b`` at a state: each slot's probe read on the model as
+        """The live ``b`` at a state: each slot's probe read on the model as
         loaded."""
         values = self._live._evaluate_probes(float(t), [float(v) for v in y])
         return list(values[: len(self.slots)])
 
     def fill(self, t: float, y: Sequence[float]) -> list[float]:
-        """Set ``b`` from today's comparisons at a state, and return it."""
+        """Set ``b`` from the live comparisons at a state, and return it."""
         b = self.live_branches(t, y)
         self.set_branches(b)
         return b
@@ -1309,14 +1335,82 @@ def _trigger_probe(trigger: str, symbols: frozenset[str]) -> str:
 
 def _read_by_rates(text: ModelText, bodies: Mapping[str, str]) -> set[str]:
     """Every name the reactions' rates read, through the texts ``bodies`` gives by name."""
+    return _read_by({name for r in text.reactions for name in r.rate}, text, bodies)
+
+
+def _read_by(todo: set[str], text: ModelText, bodies: Mapping[str, str]) -> set[str]:
+    """``todo`` and every name those read, through the texts ``bodies`` gives
+    by name and the tables' indexes."""
     indexes = {f"tfun_{t.name}": t.index or "" for t in text.tables}
     read: set[str] = set()
-    todo = {name for r in text.reactions for name in r.rate}
     while todo:
         read |= todo
         found = (_NAME_TEXT.findall(bodies.get(n) or indexes.get(n, "")) for n in todo)
         todo = set().union(*found) - read
     return read
+
+
+#: An operation whose value can come nearer a limit than a double can tell, as its text shows it.
+_NEARS_A_LIMIT = re.compile(
+    r"\^|\b(?:acot|atan2?|cosh|coth|csch|erfc?|exp|expm1|ncdf|pow|root|sech|sinh|sqrt|tanh)\s*\("
+)
+
+
+def _edges(
+    text: ModelText,
+    table: SwitchTable,
+    slots: Sequence[Slot],
+    first_trigger: int,
+    bodies: Mapping[str, str],
+    probes: list[str],
+) -> dict[int, tuple[Edge, ...]]:
+    """By probe of a slot or an event's trigger, the switches of the time it reads that can round
+    onto their surfaces, where a comparison says nothing: ``exp(-time) > 0`` holds at every time,
+    and is false past 745, where the exponential rounds to 0. Appends their residuals to
+    ``probes``."""
+    near = {n for n, t in bodies.items() if _NEARS_A_LIMIT.search(t)}
+    found: dict[int, Edge] = {}
+    of_event: dict[str, list[Edge]] = {}
+    for s in table:
+        if s.reads not in ("time", "clock"):
+            continue
+        g = to_exprtk(s.residual)
+        if not _NEARS_A_LIMIT.search(g):
+            names = frozenset(_NAME_TEXT.findall(g)) if near else frozenset()
+            if near.isdisjoint(names) and near.isdisjoint(_read_by(set(names), text, bodies)):
+                continue
+        # Its sides are read each on its own: 1 - (1 + exp(-time)) is compiled to -exp(-time),
+        # which is not 0 where the two sides are one double.
+        r = s.residual
+        apart = s.surfaces == "zero" and isinstance(r, Arith) and r.op == "-"
+        texts = [to_exprtk(c) for c in r.children] if apart else [g]
+        found[s.id] = Edge(tuple(range(len(probes), len(probes) + len(texts))), s)
+        probes.extend(texts)
+        if s.where == "event trigger":
+            of_event.setdefault(s.owner, []).append(found[s.id])
+    out: dict[int, tuple[Edge, ...]] = {}
+    out |= {k: (found[s.switch],) for k, s in enumerate(slots) if s.switch in found}
+    for k, e in enumerate(text.events):
+        if edges := of_event.get(e.id or f"event {k}"):
+            out[first_trigger + k] = tuple(edges)
+    return out
+
+
+def _refuse_names(
+    text: ModelText, symbols: AbstractSet[str], function_text: Mapping[str, str]
+) -> None:
+    """Refuses a name that the copy's own text would read as something else,
+    and a table that is its own index."""
+    if "if" in symbols:
+        raise HeldCopyError("it has a symbol named 'if', which the copy writes its branches with")
+    for t in text.tables:
+        if t.index is None or t.index not in function_text:
+            continue
+        if f"tfun_{t.name}" in _read_by({t.index}, text, function_text):
+            raise HeldCopyError(
+                f"the index of table function {t.name!r}, {t.index!r}, reads the table "
+                "itself, so no order works them out"
+            )
 
 
 def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
@@ -1333,6 +1427,7 @@ def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
     observables = dict(text.observables)
     symbols = parameters | frozenset(observables) | frozenset(function_text)
     tables = {f"tfun_{t.name}": t for t in text.tables}
+    _refuse_names(text, symbols, function_text)
 
     taken = set(parameters) | set(observables) | set(function_text) | set(text.species)
     build = _Build(
@@ -1412,6 +1507,7 @@ def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
     probes.extend(trigger_probes)
 
     slots.extend(trigger_slots)
+    edges = _edges(text, table, slots, first_trigger, {**function_text, **derived_text}, probes)
     held_core = core._held_copy([s.name for s in slots], functions, params, triggers)
     live = core.clone()
     live._set_probes(probes)
@@ -1427,8 +1523,9 @@ def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
         live,
         build.held_g,
         build.held_probe,
-        range(first_trigger, len(probes)),
+        range(first_trigger, first_trigger + len(trigger_probes)),
         trigger_probes,
         frozenset(k for k, s in enumerate(slots) if s.name in read),
         first,
+        edges,
     )

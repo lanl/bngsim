@@ -122,7 +122,8 @@ CODES: dict[str, str] = {
     "sens.crossing_jump_dropped": (
         "The analytic sensitivity right-hand side was declined in a model with a condition "
         "whose crossing time moves; CVODES' difference quotient, which carried the columns, "
-        "drops the jump at that crossing, so the columns can be wrong from it on."
+        "drops the jump at that crossing, so the columns can be wrong from it on "
+        "(``switches='live'`` only)."
     ),
     "sens.detection_failed": (
         "Finding the switch, event or state crossings a sensitivity depends on failed; "
@@ -150,7 +151,7 @@ CODES: dict[str, str] = {
     ),
     "smooth_pulse.event_reset": (
         "A smooth bump on a variable an event assigns is placed from the variable's "
-        "start and rate."
+        "start and rate (``switches='live'`` only)."
     ),
     "solver.roundoff_steps": (
         "The ODE solver took steps too small to move its clock (t + h == t); the rows "

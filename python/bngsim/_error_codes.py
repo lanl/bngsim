@@ -282,19 +282,20 @@ _CODES = (
     ErrorCode(
         "held.slide",
         "NotSupportedError",
-        "``switches='held'`` reached a slide (the flows on both sides of a switch's surface "
+        "The held engine reached a slide (the flows on both sides of a switch's surface "
         "point into it) that it cannot follow: a rate has no value on the surface itself, or "
         "the surface moves with the switch, as that of ``if(X < 1, 0, 1) + Y > 1.5`` does.",
-        "Read the message: it names the switches and the instant. Leave ``switches`` out, or "
-        "replace the switch by a smooth function.",
+        "Read the message: it names the switches and the instant. Replace the switch by a "
+        "smooth function, or pass ``switches='live'``.",
     ),
     ErrorCode(
         "held.not_supported",
         "NotSupportedError",
-        "``switches='held'`` was asked of a model or an option the held engine does not "
-        "take: another method than ODE, ``jacobian='jax'``, or a switch in an algebraic "
-        "equation, among others.",
-        "Read the message, or leave ``switches`` out.",
+        "The held engine, the default for ODE runs, does not take the model or an option: a "
+        "switch in an algebraic equation, or more crossings than one run can stop at, among "
+        "others. ``switches='held'`` asked for beside another method than ODE or "
+        "``jacobian='jax'`` is refused too.",
+        "Read the message, or pass ``switches='live'``.",
     ),
     ErrorCode(
         "usage.span_out_of_reach",
@@ -436,7 +437,7 @@ _CODES = (
         "A rate law's branch was held past the surface where its switch flips, and that "
         "branch is not finite on the surface (a log or a negative power of what reaches "
         "0 there), so it was refused by name; or the held engine set a branch at an "
-        "instant where the right-hand side is not finite on it (``switches='held'``).",
+        "instant where the right-hand side is not finite on it (the held engine, the default).",
         "Read the message: it names the switch, the side held and the operation that is "
         "not finite. Write the rate law so the branch is finite on its surface, or keep "
         "the state off that surface.",
@@ -456,7 +457,7 @@ _CODES = (
         "``steady_state(method='newton')`` of a model whose state comes to rest on the "
         "surface of a switch, held there by the rates on its two sides. The root of the "
         "rates on each side lies on the other, so Newton's method, which solves on one side "
-        "at a time, settles on neither (``switches='held'``).",
+        "at a time, settles on neither (the held engine, the default).",
         "Pass ``method='integration'``, which follows the state along the surface to its "
         "rest. The message names the switch.",
     ),
@@ -466,7 +467,7 @@ _CODES = (
         "The state slides along two or more switches' surfaces at once, and a rate law or "
         "a function reads two of the conditions together, as ``if(A < 1 && B < 2, k, 0)`` "
         "does. The slide fixes how much of the time each condition holds, not how much of "
-        "it both do, so the value has no single answer (``switches='held'``).",
+        "it both do, so the value has no single answer (the held engine, the default).",
         "Read the message: it names the switches, the instant and what reads them. Write "
         "the rate as a sum of terms that read one condition each, or replace the switches "
         "by smooth functions.",
@@ -478,7 +479,7 @@ _CODES = (
         "can tell apart, a thousand or more in a row, or close in on an instant that no "
         "run can reach by taking them one by one. ``sin(1/(5 - time())) > 0`` does so at "
         "``t = 5``, and so does a state that a switch turns back towards its threshold "
-        "again and again (``switches='held'``).",
+        "again and again (the held engine, the default).",
         "``details`` gives the switch, the time and the number of crossings. End the run "
         "before that time, or replace the switch by a smooth function.",
     ),

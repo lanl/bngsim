@@ -130,6 +130,8 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
     const WarmSettings settings = prepare_warm(times, opts, use_sparse);
     WarmCache &w = *warm;
     begin_warm_run(times, opts, settings);
+    if (!plan.branches.empty() || !plan.event_meta.empty())
+        drop_sundials_warnings(w.ctx);
     KeepWarmRoundoffSteps keep_roundoff_steps_on_exit{*this, w};
     KeepClampKept keep_clamp_kept_on_exit{*this, w.user_data};
 
@@ -173,7 +175,7 @@ Result CvodeSimulator::Impl::run_held(const TimeSpec &times, const SolverOptions
 // unbounded derivative is the frame's forcing up to the instant, or after it.
 // Two windows closing at t = 7 as (1 - s)^0.1, each with parameters of its
 // own, gave dX/dD2 = -0.04 for 0.38 with no error. A column that would be in
-// such a frame is refused, ahead of the run. Today's engine refuses every
+// such a frame is refused, ahead of the run. The previous engine refuses every
 // column in a frame at a closing edge that shares its instant with another
 // switch; a column with no case at the instant's rates is in no frame there,
 // and is given.
@@ -418,7 +420,7 @@ void CvodeSimulator::Impl::begin_held_columns_records(const double *y_start, int
     residual_plan_set = false;
 }
 
-// As today's engine refuses them: a column that moves the edge of a
+// As the previous engine refuses them: a column that moves the edge of a
 // singular power and has no case for it (issue #1003), at every crossing
 // of the plan, ahead of the run as run() does for a crossing of the time
 // and at the crossing as its event path does for one of a clock (whose
@@ -533,6 +535,8 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
     std::vector<double> codegen_param_buf;
     create_cvode_core(times, opts, ns, rtol_run, atol_run, atol_v, max_steps_run, ctx, y, cvode_mem,
                       user_data, codegen_param_buf);
+    if (!plan.branches.empty() || !plan.event_meta.empty())
+        drop_sundials_warnings(ctx);
     user_data.budget = budget;
     start_clamp_kept(opts, user_data);
     KeepClampKept keep_clamp_kept_on_exit{*this, user_data};

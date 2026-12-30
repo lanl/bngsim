@@ -58,7 +58,8 @@ void CvodeSimulator::Impl::HeldColumnsHost::restore_nominal() {
 // (compute_all_sensitivities retries one at a time).
 void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns(double t,
                                                            const std::vector<int> &at_a_tie,
-                                                           const std::vector<int> &no_tau) {
+                                                           const std::vector<int> &no_tau,
+                                                           const held::Crossers &there) {
     auto listed = [this](const std::vector<int> &which) {
         std::string out;
         for (std::size_t k = 0; k < which.size(); ++k) {
@@ -83,6 +84,14 @@ void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns(double t,
         msg << listed(no_tau) << ": the time a switch crosses there has no derivative "
             << "with respect to " << (no_tau.size() > 1 ? "them" : "it");
     }
+    const char *join = ". Crossing there: ";
+    for (const int ei : there.events) {
+        const std::string &id = impl_.model.events()[static_cast<std::size_t>(ei)].id;
+        msg << std::exchange(join, "; ") << "event '" << (id.empty() ? std::to_string(ei) : id)
+            << "'";
+    }
+    for (const int slot : there.slots)
+        msg << std::exchange(join, "; ") << "branch slot " << slot;
     msg << ". The other columns may be run without "
         << (at_a_tie.size() + no_tau.size() > 1 ? "these" : "this one") << ".";
     throw SensitivityRefusedForParameters(msg.str());
@@ -550,7 +559,7 @@ CvodeSimulator::Impl::HeldColumnsHost::stepping_event_tau(int event_idx, double 
         if (!std::isfinite(found.tau[c]))
             no_tau.push_back(static_cast<int>(c));
     if (!no_tau.empty())
-        refuse_columns(t, {}, no_tau);
+        refuse_columns(t, {}, no_tau, {{event_idx}, {}});
     return found.tau;
 }
 

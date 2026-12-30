@@ -68,9 +68,17 @@ std::vector<double> flows_with(Integrator &integ, Host &host, double t, const do
     return f;
 }
 
+std::vector<int> Jump::named(const std::vector<int> &beside) const {
+    std::vector<int> out = slots_of(flips_);
+    for (const int slot : beside)
+        add_unique(out, slot);
+    return out;
+}
+
 std::vector<double> Jump::after(double t, const double *x, const std::vector<double> &f_after,
                                 const std::vector<int> &extra_at_a_tie,
-                                const std::vector<int> &extra_no_tau) {
+                                const std::vector<int> &extra_no_tau,
+                                const std::vector<int> &beside) {
     std::vector<double> s = s_before_;
     std::vector<int> at_a_tie;
     std::vector<int> no_tau;
@@ -119,7 +127,7 @@ std::vector<double> Jump::after(double t, const double *x, const std::vector<dou
         std::copy(got.begin(), got.end(), s.begin() + static_cast<std::ptrdiff_t>(j * n_));
     }
     if (!at_a_tie.empty() || !no_tau.empty())
-        host_.columns().refuse_columns(t, at_a_tie, no_tau);
+        host_.columns().refuse_columns(t, at_a_tie, no_tau, {{}, named(beside)});
     if (!one_sided.empty() && place_ != FlipsAt::kGoneOver)
         host_.columns().note_one_sided(t, one_sided);
     return s;

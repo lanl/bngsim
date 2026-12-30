@@ -49,8 +49,8 @@ double held_branch(const std::vector<double> &branches, int slot) {
 // has none or the integrator gave none). With `leaving`, `f` is on the
 // branches an instant leaves, `flipped` at their values before it, which the
 // columns' jump there reads.
-void require_finite_on_branches(const NetworkModel &model, const std::vector<HeldFlip> *flipped,
-                                double t, const double *x, const double *f, const double *fs,
+void require_finite_on_branches(NetworkModel &model, const std::vector<HeldFlip> *flipped, double t,
+                                const double *x, const double *f, const double *fs,
                                 const std::vector<std::string> &columns, bool leaving) {
     const auto n = static_cast<std::size_t>(model.n_species());
     std::size_t bad = n;
@@ -108,6 +108,14 @@ void require_finite_on_branches(const NetworkModel &model, const std::vector<Hel
             << x[bad]
             << ". The held engine refuses it rather than hand it to the integrator: the branch "
                "the model takes there cannot be evaluated at this state.";
+        try {
+            int n_laws = 0;
+            msg << describe_nonfinite_laws(model, t, x, n_laws);
+            if (n_laws > 0 && std::all_of(x, x + n, [](double v) { return std::isfinite(v); }))
+                msg << outside_its_domain();
+        } catch (const std::exception &) {
+            // The refusal stands without them.
+        }
     }
     throw SolverFailure(msg.str(), "branch_not_finite");
 }
@@ -858,7 +866,7 @@ std::string held_slots_text(const std::vector<int> &slots) {
 [[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots) {
     throw SolverFailure("At t = " + time_text(t) + " the flows on both sides of the surface of " +
                             held_slots_text(slots) +
-                            " point into it, and switches='held' cannot follow the slide along "
+                            " point into it, and the held engine cannot follow the slide along "
                             "it: a rate there has no value on the surface itself, or the surface "
                             "has no gradient, or moves with the switch.",
                         "held_slide");
@@ -927,7 +935,7 @@ double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
 // restart for: `horizon`, its next scheduled stop or its end, and never a row
 // before it, so the rows asked for do not move its steps (contract G6). Past
 // refuse_a_restart_too_far's gate that step would lose the run: it is sized for
-// `target`, the next row, as today's engine sizes its own, and refused where
+// `target`, the next row, as the previous engine sizes its own, and refused where
 // that is past the gate too.
 double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y, double target,
                               double horizon, double rtol, double atol,

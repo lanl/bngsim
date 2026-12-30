@@ -989,15 +989,14 @@ class OneSidedSensitivityWarning(UserWarning):
     lowering it does nothing, ``t0`` then being the later of the two.
 
     The column returned for such a parameter is the derivative in the direction the
-    warning names. ``switches="held"`` always gives the one for the parameter
-    increasing, which is the side a fit can use where ``t_delta`` is on its lower
-    bound of 0. It also gives it, with this warning, where the run starts on a switch
-    time, as with a lag of 0 in a run from 0, and where a switch time falls on the event
-    that sets it, as with a lag of 0 after a dose. Today's engine gives the direction that
-    delays the switch past the other one: with ``sigma = t0 - t_delta`` that is
-    ``t_delta`` decreasing, which the bound rules out. bngsim cannot see the bound, and
-    does not compute the other side. The columns of every other parameter are ordinary
-    two-sided derivatives.
+    warning names. That is the parameter increasing, which is the side a fit can use
+    where ``t_delta`` is on its lower bound of 0. It is also given, with this warning,
+    where the run starts on a switch time, as with a lag of 0 in a run from 0, and where
+    a switch time falls on the event that sets it, as with a lag of 0 after a dose.
+    bngsim cannot see a bound, and does not compute the other side. The columns of every
+    other parameter are ordinary two-sided derivatives. (The previous engine,
+    ``switches="live"``, gives the direction that delays the switch past the other one:
+    with ``sigma = t0 - t_delta`` that is ``t_delta`` decreasing.)
     :attr:`bngsim.Result.one_sided_sensitivities` lists the same thing as data.
     Filter or escalate it like any ``UserWarning``::
 

@@ -21,7 +21,7 @@ void Loop::start() {
         pass_timers_already_taken();
     }
     // The branches the run starts on are the side after the start (D1 (a));
-    // a model with none is today's, whose start the solver reads first.
+    // a model with none has nothing to set, and the solver reads its start first.
     if (!plan.branches.empty() &&
         check_flows(t0, integ.sensitivities(), has_start_lim ? &start_lim : nullptr))
         give_first_flows(t0);
@@ -209,7 +209,7 @@ std::vector<double> Loop::jump_late(double t, const std::vector<double> &s,
                 add_unique(at_a_tie, static_cast<int>(j));
     }
     if (!at_a_tie.empty())
-        host.columns().refuse_columns(t, at_a_tie, {});
+        host.columns().refuse_columns(t, at_a_tie, {}, {});
     Flips flips;
     for (HeldFlip fl : std::exchange(start_jumps, {})) {
         fl.tau = from_events(std::move(fl.tau));
@@ -261,7 +261,7 @@ std::vector<double> Loop::jump_again(double t, const std::vector<double> &s,
             std::copy(col.begin(), col.end(), out.begin() + from);
     }
     if (!at_a_tie.empty())
-        host.columns().refuse_columns(t, at_a_tie, {});
+        host.columns().refuse_columns(t, at_a_tie, {}, {{}, slots_of(flips)});
     if (!one_sided.empty())
         host.columns().note_one_sided(t, one_sided);
     return out;
@@ -280,7 +280,7 @@ void Loop::refuse_columns_off_surfaces(double t, const std::vector<SettledSurfac
     std::vector<int> no_tau;
     columns_off_surfaces(t, surfaces, s, nullptr, nullptr, {}, no_tau);
     if (!no_tau.empty())
-        host.columns().refuse_columns(t, {}, no_tau);
+        host.columns().refuse_columns(t, {}, no_tau, {});
 }
 
 namespace {

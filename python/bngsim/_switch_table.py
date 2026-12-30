@@ -96,11 +96,12 @@ import hashlib
 import itertools
 import math
 import operator
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial, reduce
 from types import MappingProxyType
-from typing import TypeGuard
+from typing import TypeGuard, cast
 
 from bngsim._expr_tree import (
     AlgebraicEquation,
@@ -118,8 +119,11 @@ from bngsim._expr_tree import (
     Sym,
     TableFunction,
     Time,
+    fold,
     parse,
     to_exprtk,
+    walk_shared,
+    with_children,
 )
 
 __all__ = [
@@ -317,7 +321,7 @@ class ModelText:
             return None
 
         species = data["species"]
-        return cls(
+        text = cls(
             functions=tuple((f["name"], f["expression"]) for f in data["functions"]),
             parameters=tuple(
                 (p["name"], "" if p["is_const"] else p["expression"]) for p in params
@@ -362,6 +366,38 @@ class ModelText:
                 for t in core.table_function_tables
             ),
         )
+        return in_domain(_tables_called(text))
+
+
+def _tables_called(text: ModelText) -> ModelText:
+    """``text`` with each table that is named without brackets called: ``2*tfun_kf`` as
+    ``2*tfun_kf()``. ExprTk reads the two as one."""
+    if not text.tables:
+        return text
+    bare = re.compile(
+        r"(?<![A-Za-z0-9_.])tfun_(?:"
+        + "|".join(re.escape(t.name) for t in text.tables)
+        + r")(?![A-Za-z0-9_.])(?!\s*\()"
+    )
+
+    def called(t: str) -> str:
+        return bare.sub(lambda m: m[0] + "()", t)
+
+    return replace(
+        text,
+        functions=tuple((n, called(t)) for n, t in text.functions),
+        parameters=tuple((n, called(t)) for n, t in text.parameters),
+        events=tuple(
+            replace(
+                e,
+                trigger=called(e.trigger),
+                assignments=tuple((i, called(t)) for i, t in e.assignments),
+                delay=called(e.delay),
+                priority=called(e.priority),
+            )
+            for e in text.events
+        ),
+    )
 
 
 # ─── The table ────────────────────────────────────────────────────────────────
@@ -2363,7 +2399,8 @@ class _Model:
             if n in self._reads:
                 continue
             body = self.body(n) if self.has_body(n) else None
-            if body is None:
+            index = self.tables[n].index if body is None and n in self.tables else None
+            if body is None and index is None:
                 self._reads[n] = self._leaf(n)
                 continue
             if not done:
@@ -2373,10 +2410,11 @@ class _Model:
                     continue
                 open_.add(n)
                 stack.append((n, True))
-                stack.extend((m, False) for m in self.names_in_body(n) if m not in self._reads)
+                below = self.names_in_body(n) if index is None else (index,)
+                stack.extend((m, False) for m in below if m not in self._reads)
                 continue
             open_.discard(n)
-            self._reads[n] = self._reads_tree(body, own=n)
+            self._reads[n] = self._leaf(n) if body is None else self._reads_tree(body, own=n)
         return self._reads[name]
 
     def _leaf(self, name: str) -> _Reads:
@@ -3021,6 +3059,114 @@ def _restricted_args(n: Node, folds: dict) -> list[tuple[str, Node, bool, bool]]
         elif e < 0:
             out.append(("^", base, False, True))
     return out
+
+
+def domain_edges(tree: Node) -> list[Node]:
+    """The expressions of ``tree`` that must not be negative for it to be a number: ``u`` for
+    ``sqrt(u)``, ``ln(u)`` and ``u^0.5``."""
+    folds: dict = {}
+    edges = [w for n in walk_shared(tree) for _, w, past, _ in _restricted_args(n, folds) if past]
+    return [w for i, w in enumerate(edges) if w not in edges[:i]]
+
+
+#: An operation that is no number past an edge, as its text shows it.
+_HAS_EDGE = re.compile(
+    r"\b(?:" + "|".join(sorted(_RESTRICTED)) + r"|pow)\b|\^\s*(?!\d+(?![\d.eE]))"
+)
+
+
+#: The functions whose value is below 0 only where an argument is.
+_KEEPS_POSITIVE = frozenset(
+    ("abs", "ceil", "cosh", "exp", "floor", "max", "min", "pow", "root", "round", "sqrt", "trunc")
+)
+
+
+#: The step calls, whose value is no number where their argument is none.
+_WHOLE = frozenset(("ceil", "floor", "frac", "rint", "round", "trunc"))
+
+
+def _edge_conditions(side: Node, model: _Model) -> list[Node]:
+    """The conditions under which ``side`` of a comparison is a number (see
+    :func:`in_domain`), functions followed. A power whose exponent is a parameter is one for a
+    whole exponent too."""
+    out: list[Node] = []
+    folds: dict = {}
+    todo, seen = [side], set()
+    while todo:
+        n = todo.pop()
+        if _is_name(n):
+            if n.name not in seen and (body := model.body(n.name)) is not None:
+                todo.append(body)
+            seen.add(n.name)
+            continue
+        for op, w, past, _ in _restricted_args(n, folds):
+            if past and model.reads(w).kind() != "parameter" and _may_pass_0(w, model):
+                edge: Node = Compare(">=", w, _ZERO)
+                if op == "^" and _number(expo := n.children[1]) is None:
+                    edge = Logic("or", edge, Compare("==", expo, Func("rint", (expo,))))
+                if edge not in out:
+                    out.append(edge)
+        todo.extend(
+            c
+            for i, c in enumerate(n.children)
+            if _passes_nan(n, i, folds) or (isinstance(n, Func) and n.name in _WHOLE)
+        )
+    return out
+
+
+def _may_pass_0(w: Node, model: _Model) -> bool:
+    """Whether ``w`` is written so that it may be below 0, functions followed. A sum or a product
+    of concentrations is not: it is below 0 by the solver's error alone."""
+    todo, seen = [w], set()
+    while todo:
+        n = todo.pop()
+        if (
+            isinstance(n, Neg)
+            or (isinstance(n, Arith) and n.op == "-")
+            or (isinstance(n, Func) and n.name not in _KEEPS_POSITIVE)
+        ):
+            return True
+        if _is_name(n) and n.name not in seen and (body := model.body(n.name)) is not None:
+            todo.append(body)
+        if _is_name(n):
+            seen.add(n.name)
+        todo.extend(n.children)
+    return False
+
+
+def in_domain(text: ModelText) -> ModelText:
+    """``text`` with each comparison that is no number past an edge written with that edge:
+    ``sqrt(X - c) < 2`` as ``X - c >= 0 and sqrt(X - c) < 2``.
+
+    The comparison is false below ``c``, where a NaN compares false, and may turn as X passes
+    ``c`` with no zero of its own residual. Written so, the edge is a switch of the table, and
+    the run stops on it and reads the other switches again."""
+    texts = [t for _, t in (*text.functions, *text.parameters)] + [e.trigger for e in text.events]
+    if not any(_HAS_EDGE.search(t) for t in texts):
+        return text
+    model = _Model(text)
+
+    def guarded(n: Node, kids: list[Node]) -> Node:
+        new = with_children(n, kids)
+        if not isinstance(n, Compare) or n.op == "!=":
+            return new
+        for edge in [*_edge_conditions(n.left, model), *_edge_conditions(n.right, model)]:
+            new = Logic("and", edge, new)
+        return new
+
+    def written(t: str) -> str:
+        if not any(c in t for c in "<>="):
+            return t
+        tree = model.parse(t)
+        new = cast(Node, fold(tree, guarded))
+        return t if new == tree else to_exprtk(new)
+
+    return replace(
+        text,
+        functions=tuple((n, written(t)) for n, t in text.functions),
+        parameters=tuple((n, written(t)) for n, t in text.parameters),
+        events=tuple(replace(e, trigger=written(e.trigger)) for e in text.events),
+    )
 
 
 # ─── Clocks and the right-hand side ──────────────────────────────────────────

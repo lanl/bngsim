@@ -430,8 +430,8 @@ struct HeldRootRuntime {
 void set_held_branches(NetworkModel &model, std::vector<double> &branches,
                        const std::vector<HeldFlip> &flips);
 double held_branch(const std::vector<double> &branches, int slot);
-void require_finite_on_branches(const NetworkModel &model, const std::vector<HeldFlip> *flipped,
-                                double t, const double *x, const double *f, const double *fs,
+void require_finite_on_branches(NetworkModel &model, const std::vector<HeldFlip> *flipped, double t,
+                                const double *x, const double *f, const double *fs,
                                 const std::vector<std::string> &columns, bool leaving = false);
 int cvode_held_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void *user_data);
 void maybe_refuse_d8_branch(NetworkModel &model, const HeldRootRuntime *rt,

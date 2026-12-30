@@ -14,7 +14,7 @@ column, from the schedule's exact derivative trees, and the loop jumps the
 columns there (contract G5). A clock crossing's τ reads the clock's start
 too, through the rows the run's columns start with (issue #2054). A column
 that moves the edge of a power singular there is carried across it in a frame
-that moves with the edge, as today's engine carries it (issue #545).
+that moves with the edge, as the previous engine carries it (issue #545).
 
 What it takes is switches on the time, on parameters, on a counter clock
 (contract D7), on the state, unbracketable ``root_on_t`` time switches
@@ -25,7 +25,7 @@ refused once it slides. Everything else is refused by name, each with a code of
 its own: a slide the run cannot follow (``held.slide``,
 ``solver.slide_not_unique``), crossings that never end (``solver.chattering``)
 and what the engine does not take yet (``held.not_supported``). The engine never
-steps over a switch and never hands a run to today's engine. A model with no species
+steps over a switch and never hands a run to the previous engine. A model with no species
 has nothing to integrate, so both engines read its rules at each row (:class:`RulesAlone`).
 
 The plan reads no SymPy: the schedule is evaluated in ExprTk, its τ included,
@@ -61,6 +61,7 @@ from ._exceptions import (
 from ._held_plan import (
     OF_A_MARCH,
     OF_A_RUN,
+    WAY_BACK,
     Lines,
     Planner,
     _refuse,
@@ -76,7 +77,7 @@ if TYPE_CHECKING:
     from ._model import Model
 
 #: The values ``Simulator(switches=...)`` takes.
-SWITCHES = ("live", "held")
+SWITCHES = ("held", "live")
 
 #: How many of the branches a run starts on its refusal of a right-hand side
 #: that is not finite there names: a message, not a decision.
@@ -210,7 +211,8 @@ def _require_ode(method: str, jacobian: str) -> None:
     if jacobian == "jax":
         raise _refuse(
             "held.not_supported",
-            "switches='held' does not take jacobian='jax'. Pass another jacobian.",
+            "switches='held' does not take jacobian='jax'. Leave switches out, or pass another "
+            "jacobian.",
         )
 
 
@@ -218,7 +220,7 @@ class RulesAlone:
     """In place of a :class:`HeldEngine` for a model with no species. Nothing is
     integrated: each output row is the model's rules read at the row's time, so
     there is no branch to hold and no crossing to stop at. The model runs as it
-    is given, and gives today's result to the bit."""
+    is given, and gives the previous engine's result to the bit."""
 
     slots: tuple = ()
 
@@ -248,6 +250,10 @@ class RulesAlone:
 
     def set_leg_ends(self, ends: Any) -> None:
         """And none to put back."""
+
+    def support_as_written(self, support: dict[str, str | None]) -> dict[str, str | None]:
+        """The code is the model's own, and so are its reasons."""
+        return support
 
     def run_core(self, sim, times, opts, *, columns: Sequence[str] = (), ic: Sequence[str] = ()):
         return sim.run(times, opts)
@@ -279,7 +285,8 @@ class HeldEngine:
         except HeldCopyError as e:
             raise _refuse(
                 "held.not_supported",
-                f"switches='held' cannot make the held copy of this model: {e}",
+                "The held engine, the default for ODE runs, cannot run this model: "
+                f"{e}. {WAY_BACK}",
             ) from e
         table = held.table
         for s in table:
@@ -287,14 +294,16 @@ class HeldEngine:
             if (s.where not in _HELD_WHERE and not s.where.startswith("event")) or s.delayed:
                 raise _refuse(
                     "held.not_supported",
-                    f"switches='held' does not take {self_desc}"
+                    f"The held engine, the default for ODE runs, does not take {self_desc}"
                     + (", which reads a delayed value" if s.delayed else "")
-                    + ". Leave switches out.",
+                    + f". {WAY_BACK}",
                     switch=s.id,
                     owner=s.owner,
                 )
         self.source = model
         self.held = held
+        #: The last map :meth:`support_as_written` was given, and what it gave.
+        self._support_said: tuple[dict[str, str | None], dict[str, str | None]] | None = None
         self._n_events = int(core.n_events)
         self._event_ids: list[str] | None = None
         self.slots = held.slots
@@ -329,7 +338,7 @@ class HeldEngine:
         self._bends_rhs = [r and k in held.in_rates for k, r in enumerate(self._in_rhs)]
         self._index_slot_reads(core)
         self._two_state = [s.construct in _TWO_STATE for s in held.slots]
-        self.model = held.model
+        self.model: Model = held.model
         _carry(model, self.model)
         # The held copy has the tables' data written into its laws, and no table: a result's
         # record hashes the model given's.
@@ -667,7 +676,7 @@ class HeldEngine:
     def _note_leg_end(self) -> None:
         """Keep where a run ended and the side each slot of ``_sides_left`` holds there, for a
         run that goes on from it (:meth:`_leg_end`). Between runs the slots are set again from
-        today's comparisons (:meth:`_fill_slots`), which is not the side a slot holds
+        the live comparisons (:meth:`_fill_slots`), which is not the side a slot holds
         on a clock the run has just taken across its threshold."""
         core = self.model._core
         t = float(core.current_time)
@@ -690,9 +699,9 @@ class HeldEngine:
         return self._table_data, tuple(self._leg_ends.values())
 
     def set_leg_ends(self, ends: _LegEnds | None) -> None:
-        """Keep the legs' ends :meth:`leg_ends` gave, in place of those kept since. ``None``, from
-        a snapshot of today's engine, keeps them as they are. Ends of a copy made with other data
-        in a table are of other slots, and none is kept."""
+        """Keep the legs' ends :meth:`leg_ends` gave, in place of those kept since. ``None``,
+        from a snapshot of the previous engine, keeps them as they are. Ends of a copy made
+        with other data in a table are of other slots, and none is kept."""
         if ends is not None:
             data, kept = ends
             kept = kept if data == self._table_data else ()
@@ -904,7 +913,7 @@ class HeldEngine:
         for ei, s in self._tables.equalities_not_placed:
             raise _refuse(
                 "held.not_supported",
-                "switches='held' cannot place the instants at which an equality in the trigger of "
+                "The held engine cannot place the instants at which an equality in the trigger of "
                 f"event {self._event_label(ei)!r} holds. Write the instant itself on one side "
                 "(time == 100 rather than sqrt(time) == 10), or use an ordering (>=).",
                 switch=s.id,
@@ -1177,7 +1186,7 @@ class HeldEngine:
         return self._writes[1]
 
     def _fill_slots(self) -> None:
-        """Set every slot to the side today's comparison gives where the
+        """Set every slot to the side the live comparison gives where the
         model given stands. A run sets its own at its start (the plan's
         branches); these are for the derived parameters that read a slot."""
         if self.slots:
@@ -1251,8 +1260,7 @@ class HeldEngine:
                 columns=columns,
                 n_ic=len(ic),
                 start=start,
-                carried=bool(opts.carry_sensitivities)
-                and self._goes_on_from_the_last_run(float(times.t_start)),
+                carried=self._carries_on(float(times.t_start), opts, columns, ic),
                 knows_jump=self.model._core.pending_sensitivity_seed_end.knows_jump,
             )
             check()
@@ -1293,9 +1301,10 @@ class HeldEngine:
         except SimulationTimeout as e:
             raise _timed_out(limit, planned + e.elapsed) from e
         except SimulationError as e:
-            if e.code not in _NAMES_SWITCHES:
+            said = self._as_the_model_says(e, list(plan.branches))
+            if said is e:
                 raise
-            raise self._by_switch(e, list(plan.branches)) from e
+            raise said from e
         finally:
             opts.timeout_seconds = limit
             self._rows = None
@@ -1306,7 +1315,7 @@ class HeldEngine:
     def steady_state_core(self, sim, opts):
         """The core's solve for the steady state of the held copy at ``opts``: on
         the held engine where the model has a switch or a pulse on a clock, by a
-        plan for each of its marches, and today's where it has neither, which is
+        plan for each of its marches, and as the model is where it has neither, which is
         then the same solve."""
         from bngsim._bngsim_core import find_steady_state
 
@@ -1341,9 +1350,10 @@ class HeldEngine:
         try:
             return sim.steady_state_held(opts, self.source._core, plan_from)
         except SimulationError as e:
-            if e.code not in _NAMES_SWITCHES:
+            said = self._as_the_model_says(e, starts)
+            if said is e:
                 raise
-            raise self._by_switch(e, starts) from e
+            raise said from e
 
     def _past_the_end(self, t_start: float, t_end: float) -> float:
         """The time a run's plan is worked out to. An event's timer that comes to its threshold at
@@ -1351,6 +1361,17 @@ class HeldEngine:
         row (``Loop::take_timers_at_the_row``): the plan has to have it."""
         timed = any(meta.is_scheduled and meta.clocks for meta in self._tables.event_meta)
         return t_end + _PAST_THE_END * max(abs(t_end), 1.0) if timed and t_end > t_start else t_end
+
+    def _carries_on(self, t_start: float, opts: Any, columns: list[str], ic: list[str]) -> bool:
+        """Whether the run is planned as one that goes on from the last with its columns: it
+        carries them, or it asks for columns on a state a run left without carrying them. The
+        run refuses that one before its first step, and says to pass ``carry_sensitivities=True``.
+        A refusal of a crossing at its start, which the plan of a first run gives, would come
+        before that one and send the caller away from it."""
+        if opts.carry_sensitivities:
+            return self._goes_on_from_the_last_run(t_start)
+        core = self.model._core
+        return bool(columns and core.ic_state_dirty) or bool(ic and core.advanced_since_baseline)
 
     def _goes_on_from_the_last_run(self, t_start: float) -> bool:
         """Whether a run that carries its columns on starts at the time the run that left them
@@ -1405,15 +1426,64 @@ class HeldEngine:
                 own[n_p + k] = 1.0
         return {i: tuple(row) for i, row in rows.items()}
 
-    def _by_switch(self, e: SimulationError, start: Sequence[float]) -> BngsimError:
-        """``e`` again, where its message and its details give a branch slot, by
-        the switch that sets it."""
+    def _as_the_model_says(self, e: SimulationError, start: Sequence[float]) -> BngsimError:
+        """``e`` again in the given model's terms: a branch slot, in its message
+        and its details, by the switch that sets it, and a rate law it quotes
+        as the model writes it, not as the held copy does."""
+        said = self._as_written(str(e))
+        if e.code not in _NAMES_SWITCHES:
+            if said == str(e):
+                return e
+            return type(e)(said, code=e.code, details=dict(e.details), remedies=e.remedies)
         details = dict(e.details)
         if "slot" in details:
             s = self.held.table[self.slots[details.pop("slot")].switch]
             details = {"switch": s.id, "owner": s.owner, **details}
         kind = NotSupportedError if e.code == "held.slide" else type(e)
-        return kind(self._named(str(e), start), code=e.code, details=details, remedies=e.remedies)
+        return kind(self._named(said, start), code=e.code, details=details, remedies=e.remedies)
+
+    def support_as_written(self, support: dict[str, str | None]) -> dict[str, str | None]:
+        """Why each function has no output sensitivity (``support``, by name, as
+        the held copy's code gives it), naming the construct the given model's
+        text holds where the copy writes an ``if()`` for it."""
+        from ._jacobian import unsupported_expr_construct
+
+        kept = self._support_said
+        if kept is not None and kept[0] is support:
+            return kept[1]
+        in_the_copy = "uses unsupported construct: if() conditional"
+        if in_the_copy not in support.values():
+            return support
+        core = self.source._core
+        given = dict(zip(core.function_names, core.function_expressions, strict=True))
+        out = dict(support)
+        self._support_said = (support, out)
+        for name, why in support.items():
+            text = given.get(name, "")
+            if why != in_the_copy:
+                continue
+            if re.search(r"\btfun_", text):
+                out[name] = (
+                    "table-function output sensitivities are not supported "
+                    "(table functions are not differentiated)"
+                )
+            elif construct := unsupported_expr_construct(text):
+                out[name] = f"uses unsupported construct: {construct}"
+        return out
+
+    def _as_written(self, message: str) -> str:
+        """``message`` with each law it quotes from the held copy, ``J1() =
+        k*if(bngsim_branch_0,...)``, as the given model writes it."""
+        if "() = " not in message:
+            return message
+        given = {f["name"]: f["expression"] for f in self.source._core.codegen_data()["functions"]}
+        for f in self.held.model._core.codegen_data()["functions"]:
+            own = given.get(f["name"])
+            if own is not None:
+                message = message.replace(
+                    f"{f['name']}() = {f['expression']} ->", f"{f['name']}() = {own} ->"
+                )
+        return message
 
     def _named(self, message: str, start: Sequence[float]) -> str:
         """``message`` with each branch slot named by its switch, and the
@@ -1649,7 +1719,7 @@ def _attachment(core) -> list[bool]:
 
 def _timed_out(limit: float, spent: float) -> SimulationTimeout:
     """The timeout of a held run that spent ``spent`` seconds of ``limit``,
-    in the words today's engine gives it."""
+    in the words the previous engine gives it."""
     return SimulationTimeout(
         f"Simulation exceeded wall-clock timeout: elapsed {spent:g}s > limit {limit:g}s",
         timeout=limit,
@@ -1705,15 +1775,31 @@ def on_the_copy(sim: Any, *, carry: bool = True) -> Iterator[None]:
 def of_the_copy(method: Any, *, carry: bool = True) -> Any:
     """A method or a property of ``Simulator``, done on the held copy (:func:`on_the_copy`)."""
     if isinstance(method, property):
-        return property(of_the_copy(method.fget, carry=carry), doc=method.__doc__)
+        name = method.fget.__name__  # type: ignore[union-attr]
+
+        def value(self):
+            with on_the_copy(self, carry=carry):
+                return _as_it_is_now(self, name)
+
+        _notices.WRAPPER_CODES.add(value.__code__)
+        return property(value, doc=method.__doc__)
 
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
         with on_the_copy(self, carry=carry):
-            return method(self, *args, **kwargs)
+            return _as_it_is_now(self, method.__name__)(*args, **kwargs)
 
     _notices.WRAPPER_CODES.add(wrapper.__code__)  # type: ignore[attr-defined]
     return wrapper
+
+
+def _as_it_is_now(self, name: str):
+    """``Simulator``'s own ``name``, for the Simulator ``self``. It is looked up at each call, so
+    that a test which puts its own ``run`` on ``bngsim.Simulator`` has it called on either
+    engine."""
+    from ._simulator import HeldSimulator
+
+    return getattr(super(HeldSimulator, self), name)
 
 
 def synced(run):
@@ -1725,7 +1811,7 @@ def synced(run):
     def wrapper(self, *args, **kwargs):
         with on_the_copy(self):
             try:
-                result = run(self, *args, **kwargs)
+                result = _as_it_is_now(self, run.__name__)(*args, **kwargs)
             except StopConditionMet:
                 self._held.sync_out()
                 self._held.leave_the_functions()
@@ -1748,7 +1834,7 @@ def on_runners(call):
     @functools.wraps(call)
     def wrapper(self, *args, **kwargs):
         up_to_date(self)
-        return call(self, *args, **kwargs)
+        return _as_it_is_now(self, call.__name__)(*args, **kwargs)
 
     _notices.WRAPPER_CODES.add(wrapper.__code__)
     return wrapper

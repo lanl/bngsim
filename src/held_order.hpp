@@ -35,6 +35,15 @@ struct Flips {
     }
 };
 
+// The slots of `flips` that the rates read.
+inline std::vector<int> slots_of(const Flips &flips) {
+    std::vector<int> out;
+    for (const HeldFlip &fl : flips.after)
+        if (fl.in_rhs && std::find(out.begin(), out.end(), fl.slot) == out.end())
+            out.push_back(fl.slot);
+    return out;
+}
+
 // Switches that flipped at an instant already applied. A crossing found within `band` after it
 // may have come before it under another parameter value (D15).
 struct RecentFlips {

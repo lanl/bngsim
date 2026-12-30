@@ -765,6 +765,11 @@ struct CvodeUserData {
     // finite there. A no-op (numerically identical) wherever the state is already
     // nonnegative.
     std::vector<double> rhs_nonneg_scratch;
+    // Whether the callbacks retry there at all. Off where a steady state is marched to (issue
+    // #2060, HeldStepper): the state a march ends at is read as it stands, so a march that went on
+    // through states its rates cannot be read at would end at one of them. CVODE is then given what
+    // was read, and fails the step.
+    bool clamp_retries = true;
     // Which state slots that clamp may touch (issue #706): 1 for a component
     // that is a concentration by construction, 0 for one that may be negative
     // by design. Built on first use from the model, which a run does not
@@ -1451,6 +1456,13 @@ int cvode_tracking_ewt(N_Vector y, N_Vector ewt, void *user_data);
 void pole_watch_install(PoleGuardWatch &w, const PolePlan &plan, CvodeUserData &data,
                         void *cvode_mem, N_Vector y, double rtol, double atol,
                         const std::vector<double> &atol_v);
+// What a refusal says after the laws that are not finite, where every species is.
+inline std::string outside_its_domain() {
+    return " bngsim evaluates a rate law literally, so a state outside its domain — a logarithm, a "
+           "sqrt or a fractional power of a negative value — stays nan, and the corrector cannot "
+           "converge through one. Constrain the species, or write the law so it is defined there.";
+}
+std::string describe_nonfinite_laws(NetworkModel &model, double t, const double *y, int &n_laws);
 void rethrow_pending_callback_error(CvodeUserData &data);
 std::string cvode_failure_flag(int flag, const CvodeUserData &data);
 std::string cvode_failure_message(double t, int flag, CvodeUserData &data,
