@@ -2927,10 +2927,13 @@ static std::string nonfinite_witness_suffix(CvodeUserData &data) {
 // sensitivity column does the same to the step while every rate law stays smooth,
 // when its forcing is unbounded just past the crossing — the case #545 measured,
 // where no value ever goes non-finite and so no witness is left to say anything.
-// "" unless the analytic sensitivity RHS is in use and `t_now` is within a hair of
-// the last restart, or when a sensitivity-RHS witness is about to say it anyway.
+// "" unless this run has sensitivity columns, the analytic sensitivity RHS is in
+// use and `t_now` is within a hair of the last restart, or when a sensitivity-RHS
+// witness is about to say it anyway. The RHS alone does not say that the run has
+// columns: a plain run loads it too, on a Model that a sensitivity run compiled
+// (issue #1996).
 static std::string sensitivity_restart_hint(double t_now, const CvodeUserData &data) {
-    if (data.codegen_sens_fn == nullptr || !std::isfinite(t_now) ||
+    if (data.codegen_sens_fn == nullptr || data.codegen_n_sens == 0 || !std::isfinite(t_now) ||
         !std::isfinite(data.last_restart_t)) {
         return "";
     }
