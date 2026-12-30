@@ -39,6 +39,7 @@ from typing import Any
 
 from bngsim._exceptions import ModelError, SimulationError, UsageError
 from bngsim._model import _names_in, _unclamped
+from bngsim._network_free_checks import _parse
 
 
 def _local(tag: str) -> str:
@@ -48,9 +49,8 @@ def _local(tag: str) -> str:
 def xml_parameter_names(xml_path: str | Path) -> frozenset[str] | None:
     """The ids of the model's ``<Parameter>`` elements in *xml_path*, or
     ``None`` when the file cannot be parsed."""
-    try:
-        root = ET.parse(str(xml_path)).getroot()
-    except (ET.ParseError, OSError):
+    root = _parse(xml_path)
+    if root is None:
         return None
     return frozenset(
         name
@@ -67,9 +67,8 @@ def xml_names(xml_path: str | Path, *wanted: tuple[str, str, str]) -> list[list[
     parse; ``None`` when the file cannot be parsed. The observables a network-free
     run reports are the XML's ``ListOfObservables``/``Observable`` names, whatever
     the Model beside it holds (issue #1509)."""
-    try:
-        root = ET.parse(str(xml_path)).getroot()
-    except (ET.ParseError, OSError):
+    root = _parse(xml_path)
+    if root is None:
         return None
     lists: dict[str, list[ET.Element]] = {}
     for el in root.iter():
@@ -239,9 +238,8 @@ def xml_seed_species(xml_path: str | Path) -> dict[str, str | None] | None:
     """The model's seed species in *xml_path*: BNGL name, read as the .net
     loader reads it, -> ``<Species id=>``, or ``None`` for a name more than one
     seed species has. ``None`` when the file cannot be parsed."""
-    try:
-        root = ET.parse(str(xml_path)).getroot()
-    except (ET.ParseError, OSError):
+    root = _parse(xml_path)
+    if root is None:
         return None
     out: dict[str, str | None] = {}
     for model in root:

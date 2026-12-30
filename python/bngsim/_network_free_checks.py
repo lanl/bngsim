@@ -163,11 +163,8 @@ def _functions(xml_path: str | Path) -> list[ET.Element] | None:
     """Every ``<Function>`` element in *xml_path*, or ``None`` when the file
     cannot be parsed: the backend then reports its own parse error, which is
     more specific than anything these checks could say."""
-    try:
-        root = ET.parse(str(xml_path)).getroot()
-    except (ET.ParseError, OSError):
-        return None
-    return _function_elements(root)
+    root = _parse(xml_path)
+    return None if root is None else _function_elements(root)
 
 
 def _reads_time(func: ET.Element, clock: re.Pattern[str] = _TIME_REF) -> bool:
@@ -230,7 +227,8 @@ def clock_readers(xml_path: str | Path) -> list[str]:
 
 def rulemonkey_clock(xml_path: str | Path) -> tuple[list[str], list[str]]:
     """:func:`clock_readers` of *xml_path*, and the ids of those that are
-    tables indexed by time, from one parse."""
+    tables indexed by time, from one parse. A file Python cannot parse is left
+    to RuleMonkey, which refuses it too, a bare ``&`` included."""
     try:
         root = ET.parse(str(xml_path)).getroot()
     except (ET.ParseError, OSError):
@@ -253,9 +251,8 @@ _NFSIM_RATE_LAWS = frozenset({"Ele", "Function", "FunctionProduct", "MM"})
 
 def _rate_law_functions(xml_path: str | Path) -> list[tuple[str, str, str]]:
     """``(rule name, rate-law type, rate-law name attribute)`` for every rule."""
-    try:
-        root = ET.parse(str(xml_path)).getroot()
-    except (ET.ParseError, OSError):
+    root = _parse(xml_path)
+    if root is None:
         return []
     return [
         (rule.get("name") or rule.get("id") or "?", law.get("type") or "", law.get("name") or "")
@@ -411,10 +408,27 @@ def _per_complex_reactants(
     return out
 
 
+# An & that begins none of XML's own entities and no character reference.
+_BARE_AMPERSAND = re.compile(rb"&(?!(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9A-Fa-f]+);)")
+
+
 def _parse(xml_path: str | Path) -> ET.Element | None:
+    """The root of *xml_path*, or ``None`` when the file cannot be read or
+    parsed. BNG2.pl writes the model's file name into the XML as it is, and NFsim
+    reads the ``<model id="r&d">`` that Python's parser refuses, so a bare ``&``
+    is read as the character: a check that gave up there would let the model run
+    unchecked."""
     try:
-        return ET.parse(str(xml_path)).getroot()
-    except (ET.ParseError, OSError):
+        raw = Path(xml_path).read_bytes()
+    except OSError:
+        return None
+    try:
+        return ET.parse(io.BytesIO(raw)).getroot()
+    except ET.ParseError:
+        pass
+    try:
+        return ET.parse(io.BytesIO(_BARE_AMPERSAND.sub(b"&amp;", raw))).getroot()
+    except ET.ParseError:
         return None
 
 
@@ -585,7 +599,7 @@ def refuse_nfsim_rate_laws(xml_path: str | Path) -> None:
     other = nfsim_unimplemented_rate_laws(xml_path)
     mm_per_complex = mm_rules_counted_per_complex(xml_path)
     one_match = local_functions_on_one_match(xml_path)
-    filtered = _filtered_rate_laws(_parse_or_read_loosely(xml_path), "nfsim")
+    filtered = _filtered_rate_laws(_parse(xml_path), "nfsim")
     if not (other or mm_per_complex or one_match or filtered):
         return
     label, _ = _BACKENDS["nfsim"]
@@ -644,10 +658,15 @@ def _children(el: ET.Element, name: str) -> list[ET.Element]:
 def compartments(xml_path: str | Path) -> list[str]:
     """The ids of the compartments *xml_path* declares. Empty when the file
     cannot be parsed."""
-    try:
-        root = ET.parse(str(xml_path)).getroot()
-    except (ET.ParseError, OSError):
-        return []
+    return declared_compartments(xml_path) or []
+
+
+def declared_compartments(xml_path: str | Path) -> list[str] | None:
+    """:func:`compartments`, or ``None`` when the file cannot be parsed
+    (:func:`refuse_nfsim_compartment_param_writes` then refuses every write)."""
+    root = _parse(xml_path)
+    if root is None:
+        return None
     return [
         c.get("id") or "?"
         for lst in root.iter()
@@ -693,15 +712,6 @@ def refuse_rulemonkey_compartments(xml_path: str | Path) -> None:
         "compartments, so the rates would be wrong. Simulate it with method='ode' or "
         "method='ssa' on the generated network."
     )
-
-
-def declared_compartments(xml_path: str | Path) -> list[str] | None:
-    """The ids of the compartments *xml_path* declares, or ``None`` when the
-    file cannot be parsed (:func:`refuse_nfsim_compartment_param_writes` then
-    refuses every write)."""
-    if _parse(xml_path) is None:
-        return None
-    return compartments(xml_path)
 
 
 def refuse_nfsim_compartment_param_writes(compartment_ids: list[str] | None, names: Any) -> None:
@@ -1658,9 +1668,6 @@ _LOOSE_ATTRIBUTES = r"""((?:[^>"']|"[^"]*"|'[^']*')*)>"""
 _LOOSE_FUNCTION = re.compile(r"<Function\b" + _LOOSE_ATTRIBUTES)
 _LOOSE_EXPRESSION = re.compile(r"<Expression\b[^>]*>(.*?)</Expression\s*>", re.S)
 _LOOSE_PARAMETER = re.compile(r"<Parameter\b" + _LOOSE_ATTRIBUTES)
-_LOOSE_RULE = re.compile(r"<ReactionRule\b" + _LOOSE_ATTRIBUTES)
-_LOOSE_RATE_LAW = re.compile(r"<RateLaw\b" + _LOOSE_ATTRIBUTES)
-_LOOSE_FILTER = re.compile(r"<(ListOf(?:In|Ex)clude(?:Reactants|Products))\b")
 _LOOSE_ATTRIBUTE = re.compile(r"""([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
 
 
@@ -1672,11 +1679,10 @@ def _loose_attributes(text: str) -> dict[str, str]:
 
 
 def _read_loosely(raw: bytes) -> ET.Element:
-    """The functions and parameters of a file Python's parser refuses, and the
-    rate law and filters of each rule, read from its text. NFsim's TinyXML takes
-    files that are not well-formed (an ``&`` in the model's name, which BNG2.pl
-    writes as it is; an unquoted attribute), so the engine may run what Python
-    cannot read."""
+    """The functions and parameters of a file Python's parser refuses, read
+    from its text. NFsim's TinyXML takes files that are not well-formed (an
+    ``&`` in the model's name, which BNG2.pl writes as it is; an unquoted
+    attribute), so the engine may run what Python cannot read."""
     text = _LOOSE_COMMENT.sub("", raw.decode("utf-8", "replace"))
     root = ET.Element("sbml")
     for opened in _LOOSE_FUNCTION.finditer(text):
@@ -1691,28 +1697,7 @@ def _read_loosely(raw: bytes) -> ET.Element:
             ET.SubElement(function, "Expression").text = html.unescape(expression.group(1))
     for attributes in _LOOSE_PARAMETER.findall(text):
         ET.SubElement(root, "Parameter", _loose_attributes(attributes))
-    for opened in _LOOSE_RULE.finditer(text):
-        rule = ET.SubElement(root, "ReactionRule", _loose_attributes(opened.group(1)))
-        end = text.find("</ReactionRule", opened.end())
-        body = text[opened.end() : end if end >= 0 else len(text)]
-        for attributes in _LOOSE_RATE_LAW.findall(body):
-            ET.SubElement(rule, "RateLaw", _loose_attributes(attributes))
-        for name in _LOOSE_FILTER.findall(body):
-            ET.SubElement(rule, name)
     return root
-
-
-def _parse_or_read_loosely(xml_path: str | Path) -> ET.Element | None:
-    """:func:`_parse`, or :func:`_read_loosely` for a file Python cannot parse,
-    which NFsim may run. ``None`` when the file cannot be read."""
-    try:
-        raw = Path(xml_path).read_bytes()
-    except OSError:
-        return None
-    try:
-        return ET.parse(io.BytesIO(raw)).getroot()
-    except ET.ParseError:
-        return _read_loosely(raw)
 
 
 def refuse_lost_tables(xml_path: str | Path, backend: str) -> None:

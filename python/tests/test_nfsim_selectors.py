@@ -179,6 +179,13 @@ def _with_law_and_filter(data_dir: Path, tmp_path: Path, law: str, filter_: str)
     return str(path)
 
 
+def _named_r_and_d(path: Path) -> None:
+    """Name the model in *path* as BNG2.pl does one read from ``r&d.bngl``."""
+    text, n = re.subn(r'<model id="[^"]*"', '<model id="r&d"', path.read_text("utf-8"))
+    assert n == 1
+    path.write_text(text, encoding="utf-8")
+
+
 def _law(kind: str, *constants: float, total: int = 0) -> str:
     values = "".join(f'<RateConstant value="{c}"/>' for c in constants)
     return (
@@ -243,9 +250,7 @@ class TestFiltersARateLawCannotCarry:
         """BNG2.pl writes the model's file name into the XML unescaped, and NFsim
         reads ``<model id="r&d">``, so it would run the rule at the wrong rate."""
         path = Path(_with_law_and_filter(data_dir, tmp_path, law, "ExcludeProducts"))
-        text, n = re.subn(r'<model id="[^"]*"', '<model id="r&d"', path.read_text("utf-8"))
-        assert n == 1
-        path.write_text(text, encoding="utf-8")
+        _named_r_and_d(path)
         with pytest.raises(bngsim.ModelError, match="filter on a.* rule: '_R1'"):
             bngsim.NfsimSession(str(path))
 
