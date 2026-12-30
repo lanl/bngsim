@@ -28,7 +28,7 @@ integrated clock holds. What is checked here:
 * a run's plan is kept for later runs that read the same, a clock model's
   included (and one on an observable of two clocks), each such run to the
   bit as on a Simulator built for it alone;
-* the run state, one round trip at a time, against today's engine and the
+* the run state, one round trip at a time, against the previous engine and the
   closed form, at values the model has not had: a parameter set and set
   back, ``reset()``, ``save_concentrations()``, ``set_concentration()`` on the
   clock, ``start="initial"``, a run continued from one that ended on a
@@ -49,7 +49,7 @@ from bngsim import NotSupportedError, _held_engine
 
 TIGHT = {"rtol": 1e-10, "atol": 1e-12}
 EXACT = {"rtol": 1e-12, "atol": 1e-14}
-# Today's engine steps across a clock crossing to its own tolerance.
+# The previous engine steps across a clock crossing to its own tolerance.
 TODAY = 1e-8
 
 
@@ -175,7 +175,7 @@ def test_a_sawtooth_on_a_clock_is_integrated_exactly(tmp_path):
 def test_a_weakly_coupled_residual_is_a_stop(tmp_path, b):
     """f = if(time() - b·T > c2, k1, 0) with T = 2t from 0: the residual moves
     at 1 - 2b, as slowly as 2e-6, and is a stop at t* = c2/(1 - 2b) whatever
-    the coupling, where today's engine stalls on the weakest (#1779)."""
+    the coupling, where the previous engine stalls on the weakest (#1779)."""
     c2 = 0.5 * (1.0 - 2.0 * b)
     model = _load(
         tmp_path,
@@ -275,7 +275,7 @@ def test_a_truth_read_off_a_nested_piecewise_flips_where_its_comparison_crosses(
     """The inner piecewise is a truth whose value changes only where the
     comparison inside it crosses: the schedule places no crossing of its own
     for it, and the plan splits its stretches at the comparison's. Each row
-    is the closed form, on the suite's grid, as on today's engine."""
+    is the closed form, on the suite's grid, as on the previous engine."""
     z, exact = _NESTED[case]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -518,7 +518,7 @@ def test_a_switch_whose_value_only_a_switch_inside_it_changes(tmp_path, law, exa
     """The outer switch has no crossing of its own: its value changes where
     the ``if`` inside it crosses, at t = p. The plan splits the outer slot's
     stretches there, as for SBML's nested piecewise, so each row is the
-    closed form and today's engine's to its tolerance. Before, the held
+    closed form and the previous engine's to its tolerance. Before, the held
     engine read the floor's value once and held it over the whole run, and
     the truth raised a bare AssertionError."""
     runs = {}
@@ -570,7 +570,7 @@ def test_a_clock_switch_the_schedule_cannot_place_runs_plain_and_sens(tmp_path):
     both plain and forward-sensitivity columns via the rootfinder (#2055)."""
     model = _load(tmp_path, _net("if(sin(Tobs)+sin(1.4142135623730951*Tobs)>0.8,k1,0)"))
     held_res = _sim(model).run(t_span=(0.0, 6.0), n_points=13, **TIGHT)
-    live_res = bngsim.Simulator(model).run(
+    live_res = bngsim.Simulator(model, switches="live").run(
         t_span=(0.0, 6.0), n_points=13, start="initial", **TIGHT
     )
     np.testing.assert_allclose(
@@ -579,7 +579,7 @@ def test_a_clock_switch_the_schedule_cannot_place_runs_plain_and_sens(tmp_path):
     held_sens = _sim(model, sensitivity_params=["k1"]).run(
         t_span=(0.0, 6.0), n_points=13, start="initial", **TIGHT
     )
-    live_sens = bngsim.Simulator(model, sensitivity_params=["k1"]).run(
+    live_sens = bngsim.Simulator(model, sensitivity_params=["k1"], switches="live").run(
         t_span=(0.0, 6.0), n_points=13, start="initial", **TIGHT
     )
     np.testing.assert_allclose(
@@ -734,7 +734,7 @@ def test_a_clock_rate_is_read_at_the_state_given(tmp_path):
 
 
 def _both(tmp_path, steps):
-    """Each of ``steps`` on a held Simulator and on today's, each on a model
+    """Each of ``steps`` on a held Simulator and on the previous engine's, each on a model
     of its own: a step is called with the model and the Simulator and returns
     a result, or None."""
     out: dict[str, list] = {}
@@ -746,7 +746,7 @@ def _both(tmp_path, steps):
 
 
 def _agree(held, live, exact_z) -> None:
-    """Each held run is its closed form, and today's is held's to its own
+    """Each held run is its closed form, and the previous engine's is held's to its own
     tolerance; their times are one."""
     assert len(held) == len(live) == len(exact_z)
     for h, x, z in zip(held, live, exact_z, strict=True):

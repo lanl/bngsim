@@ -90,8 +90,7 @@ double EventResiduals::rounding(const HeldNormal &g) const {
 }
 
 double EventResiduals::error(const HeldNormal &g) const {
-    return kHeldRestBand *
-           held_state_tol_g(tol_.rtol, tol_.atol, tol_.each_atol, x_, g.species, g.gx);
+    return kHeldRestBand * held_state_tol_g(tol_, x_, g.species, g.gx);
 }
 
 // ─── The sides ──────────────────────────────────────────────────────────────

@@ -3,7 +3,7 @@
 A fire that moves the crossing schedule has the run plan the rest of itself
 again (contract G7 step 7). Planned over the whole rest of the run at each
 fire, a run whose events fire F times did work that grew as F²:
-BIOMD0000000408 ran 50 times slower held than on today's engine. The run now
+BIOMD0000000408 ran 50 times slower held than on the previous engine. The run now
 keeps its plan and works out again only what a fire changes
 (``bngsim._held_replan``).
 
@@ -703,7 +703,7 @@ def test_a_fire_the_plan_does_not_read_has_the_run_plan_nothing(monkeypatch):
 )
 def test_a_fire_that_moves_the_schedule_has_the_run_plan_again(monkeypatch, event):
     """An event that moves a switch, by its threshold, by the clock it reads or by that clock's
-    rate, moves its later crossings: the run is the default engine's. Where a clock counts, the
+    rate, moves its later crossings: the run is the previous engine's. Where a clock counts, the
     plan goes on from where the run has integrated it, whatever parameter the event sets."""
     model = _model(
         "species X, c, Y; X = 0; c = 0; Y = 0; var thr = 1.2; var k = 1; var u = 0\n"
@@ -713,7 +713,7 @@ def test_a_fire_that_moves_the_schedule_has_the_run_plan_again(monkeypatch, even
     )
     assert _handed_over(monkeypatch, model(), 4.0)["replans"] == 1
     held = _run(model(), 4.0)
-    live = bngsim.Simulator(model(), method="ode").run(
+    live = bngsim.Simulator(model(), method="ode", switches="live").run(
         t_span=(0.0, 4.0), n_points=81, rtol=1e-10, atol=1e-12
     )
     np.testing.assert_allclose(held.species, live.species, rtol=1e-8, atol=1e-10)

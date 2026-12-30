@@ -233,12 +233,18 @@ def test_the_primal_runs_on_the_engine_asked_for(tmp_path, monkeypatch):
         init(self, *args, **kwargs)
 
     monkeypatch.setattr(_held_engine.HeldEngine, "__init__", counted)
+    # A model keeps the held engine built on it, so each call is given a fresh one.
     model = _model(tmp_path, TIME_WINDOW, "tw.net")
-    differentiable_solve(model, _p0(model), (0.0, 1.0), 2)
+    differentiable_solve(model, _p0(model), (0.0, 1.0), 2, switches="live")
     assert not built
     differentiable_solve(model, _p0(model), (0.0, 1.0), 2, switches="held")
     assert len(built) == 1
+    model = _model(tmp_path, TIME_WINDOW, "tw2.net")
     jax.jacfwd(lambda p: differentiable_solve(model, p, (0.0, 1.0), 2, switches="held"))(
         _p0(model)
     )
     assert len(built) == 2
+    # The held engine is the default (issue #2060).
+    model = _model(tmp_path, TIME_WINDOW, "tw3.net")
+    differentiable_solve(model, _p0(model), (0.0, 1.0), 2)
+    assert len(built) == 3

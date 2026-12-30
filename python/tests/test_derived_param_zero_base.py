@@ -97,7 +97,9 @@ def test_an_infinite_threshold_partial_is_refused_not_zeroed():
     b.add_observable("Xobs", [(x, 1.0)])
     b.add_event("onset", "time() >= T", [(on, "1.0")])
     sim = bngsim.Simulator(bngsim.Model(_core=b.build()), method="ode", sensitivity_params=["E"])
-    with pytest.raises(bngsim.SimulationError, match="non-finite"):
+    with pytest.raises(
+        bngsim.SimulationError, match="no derivative with respect to it.*event 'onset'"
+    ):
         sim.run(t_span=(0.0, 5.0), n_points=6)
 
 

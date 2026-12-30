@@ -14,11 +14,12 @@ import warnings
 
 import _closed_forms as CF
 import _sweep as S
+import bngsim
 import numpy as np
 import pytest
 from _branchwise import Branchwise, Reset, Spec, Surface, _sides, reset_saltation, saltation
 from _case import CaseError, Uniform, point
-from _cases import BY_NAME, _flips
+from _cases import BY_NAME
 from _cases import coincident as C
 from _frozen import case_fingerprint
 from _reference import Owed, Permitted, ReferenceUnavailable, window_peak
@@ -402,10 +403,13 @@ def test_two_state_crossings_within_a_few_ulps_are_one_instant_on_a_row():
 # ── A refusal permitted, in the driver ──────────────────────────────────────
 
 
+#: Columns through a slide, which a run refuses.
+SLIDE = point(1e-8, Uniform(31), ("amp", "dn", "lv"))
+
+
 def test_a_permitted_refusal_passes_and_says_so_in_its_subclass():
-    case = BY_NAME["switch_event"]
-    row = S.run_point(case, point(1e-8, Uniform(31), C.SE_COLS, te=UP), strict=True)
-    assert row.outcome == "PASS" and row.subclass == "refused:SensitivityRefusedForParametersError"
+    row = S.run_point(BY_NAME["slide_constant"], SLIDE, strict=True)
+    assert row.outcome == "PASS" and row.subclass == "refused:SensitivityRefusedDuringRunError"
     assert "refused as permitted" in row.note
 
 
@@ -417,9 +421,8 @@ def test_a_permitted_refusal_passes_and_says_so_in_its_subclass():
     ],
 )
 def test_a_one_sided_column_is_judged_and_must_come_with_its_warning(name, p, monkeypatch):
-    held = S.Options(sim={"switches": "held"})
     case = BY_NAME[name]
-    row = S.run_point(case, p, strict=True, options=held)
+    row = S.run_point(case, p, strict=True)
     assert (row.outcome, row.subclass) == ("PASS", None), row.note
     assert row.extra["warnings"] == ["OneSidedSensitivityWarning"]
     # The other side is a wrong answer.
@@ -430,7 +433,7 @@ def test_a_one_sided_column_is_judged_and_must_come_with_its_warning(name, p, mo
         return x, {k: v * 0.5 for k, v in cols.items()}
 
     wrong = dataclasses.replace(case, reference=dataclasses.replace(ref, fn=other_side))
-    assert S.run_point(wrong, p, options=held).outcome == "DIFF"
+    assert S.run_point(wrong, p).outcome == "DIFF"
     # So is the right one with no warning.
     execute = S.execute
 
@@ -440,7 +443,7 @@ def test_a_one_sided_column_is_judged_and_must_come_with_its_warning(name, p, mo
             return execute(*args, **kwargs)
 
     monkeypatch.setattr(S, "execute", silent)
-    row = S.run_point(case, p, options=held)
+    row = S.run_point(case, p)
     assert row.outcome == "DIFF" and "OneSidedSensitivityWarning" in row.note
 
 
@@ -468,24 +471,13 @@ def test_a_permitted_point_that_answers_is_judged_and_a_wrong_answer_fails():
     assert S.run_point(_permitting(case, scale=1.001), p).outcome == "DIFF"
 
 
-def test_a_refusal_of_another_class_than_permitted_is_not_excused():
-    case = BY_NAME["switch_event"]
-    other = _permitting(case, refusal="CodegenDeclinedError")
-    other = dataclasses.replace(other, reference=dataclasses.replace(other.reference, owes=None))
-    p = point(1e-8, Uniform(31), C.SE_COLS, te=UP)
-    assert S.run_point(other, p).outcome == "UNSUPPORTED"
-    with pytest.raises(Exception, match="Forward sensitivity"):
-        S.run_point(other, p, strict=True)
-
-
-def test_a_refusal_permitted_at_a_tie_does_not_excuse_another_kind():
-    """#2004's refusal (an event a double after a row) is not the tie's, so a
-    point permitted the tie's refusal still counts it as a refusal."""
-    case = BY_NAME["switch_event"]
-    tied = _permitting(case, refusal=CF.TIE_REFUSAL)
-    p = point(1e-8, Uniform(31), C.SE_RATES, te=UP)
-    row = S.run_point(tied, p)
+@pytest.mark.parametrize("permitted", ["CodegenDeclinedError", CF.TIE_REFUSAL])
+def test_a_refusal_of_another_class_than_permitted_is_not_excused(permitted):
+    other = _permitting(BY_NAME["slide_constant"], refusal=permitted)
+    row = S.run_point(other, SLIDE)
     assert row.outcome == "UNSUPPORTED" and row.subclass == "SensitivityRefusedDuringRunError"
+    with pytest.raises(bngsim.SensitivityRefusedDuringRunError):
+        S.run_point(other, SLIDE, strict=True)
 
 
 def test_a_point_that_may_refuse_is_in_no_convergence_group():
@@ -494,19 +486,6 @@ def test_a_point_that_may_refuse_is_in_no_convergence_group():
     assert case.groups(pts) == {}
     pts = [point(r, Uniform(31), C.AND_COLS, c2=25.5) for r in (1e-6, 1e-8)]
     assert len(case.groups(pts)) == 1
-
-
-# ── #1915's flips ───────────────────────────────────────────────────────────
-
-
-def test_every_1915_flip_is_left_out_of_its_case_with_its_count():
-    assert len(_flips.FLIPS_1915) >= 40
-    for key, (passed, kind) in _flips.FLIPS_1915.items():
-        case = BY_NAME[key.split("|", 1)[0].split("[", 1)[0]]
-        why = case.exclude[key]
-        assert f"{passed} of {_flips.RUNS_1915}" in why or f"all {_flips.RUNS_1915}" in why
-        assert key not in case.known and key not in {case.key(p) for p in case.slice}
-        assert kind in _flips.WHY or len(kind) > 40
 
 
 def test_a_case_names_its_events_as_switches_and_its_spec_holds_them():

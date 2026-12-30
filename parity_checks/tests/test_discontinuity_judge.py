@@ -80,6 +80,93 @@ def test_a_crossing_row_takes_either_limit_but_not_one_between():
     assert v.outcome == "DIFF" and "(at a crossing)" in v.note
 
 
+def test_a_row_at_an_exact_instant_owes_the_value_just_after_it():
+    """The contract's D1: where a crossing's instant is known to the bit, the row
+    there is what the run holds just after it, so the left value is an error."""
+    _, values, sol = _window()
+
+    def judged(species, sens, right_only):
+        return J.judge(
+            sol,
+            species.lo,
+            sens.lo,
+            rtol=1e-10,
+            atol=1e-12,
+            observe=("X()", "Y()"),
+            sens=("kx", "t_on", "t_off"),
+            params=values,
+            k_state=1e3,
+            k_sens=1e3,
+            right_only=right_only,
+        )
+
+    at = sol.at_crossing
+    assert at.sum() == 2
+    assert judged(sol.species, sol.sens, at).outcome == "PASS"
+    v = judged(sol.species_left, sol.sens_left, at)
+    assert v.outcome == "DIFF" and "(at a crossing)" in v.note and v.sides == {"left": 2}
+    # Each row by itself: one that owes nothing may still take either side.
+    first = np.zeros_like(at)
+    first[np.flatnonzero(at)[0]] = True
+    assert judged(sol.species_left, sol.sens_left, first).outcome == "DIFF"
+    assert judged(sol.species_left, sol.sens_left, np.zeros_like(at)).outcome == "PASS"
+
+
+def test_a_case_says_which_of_its_crossings_are_exact():
+    crossings = (7.3, 12.1)
+    time_only = BY_NAME["time_window"]
+    assert time_only.exact is None and all(s.reads == "time" for s in time_only.switches)
+    # Unsaid: every crossing of a case whose switches all read time, else none.
+    assert time_only.exact_instants({}, crossings) == crossings
+    state = dataclasses.replace(BY_NAME["step_state"], exact=None)
+    assert state.exact_instants({}, crossings) == ()
+    # Said: all, none, or the instants a function of the row's values names.
+    assert dataclasses.replace(state, exact=True).exact_instants({}, crossings) == crossings
+    assert dataclasses.replace(time_only, exact=False).exact_instants({}, crossings) == ()
+    some = dataclasses.replace(state, exact=lambda p: (p["tau"],))
+    assert some.exact_instants({"tau": 7.3}, crossings) == (7.3,)
+
+
+def test_the_sweep_holds_a_run_to_the_right_side_and_another_engine_to_either(monkeypatch):
+    seen = []
+    real = J.judge
+
+    def spy(*args, right_only, **kwargs):
+        seen.append(right_only)
+        return real(*args, right_only=right_only, **kwargs)
+
+    monkeypatch.setattr(S.J, "judge", spy)
+    case = BY_NAME["time_window"]
+    p = point(1e-10, Aligned(31), ("kx", "t_on", "t_off"))
+    assert S.run_point(case, p).outcome == "PASS"
+    free = dataclasses.replace(case, exact=False)
+    assert S.run_point(free, p).outcome == "PASS"
+    assert [r.sum() for r in seen] == [2, 0]
+
+
+def test_a_run_that_reports_the_left_value_at_an_exact_instant_fails(monkeypatch):
+    """The engine before the held one did so for a counter clock's step."""
+    case = BY_NAME["time_window"]
+    p = point(1e-10, Aligned(31), ("kx", "t_on", "t_off"))
+    values = case.values()
+    real = S.execute
+
+    def left(*args, **kwargs):
+        ran = real(*args, **kwargs)
+        sol = case.reference.solve(values, SPAN, ran.times, case.observe, p.sens)
+        species, sens = ran.species.copy(), ran.sens.copy()
+        idx = [ran.names.index(o) for o in case.observe]
+        cols = [ran.sens_params.index(q) for q in p.sens]
+        for i in np.flatnonzero(sol.at_crossing):
+            species[i, idx] = sol.species_left.lo[i]
+            sens[np.ix_([i], idx, cols)] = sol.sens_left.lo[i][None]
+        return dataclasses.replace(ran, species=species, sens=sens)
+
+    monkeypatch.setattr(S, "execute", left)
+    assert S.run_point(case, p).outcome == "DIFF"
+    assert S.run_point(dataclasses.replace(case, exact=False), p).outcome == "PASS"
+
+
 def _clock_judge(edit):
     case = BY_NAME["clock_step"]
     values = case.values()
@@ -140,8 +227,8 @@ def test_a_band_measures_only_what_lies_outside_it():
     [
         ([1.0, 1.2, 1.5, 2.0], "PASS"),  # the error tracks the tolerance
         ([0.01, 1.0, 100.0, 1e4], "DIFF"),  # stuck: #1227's signature
-        ([0.0, 0.0, 3.0, 25.0], "PASS"),  # grew, but within CONVERGE_FLOOR (30)
-        ([0.0, 0.0, 3.0, 40.0], "DIFF"),
+        ([0.0, 0.0, 3.0, 95.0], "PASS"),  # grew, but within CONVERGE_FLOOR (100)
+        ([0.0, 0.0, 3.0, 105.0], "DIFF"),
         # A plateau between the two tightest only: the ends alone allow 3720x.
         ([3.72, 4.0, 6.27, 286.0], "DIFF"),
         ([1.0, None, None, None], "SKIP"),
@@ -168,12 +255,12 @@ def test_a_point_is_judged_against_its_reference_and_a_wrong_reference_fails_it(
 
 
 def test_a_known_point_keeps_its_true_outcome_and_names_its_issue():
-    case = BY_NAME["clock_step"]
-    key = next(k for k, v in sorted(case.known.items()) if v.issue == 1985)
+    case = BY_NAME["late_switch"]
+    key = next(k for k, v in sorted(case.known.items()) if v.issue == 1836)
     p = next(q for q in case.points() if case.key(q) == key)
     row = S.run_point(case, p)
     assert row.outcome == "DIFF"
-    assert row.extra["known"] == 1985 and row.note.startswith("known #1985")
+    assert row.extra["known"] == 1836 and row.note.startswith("known #1836")
 
 
 def test_a_run_must_report_the_sample_times_it_was_given_to_the_bit():

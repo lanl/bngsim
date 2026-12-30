@@ -69,6 +69,7 @@ def stall_model(tmp_path):
     return stalling_model(tmp_path)
 
 
+@pytest.mark.previous_engine
 def test_stall_raises_quickly_instead_of_hanging(stall_model):
     """The headline: default tolerances must fail fast, not spin."""
     sim = bngsim.Simulator(stall_model, method="ode")
@@ -83,6 +84,7 @@ def test_stall_raises_quickly_instead_of_hanging(stall_model):
     )
 
 
+@pytest.mark.previous_engine
 def test_error_names_the_t_and_h_it_wedged_at(stall_model):
     """The issue asks for a *diagnosable* failure. The message must carry the
     integrator state, and point at the discontinuity rather than blaming the
@@ -103,6 +105,7 @@ def test_error_names_the_t_and_h_it_wedged_at(stall_model):
     )
 
 
+@pytest.mark.previous_engine
 def test_raising_max_steps_does_not_reintroduce_the_hang(stall_model):
     """``max_steps=1_000_000`` was one of the configurations that never returned.
     A bigger batch is still a batch: it must still terminate."""

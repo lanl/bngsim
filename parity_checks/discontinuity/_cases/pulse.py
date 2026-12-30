@@ -1,11 +1,11 @@
 """Pulse cases (issue #1912's seed; #1914 adds the family), and #1913's filed
-bugs on pulses, each a strict expected failure until its fix lands."""
+bugs on pulses."""
 
 from __future__ import annotations
 
 import sympy
 from _branchwise import Spec, Surface
-from _case import Aligned, Axes, Case, Judge, Known, Offset, Switch, Uniform, point
+from _case import Aligned, Axes, Case, Judge, Offset, Switch, Uniform, point
 from _closed_forms import (
     gaussian_pulse,
     periodic_window,
@@ -192,20 +192,9 @@ CASES = (
             point(1e-12, Aligned(6)),
         ),
         judge=Judge(),
-        known={
-            f"table_index_function|rtol={r},grid={g},sens=none": Known(
-                1657,
-                AssertionError,
-                "a step tfun indexed by h() = time() gets no breakpoint stops",
-            )
-            for r in ("1e-08", "1e-12")
-            for g in ("u6", "u5001", "aligned6")
-        },
         note=(
             "#1657: 0 -> A at a step table that is 5 on [10, 12), indexed by h() = time(), "
-            "so A(50) = 10. The run steps over the pulse on every grid: rows at 10 and 12 "
-            "are interpolated, not stopped at. No point passes, so the spec check, which "
-            "reads bngsim's rate inside the pulse, is what shows the case is written right."
+            "so A(50) = 10. The previous engine stepped over the pulse on every grid."
         ),
     ),
     Case(
@@ -226,26 +215,9 @@ CASES = (
             point(1e-10, Uniform(2)),
             point(1e-8, Uniform(2)),
         ),
-        judge=Judge(
-            converge=False,
-            why=(
-                "the plain run's error is not monotone in rtol on any grid (0.3x its tolerance "
-                "at 1e-8, 82x at 1e-10, 13x at 1e-12), which the convergence rule reads as an "
-                "error that stops falling; each point stays well inside k = 1e3"
-            ),
-        ),
-        known={
-            f"periodic_window|rtol={r},grid=u2,sens={q}": Known(
-                1805,
-                "SensitivityUnsupportedError",
-                "refused for every parameter, though no parameter moves the window's edges",
-            )
-            for r in ("1e-08", "1e-10")
-            for q in ("kd", "c")
-        },
         note=(
             "#1805: X is made at c while sin(10t) > 0.99. The window's 32 edges in (0, 10) "
-            "are fixed numbers, so dX/dkd and dX/dc exist; the run refuses them both."
+            "are fixed numbers, so dX/dkd and dX/dc exist; the previous engine refused both."
         ),
     ),
     Case(
@@ -299,17 +271,21 @@ PULSE_JUDGE = Judge(
         "a pulse 0.003 wide drives its columns 1e4 to 1e5 times their end values inside it, "
         "and CVODES holds them to rtol of that running size there, so each column is scaled by "
         "its peak over the window (a grid with no sample inside the pulse would judge it against "
-        "its end value). Over 263 runs whose atol differed by up to 2.5e-11 of itself, these "
-        "cases' passing points reach 2.15e3 times that tolerance at rtol 1e-12 "
-        "(pulse_clock[c=50.74], offset31, a plain run; triangle_clock at k_clock = 8, u4), and "
-        "2.33e3 on another set of draws (pulse_clock at k_clock = 8, offset31, a plain run that "
-        "usually reads about 2e2); the corner-free control gauss_clock, which has no switch, "
-        "2.13e3, and gauss_time 962, on columns that cancel to 0 past the pulse (c and w); at "
-        "1e-10 they reach 776. So k = 5e3 is 2.1 times the worst of them, and the marks of "
-        "#1997 and #1998 judged by it lie 1.5 "
-        "times above it at their lowest (triangle_clock, over #2037's 545 runs) and 2.2 times "
-        "otherwise. The convergence rows are off: from 1e-10 to 1e-12 the control's error grows "
-        "about 25 to 30 times, which the rule reads as an error that stops falling"
+        "its end value). k = 5e3 is for the floor at rtol 1e-12 (G11): with the counter at 0.05 "
+        "across the pulse, triangle_clock's columns reach 2.4e3 times their tolerance there, and "
+        "the corner-free control gauss_time, which has no switch, 900. The convergence rows are "
+        "off: from 1e-10 to 1e-12 the control's error falls so little that the rule reads it as an "
+        "error that stops falling"
+    ),
+)
+#: A rectangle's judge: its columns stay far from the floor, so k is the default.
+WINDOW_JUDGE = Judge(
+    peak="window",
+    converge=False,
+    why=(
+        "inside a pulse 0.003 wide the columns run 1e4 to 1e5 times their end values, so each is "
+        "scaled by its peak over the window, as PULSE_JUDGE's are. The convergence rows are off: "
+        "at rtol 1e-12 the plain runs sit at the rule's allowance"
     ),
 )
 
@@ -335,38 +311,11 @@ GAUSS_CLOCK_ROWS = ({}, F.at25("clock", T0=-49.95), {"w": 0.1})
 
 
 T0_ROW = F.at25("clock", T0=-49.95)
-STALL = (
-    "SimulationError",
-    "#1995: a sensitivity run makes no progress at the time switch's stop, with h below the ulp of t",
-)
-CLOCK_PLAIN = (
-    "SimulationError",
-    "#1996: a plain run fails with CV_ERR_FAILURE just past the clock pulse's leading edge",
-)
-W_COLUMN = (
-    AssertionError,
-    "#1997: dX/dw ends about 1e-3 off where it is 0, at every rtol; on some step sequences the "
-    "row on the trailing edge also comes back short of its time (#1799), which the judge reports "
-    "first",
-)
-MOVED_ROW = (
-    AssertionError,
-    "#1799: a sensitivity run records the row on a stop up to 1e-12 from the time asked",
-)
-
-
-def _known(case, table):
-    """``{(issue, raises, reason): cells}`` as Known marks."""
-    return {
-        k: Known(issue, raises, reason)
-        for (issue, (raises, reason)), cells in table.items()
-        for k in F.keys(case, cells)
-    }
 
 
 def _pulse_time():
     cols = F.columns("window", "time")
-    case = F.family_case(
+    return F.family_case(
         "pulse_time",
         "pulse",
         "window",
@@ -380,31 +329,18 @@ def _pulse_time():
             point(1e-8, F.Aligned(2), cols),
             point(1e-6, F.Uniform(31), ()),
         ),
-        judge=PULSE_JUDGE,
+        judge=WINDOW_JUDGE,
         note=(
-            "A rectangle of area kx on time(), from c to c + w: both edges jump. Its sensitivity "
-            "runs make no progress at the leading edge's stop once the jump is large there (#1995): "
-            "0.003 wide (height 333) from rtol 1e-10, 0.1 wide at 1e-12."
-        ),
-    )
-    return F.with_marks(
-        case,
-        _known(
-            case,
-            {
-                (1995, STALL): [
-                    ({}, cols, ("1e-10", "1e-12"), F.ALL_GRIDS),
-                    ({"c": 25.37}, cols, ("1e-10", "1e-12"), F.ALL_GRIDS),
-                    ({"w": 0.1}, cols, ("1e-12",), F.ALL_GRIDS),
-                ]
-            },
+            "A rectangle of area kx on time(), from c to c + w: both edges jump. The previous "
+            "engine's sensitivity runs made no progress at the leading edge once the jump was "
+            "large there (#1995)."
         ),
     )
 
 
 def _pulse_clock():
     cols = F.columns("window", "clock")
-    case = F.family_case(
+    return F.family_case(
         "pulse_clock",
         "pulse",
         "window",
@@ -419,47 +355,18 @@ def _pulse_clock():
             point(1e-8, F.Aligned(2), cols),
             point(1e-6, F.Aligned(31), cols, w=4.0),
         ),
-        judge=PULSE_JUDGE,
+        judge=WINDOW_JUDGE,
         note=(
-            "A rectangle of area kx on a counter clock Tobs, from c to c + w in T. Its w column "
-            "ends 1e-3 off where it is 0 (#1997), and its plain runs fail at rtol 1e-12 (#1996). "
-            "With the counter at 0.05 across it (T0 = -49.95) the w column is 1,700 times "
-            "nearer, and its points pass."
-        ),
-    )
-    kc05, kc8, late = (
-        F.at25("clock", k_clock=0.5),
-        F.at25("clock", k_clock=8.0),
-        F.at25("clock", t=25.37),
-    )
-    return F.with_marks(
-        case,
-        _known(
-            case,
-            {
-                (1996, CLOCK_PLAIN): [
-                    ({}, (), ("1e-12",), ("u4", "u31")),
-                    (kc8, (), ("1e-12",), ("u4", "u31")),
-                    (kc05, (), ("1e-12",), ("u31",)),
-                ],
-                (1997, W_COLUMN): [
-                    (row, cols, rtols, F.ALL_GRIDS)
-                    for row, rtols in (
-                        ({}, ("1e-10", "1e-12")),
-                        (kc8, ("1e-10", "1e-12")),
-                        (late, ("1e-10", "1e-12")),
-                        (kc05, ("1e-12",)),
-                        ({"w": 0.1}, ("1e-12",)),
-                    )
-                ],
-            },
+            "A rectangle of area kx on a counter clock Tobs, from c to c + w in T. On the "
+            "previous engine its w column ended 1e-3 off where it is 0 (#1997), and its plain "
+            "runs failed at rtol 1e-12 (#1996)."
         ),
     )
 
 
 def _gauss(reads, rows, slice_, note):
     cols = F.columns("gauss", reads)
-    case = F.family_case(
+    return F.family_case(
         f"gauss_{reads}",
         "pulse",
         "gauss",
@@ -470,8 +377,6 @@ def _gauss(reads, rows, slice_, note):
         judge=PULSE_JUDGE,
         note=note,
     )
-    marks = {(1799, MOVED_ROW): [({}, cols, tuple(F.RTOL_LABELS), ("aligned31", "offset31"))]}
-    return F.with_marks(case, _known(case, marks))
 
 
 CASES = (
@@ -491,8 +396,8 @@ CASES = (
         (
             "The control beside triangle_time: a Gaussian of the triangle's area, 1/2, and "
             "s = w/4, on time(). It has no corner and no switch, so it declares none. bngsim "
-            "stops at its middle, t = 25, and a sensitivity run records a row asked for there "
-            "an ulp short (#1799). It has no crossing, so its aligned31 and offset31 grids ask "
+            "stops at its middle, t = 25, where the previous engine's sensitivity runs recorded "
+            "the row an ulp short (#1799). It has no crossing, so its aligned31 and offset31 grids ask "
             "for the same rows; its rows are the triangles' narrow, 0.1-wide and off-grid ones."
         ),
     ),
@@ -508,11 +413,7 @@ CASES = (
         ),
         (
             "The control beside triangle_clock: the Gaussian of gauss_time on a counter clock, no "
-            "corner and no switch. With the counter at 0.05 its middle row has #1998's moved "
-            "state on 233 of #2037's 545 runs whose atol differed by up to 2.5e-11 of itself "
-            "(left out), "
-            "where triangle_clock's apex rows have it on every run, at 1.2e4 to 6.2e4 times their "
-            "tolerance. It has no crossing, so its aligned31 and offset31 grids ask for the same "
+            "corner and no switch. It has no crossing, so its aligned31 and offset31 grids ask for the same "
             "rows; its rows are the triangles' narrow and 0.1-wide ones."
         ),
     ),

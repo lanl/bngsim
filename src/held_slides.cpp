@@ -245,11 +245,10 @@ bool HeldSlides::within_tolerance(double t, const double *x, int surface) {
         if (std::isfinite(f[i])) // an event may have left the slide no flow
             speed += std::fabs(at.gx[k] * f[i]);
     }
-    const double band =
-        held::kHeldRestBand * held_root_tol_g(root(surface), solver_.rtol, solver_.atol,
-                                              solver_.atol_v, x, at.species, at.gx) +
-        held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon() *
-            (size + speed * std::fabs(t));
+    const double band = held::kHeldRestBand * held_root_tol_g(root(surface), solver_.tolerances(),
+                                                              x, at.species, at.gx) +
+                        held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon() *
+                            (size + speed * std::fabs(t));
     return std::fabs(at.g) <= band;
 }
 
@@ -954,10 +953,9 @@ int HeldSlides::project(double t, N_Vector y, N_Vector corr) {
         const Member &first = slide.front();
         HeldNormal at;
         read_normal(t, x, first.surface, first.boundary, at);
-        return std::fabs(at.g) > held::kHeldSlideBand * held_root_tol_g(root(first.surface),
-                                                                        solver_.rtol, solver_.atol,
-                                                                        solver_.atol_v, x,
-                                                                        at.species, at.gx);
+        return std::fabs(at.g) >
+               held::kHeldSlideBand *
+                   held_root_tol_g(root(first.surface), solver_.tolerances(), x, at.species, at.gx);
     });
     if (!off)
         return 0;

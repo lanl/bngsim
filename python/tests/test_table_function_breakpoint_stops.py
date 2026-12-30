@@ -230,6 +230,7 @@ class _Options:
         pass
 
 
+@pytest.mark.previous_engine
 def test_the_run_is_handed_the_breakpoints(tmp_path):
     opts = _Options()
     bngsim.Simulator(_model(tmp_path, _STEP), method="ode")._apply_crossing_stops(opts, 0.0, 50.0)
@@ -237,6 +238,7 @@ def test_the_run_is_handed_the_breakpoints(tmp_path):
     assert opts.restarts == [True, True]
 
 
+@pytest.mark.previous_engine
 def test_a_stop_along_a_smooth_stretch_of_a_linear_table_does_not_restart(tmp_path):
     """A step table jumps, and the history behind the stop belongs to the
     branch that ended. A linear one only bends, and along a dense table of a
@@ -259,6 +261,7 @@ def test_a_stop_along_a_smooth_stretch_of_a_linear_table_does_not_restart(tmp_pa
     assert (opts.stops, opts.restarts) == ([10.0, 11.0, 12.0], [True, True, True])
 
 
+@pytest.mark.previous_engine
 def test_a_stop_that_ends_a_step_on_the_instant_of_a_jump_restarts(tmp_path):
     """One stop for the two, and it restarts: the jump needs it."""
     xs = np.linspace(0.0, 100.0, 1001)

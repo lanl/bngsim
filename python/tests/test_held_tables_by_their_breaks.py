@@ -160,7 +160,7 @@ def test_a_run_stops_only_where_a_table_breaks(tmp_path) -> None:
         t_span=(0.0, 3.0), n_points=4, rtol=1e-8, atol=1e-10
     )
     assert r.solver_stats["n_steps"] < 300
-    ref = bngsim.Simulator(bngsim.Model.from_net(str(path)), method="ode").run(
+    ref = bngsim.Simulator(bngsim.Model.from_net(str(path)), method="ode", switches="live").run(
         t_span=(0.0, 3.0), n_points=4, rtol=1e-11, atol=1e-13
     )
     np.testing.assert_allclose(r.species, ref.species, atol=1e-6)

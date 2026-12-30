@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from _branchwise import Branchwise, Spec, Surface
-from _case import Aligned, Axes, Case, Judge, Offset, Switch, Uniform, point
+from _case import Aligned, Axes, Case, Offset, Switch, Uniform, point
 from _closed_forms import abs_bend, min_bend, pulse_exposure
 
 from _cases import _families as F
-from _cases.pulse import CLOCK_ROWS, MOVED_ROW, PULSE_JUDGE, T0_ROW, TIME_ROWS, _known
-from _cases.step import MOVED_STATE
+from _cases.pulse import CLOCK_ROWS, PULSE_JUDGE, T0_ROW, TIME_ROWS
 
 DECAY_BEND_NET = """\
 begin parameters
@@ -174,55 +173,27 @@ def _triangle(reads):
         )
         note = (
             "A triangle of area kx/2 on time(), max(0, 1 - |v|/(w/2))/w: corners of max at its "
-            "feet and of abs at its apex, t = 25. gauss_time is its corner-free control. bngsim's "
-            "stop at its near foot, c - w/2, falls an ulp past the double the grid asks for, and "
-            "a sensitivity run records the row there (#1799)."
+            "feet and of abs at its apex, t = 25. gauss_time is its corner-free control. Its near "
+            "foot, c - w/2, falls an ulp past the double the grid asks for; the previous engine's "
+            "sensitivity runs recorded the row there (#1799)."
         )
-        marks = {
-            (1799, MOVED_ROW): [
-                (row, cols, tuple(F.RTOL_LABELS), F.ALIGNED)
-                for row in (
-                    {},
-                    {"w": 0.1},
-                    F.at25("time", t=25.37),
-                    {"kx": 0.003},
-                    {"c": 2.5, "w": 0.1},
-                )
-            ]
-        }
     else:
-        kc05, kc8, late = (
-            F.at25("clock", k_clock=0.5),
-            F.at25("clock", k_clock=8.0),
-            F.at25("clock", t=25.37),
-        )
         slice_ = (
-            point(1e-12, Uniform(31), cols, **T0_ROW),
-            point(1e-12, Aligned(2), cols, **kc8),
-            point(1e-12, Uniform(4), cols, **T0_ROW),
+            # T0_ROW's columns at rtol 1e-12 are near misses, in the flip table.
+            point(1e-10, Uniform(31), cols, **T0_ROW),
+            point(1e-12, Aligned(2), cols, **F.at25("clock", k_clock=8.0)),
+            point(1e-12, Uniform(4), cols),
             point(1e-10, Aligned(31), cols),
             point(1e-8, Offset(31), cols, w=4.0),
             point(1e-6, Uniform(31), ()),
         )
         note = (
             "#1285, #1456 and #1777's triangle on a counter clock, its apex at t = 25. "
-            "gauss_clock is its corner-free control. At rtol 1e-12 the 0.003-wide pulse's rows on "
-            "and beside its crossings carry #1998's moved state, at 7.7e3 to 2.5e5 times their "
-            "tolerance (1.2e4 to 6.2e4 with the counter at 0.05 across it: #1777's lead); u4, "
-            "with no row there, is right, and so are the wider pulses (w = 0.1 and 4). At "
-            "k_clock = 0.5 the state is moved on 250 or 251 of #2037's 545 runs, so those rows "
-            "are left out."
+            "gauss_clock is its corner-free control. At rtol 1e-12 the previous engine's rows on "
+            "and beside the 0.003-wide pulse's crossings carried a moved state, 7.7e3 to 2.5e5 "
+            "times their tolerance off (#1998)."
         )
-        marks = {
-            (1998, MOVED_STATE): [
-                ({}, cols, ("1e-12",), F.ON_CROSSING),
-                (T0_ROW, cols, ("1e-12",), F.ON_CROSSING),
-                (kc8, cols, ("1e-12",), F.ON_CROSSING),
-                (kc05, cols, ("1e-12",), ("aligned2",)),
-                (late, cols, ("1e-12",), ("aligned2", "aligned31", "offset31")),
-            ]
-        }
-    case = F.family_case(
+    return F.family_case(
         f"triangle_{reads}",
         "bend",
         "triangle",
@@ -233,20 +204,14 @@ def _triangle(reads):
         judge=PULSE_JUDGE,
         note=note,
     )
-    return F.with_marks(
-        case,
-        _known(case, marks),
-    )
 
 
-def _state_slice(cols, **row12):
-    """The state cases' slice; ``row12`` moves its rtol 1e-12 point off the
-    default row, where that one is in the flip table."""
+def _state_slice(cols):
     return (
         point(1e-6, Uniform(4), cols),
         point(1e-8, Uniform(31), ()),
         point(1e-10, Aligned(2), cols),
-        point(1e-12, Aligned(31), cols, **row12),
+        point(1e-12, Aligned(31), cols),
         point(1e-8, Offset(31), cols),
     )
 
@@ -279,15 +244,6 @@ CASES = (
         ),
         slice=_state_slice(MIN_COLS),
         spec_rows=({}, {"vmax": 4.0}),
-        judge=Judge(
-            converge=False,
-            why=(
-                "its plain points pass at every rtol, but from 2x their tolerance at rtol 1e-8 "
-                "they reach 32x at 1e-10 and 78x at 1e-12 (aligned2, and u4 at kd = 2), past the "
-                "rule's floor of 30, so the convergence rows sit at 1.05 to 2.2 times their "
-                "allowance while every point stays under 1e2"
-            ),
-        ),
         note="Y is made at min(vmax, k*X) on a decaying X: a corner of min on the state.",
     ),
     Case(
@@ -311,23 +267,7 @@ CASES = (
             grids=F.GRIDS,
             sens=((), ABS_COLS),
         ),
-        # abs_state's default row at rtol 1e-12 on Aligned(31) is in the flip table
-        # (#2037): its slice takes th = 9 there, which passed all 545 runs.
-        slice=_state_slice(ABS_COLS, th=9.0),
-        judge=Judge(
-            converge=False,
-            why=(
-                "on some step sequences the kd column at the corner comes back 2e-9 to 2e-7 of "
-                "itself off at rtol 1e-10 and 1e-12 (#1999), on 1 to 8 of #2037's 545 runs whose "
-                "atol differed by up to 2.5e-11 of itself; those points are left out (_flips). "
-                "The convergence rows "
-                "read the same columns, and would ride on whether a run hits it"
-            ),
-        ),
-        note=(
-            "Y is made at kx*|X - th| on a decaying X: a corner of abs on the state. On some step "
-            "sequences its kd column at the corner is about 1e-7 of itself off at rtol 1e-10 "
-            "(#1999); those points are left out."
-        ),
+        slice=_state_slice(ABS_COLS),
+        note="Y is made at kx*|X - th| on a decaying X: a corner of abs on the state.",
     ),
 )

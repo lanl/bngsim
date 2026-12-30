@@ -344,6 +344,7 @@ class TestSimulatorCodegenRouting:
     its ``.net`` (``Model.from_net``) and an explicit ``.net`` ``net_path`` are the
     two that used to take the ``.net`` codegen path instead."""
 
+    @pytest.mark.previous_engine
     @pytest.mark.parametrize(
         ("model_net_path", "net_path"),
         [("", "model.xml"), ("model.net", ""), ("model.net", "model.net")],

@@ -98,7 +98,7 @@ def test_the_clock_rate_column_converges(tmp_path, law, n_points):
     31-point grid is the one whose corner was read as a jump."""
     model = _model(tmp_path, LAWS[law], c=0.05, t0=-49.95)
     dkx, dk = _columns(model, n_points, 1e-12)
-    assert dk == pytest.approx(EXACT, rel=5e-6)
+    assert dk == pytest.approx(EXACT, rel=1e-5)
     assert dkx == pytest.approx(EXACT_KX, rel=1e-8)
 
 

@@ -225,7 +225,7 @@ def test_a_model_with_no_switch_is_solved_as_today(net) -> None:
 
     for method in ("integration", "newton"):
         held = _held(model()).steady_state(method=method, sensitivity_params=["k", "K"])
-        live = bngsim.Simulator(model(), method="ode").steady_state(
+        live = bngsim.Simulator(model(), method="ode", switches="live").steady_state(
             method=method, sensitivity_params=["k", "K"]
         )
         np.testing.assert_array_equal(held.concentrations, live.concentrations)
@@ -329,7 +329,7 @@ def _at_a_ratio(net):
 @pytest.mark.parametrize("tol", [1e-8, 1e-10, 1e-12])
 def test_a_state_at_rest_on_a_surface_is_at_rest(net, tol, method) -> None:
     # The last digit of X moves it to and fro over the surface, which no flow does:
-    # both sides have it at rest there. Today's engine refuses the run at 1e-12.
+    # both sides have it at rest there. The previous engine refuses the run at 1e-12.
     x, _ = _rest(_at_a_ratio(net), method, rtol=tol, atol=tol)
     np.testing.assert_allclose(x, [3.0 / 7.0, 0.0], rtol=1e-9, atol=1e-9)
 
@@ -368,7 +368,9 @@ def test_thirty_states_at_rest_on_surfaces_of_their_own(net, tol) -> None:
 def test_newtons_method_at_rest_on_a_surface() -> None:
     path = str(DATA / "nnxor_parked_residual.net")
     x, r = _rest(bngsim.Model.from_net(path), "newton")
-    ref = bngsim.Simulator(bngsim.Model.from_net(path), method="ode").steady_state()
+    ref = bngsim.Simulator(
+        bngsim.Model.from_net(path), method="ode", switches="live"
+    ).steady_state()
     np.testing.assert_allclose(x, ref.concentrations, atol=1e-7)
     assert r.method_used == "newton"
 
@@ -397,7 +399,9 @@ def test_a_signed_rate_split_in_two_rests_on_its_surface(t_end) -> None:
     model = bngsim.Model.from_net(str(DATA / "nnxor_parked_residual.net"))
     r = _held(model).run(t_span=(0.0, t_end), n_points=3)
     ref = bngsim.Simulator(
-        bngsim.Model.from_net(str(DATA / "nnxor_parked_residual.net")), method="ode"
+        bngsim.Model.from_net(str(DATA / "nnxor_parked_residual.net")),
+        method="ode",
+        switches="live",
     ).steady_state()
     if t_end > 1e4:
         np.testing.assert_allclose(r.species[-1], ref.concentrations, atol=1e-7)
@@ -549,7 +553,7 @@ def test_an_output_with_no_derivative_on_a_surface(net, method) -> None:
 @pytest.mark.parametrize("floor, rest", [("0", 0.0), ("0.1", 0.22599)], ids=["off", "low"])
 def test_a_narrow_pulse_of_a_clock_is_not_stepped_over(net, floor, rest) -> None:
     # A pulse at C = 1000 that takes a state which would rest at `rest` up for good.
-    # Today's engine steps over it, and gives `rest` for the steady state.
+    # The previous engine steps over it, and gives `rest` for the steady state.
     model = net(
         [f"b {floor}", "kd 0.5", "k 1"],
         ["X() 0", "C() 0"],
@@ -585,11 +589,11 @@ def test_a_state_at_rest_before_a_clock_turns_its_switch(net, tc, method) -> Non
 @METHODS
 def test_a_clock_slower_than_the_tolerance_is_waited_for(net, method) -> None:
     # C moves at 1e-10, under the residual a steady state may have, and turns the
-    # switch at t = 1e5. Today's engine returns X = 0 after one step.
+    # switch at t = 1e5. The previous engine returns X = 0 after one step.
     model = _gate(net, "1e-5", "1e-10")
     x, _ = _rest(model, method, criterion="residual")
     assert x[0] == pytest.approx(4.0, rel=1e-6)
-    live = bngsim.Simulator(_gate(net, "1e-5", "1e-10"), method="ode")
+    live = bngsim.Simulator(_gate(net, "1e-5", "1e-10"), method="ode", switches="live")
     assert live.steady_state(method=method, criterion="residual").concentrations[0] == 0.0
 
 
@@ -746,7 +750,7 @@ def test_a_state_that_never_rests_comes_back_unconverged(net, method) -> None:
 
 @METHODS
 def test_a_start_whose_rate_has_no_value_is_refused_by_name(net, method) -> None:
-    # Today's engine returns NaN, unconverged.
+    # The previous engine returns NaN, unconverged.
     with pytest.raises(bngsim.SimulationError) as e:
         _held(_step(net, f="if(Xo<th,sqrt(Xo-1),hi)")).steady_state(method=method)
     assert e.value.code == "solver.branch_not_finite"
@@ -791,7 +795,7 @@ def test_crossings_that_pile_up_are_refused_by_name(net, method) -> None:
 @METHODS
 def test_an_output_that_turns_on_the_way_costs_nothing(net, method) -> None:
     # The switch no rate reads is not integrated through, and the one that no state comes
-    # to leaves the steps those of today's engine.
+    # to leaves the steps those of the previous engine.
     def model(w):
         return net(
             ["k 3", "kd 0.5", "kz 1"],
@@ -802,7 +806,7 @@ def test_an_output_that_turns_on_the_way_costs_nothing(net, method) -> None:
 
     plain = _held(model("Xo")).steady_state(method=method)
     turns = _held(model("if(Xo>5.9,Xo,1)")).steady_state(method=method)
-    live = bngsim.Simulator(model("Xo"), method="ode").steady_state(method=method)
+    live = bngsim.Simulator(model("Xo"), method="ode", switches="live").steady_state(method=method)
     np.testing.assert_allclose(turns.concentrations, [6.0, 0.0], atol=1e-8)
     assert turns._expression_values[1] == pytest.approx(6.0)
     assert plain.n_steps == live.n_steps
@@ -855,7 +859,7 @@ def test_the_derivatives_of_a_closed_pair(net, ran) -> None:
 
 def test_a_seed_the_caller_declares_moves_the_total(net) -> None:
     # A(0) moves at 2 with kr too: 2 more of the total, of which A has a third. A state a
-    # run has moved on is refused, as on today's engine.
+    # run has moved on is refused, as on the previous engine.
     model = _closed_pair(net)
     model.declare_ic_sensitivity({"A()": {"kr": 2.0}})
     sim = _held(model)

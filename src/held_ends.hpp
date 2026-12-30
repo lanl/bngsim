@@ -17,7 +17,7 @@ namespace bngsim {
 // the solver's steps (contract G7 step 8, D18). Only a condition with a root function, a
 // comparison or a number, is looked for along the steps: another is asked at the rows and the
 // instants alone. The steady state is asked at the rows after the first, ahead of the conditions,
-// as today's engine asks it.
+// as the previous engine asks it.
 class CvodeSimulator::Impl::HeldEnds final : public held::Ends {
   public:
     // `observables`: those of the last row of `rows`.
@@ -36,7 +36,7 @@ class CvodeSimulator::Impl::HeldEnds final : public held::Ends {
     void report(Result &result) const;
 
   private:
-    // Whether the state, and every column, stands still at the last row, at `t`, by today's
+    // Whether the state, and every column, stands still at the last row, at `t`, by the previous
     // engine's test and tolerances (issue #1516).
     bool at_rest(double t);
     // Whether one of the root functions is on the side its condition holds on.

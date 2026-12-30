@@ -328,7 +328,9 @@ def test_a_side_coarser_than_the_clock_that_is_met_fires(trigger, t_end):
 _SMALL_JUMPS = {
     "1e15 + rem(time, 3) == 1e15 + 1": 4,
     "1e16 + 2*floor(rem(time, 4)) == 1e16 + 4": 3,
-    "4096 + rem(time, 3)*1e-11 == 4096.00000000001": 4,
+    # Met just past 1, 4 and 7, where the exact sum is the literal's double, and so
+    # after the run's end at 10.
+    "4096 + rem(time, 3)*1e-11 == 4096.00000000001": 3,
 }
 
 

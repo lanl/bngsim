@@ -125,7 +125,7 @@ def test_a_division_by_a_false_comparison_fails_as_the_interpreter_does(tmp_path
     undefined behaviour, which on arm64 came back 1 at -O3 and 0 at -O0."""
     law = "(A_tot>thr)/(B_tot>thr)"
     for codegen in (False, True):
-        with pytest.raises(bngsim.SimulationError, match="non-finite"):
+        with pytest.raises(bngsim.SimulationError, match=r"Non-finite there: r\(\)"):
             _x10(tmp_path, law, codegen=codegen)
 
 

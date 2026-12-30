@@ -657,7 +657,7 @@ def make_specs(jobs: list[dict], args) -> list[dict]:
                     "param_cap": int(job.get("param_cap", args.param_cap)),
                     "sens_method": method,
                     "timeout": float(job.get("timeout", args.timeout)),
-                    "switches": getattr(args, "switches", "live"),
+                    "switches": getattr(args, "switches", "held"),
                 }
             )
     return specs

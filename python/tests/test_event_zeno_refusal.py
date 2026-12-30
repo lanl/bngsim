@@ -54,9 +54,10 @@ def _run(text, t_span, n_points=5):
 
 @pytest.mark.parametrize("shape", sorted(_ZENO))
 def test_an_event_that_rearms_itself_as_it_fires_is_refused_by_name(shape):
-    """Each of these hung: `run` did not return. Now it is refused, naming E
-    (and E0, which put B on its threshold, where it fired in the streak)."""
-    with pytest.raises(bngsim.SimulationError, match=r"Events fired 100000 times") as err:
+    """Each of these hung: `run` did not return. Now it is refused, naming E."""
+    with pytest.raises(
+        bngsim.SimulationError, match=r"fires? infinitely often at one instant"
+    ) as err:
         _run(_ZENO[shape], (0.0, 2.0))
     assert "'E'" in str(err.value)
     assert "Zeno behaviour" in str(err.value)
@@ -85,12 +86,15 @@ def test_a_ring_of_events_rearming_each_other_is_refused_naming_them_all(n):
 
 def test_an_event_that_shares_the_trigger_is_named_with_the_one_that_resets_it():
     """Watch only counts; Reset re-arms the trigger they share. Counted per
-    event the refusal named Watch alone and told the user to change it."""
+    event the refusal named Watch alone and told the user to change it. It is
+    Reset that sets the trigger's species."""
     text = (
         "species B = 0; B' = 1; species F = 0, G = 0;\n"
         "Watch: at (B > 0): G = G + 1;\nReset: at (B > 0): F = F + 1, B = 0;\n"
     )
-    with pytest.raises(bngsim.SimulationError, match=r"\('Watch', 'Reset'\)"):
+    with pytest.raises(
+        bngsim.SimulationError, match="Event 'Reset' fired at t=0 and set 'B' to 0"
+    ):
         _run(text, (0.0, 2.0))
 
 

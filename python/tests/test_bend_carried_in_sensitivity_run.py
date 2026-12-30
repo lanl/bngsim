@@ -90,6 +90,7 @@ def test_the_narrowest_pulse_runs_too(tmp_path, spelling, rtol):
     assert dy == pytest.approx(EXACT, rel=5e-4)
 
 
+@pytest.mark.previous_engine
 def test_a_jump_on_the_same_surface_is_refused_not_carried(tmp_path):
     """Z -> W switches on where the pulse returns to 0, written
     ``Tobs-c >= w/2`` beside the pulse's ``Tobs < c+w/2``: another switch on
@@ -122,6 +123,7 @@ def _beside_a_decay(law, w, trigger=None, **kw):
     )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("spelling", list(LAWS))
 def test_an_event_on_the_same_surface_is_refused_not_carried(spelling):
     """An event adds 5 to a decaying Z where the pulse returns to 0. Carried

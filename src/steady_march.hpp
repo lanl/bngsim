@@ -3,7 +3,7 @@
 //
 // The march, the ladder of Newton attempts, the criteria and the run test are the solver's own.
 // What they ask of an integrator is here: SteadyStepper takes one step at a time from the state it
-// holds. Today's engine has one in steady_state.cpp, over CVODE. The held engine has another
+// holds. The previous engine has one in steady_state.cpp, over CVODE. The held engine has another
 // (held_march.cpp), which goes through held::run's loop, so a crossing on the way to rest is a
 // crossing (contract G12).
 

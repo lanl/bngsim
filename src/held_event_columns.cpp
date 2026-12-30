@@ -104,7 +104,7 @@ void ColumnsBatch::apply_with_events() {
     loop.columns_off_surfaces(at.t, after.settled, s_after.data(), &f_after, &first_tau, at_a_tie,
                               no_tau);
     if (!at_a_tie.empty() || !no_tau.empty())
-        cols.refuse_columns(at.t, at_a_tie, no_tau);
+        cols.refuse_columns(at.t, at_a_tie, no_tau, who_crosses());
     if (!one_sided.empty())
         cols.note_one_sided(at.t, one_sided);
 
@@ -372,8 +372,14 @@ void ColumnsBatch::check_crossed_after(const RecentEvents &last) {
     const std::vector<double> with = flows_on(root.after);
     set_back();
     if (!flows_agree(without, with))
-        for (const int j : apart)
-            add_unique(at_a_tie, j);
+        name_beside(last, apart);
+}
+
+void ColumnsBatch::name_beside(const RecentEvents &last, const std::vector<int> &tied) {
+    for (const int j : tied)
+        add_unique(at_a_tie, j);
+    for (const HeldEventFireInfo &fire : last.records)
+        add_unique(beside.events, fire.event_idx);
 }
 
 std::vector<int> ColumnsBatch::events_fired() const {
@@ -452,8 +458,7 @@ void ColumnsBatch::check_fired_after(const RecentEvents &last) {
     const bool commute = fires_commute(last);
     set_back();
     if (!commute)
-        for (const int j : apart)
-            add_unique(at_a_tie, j);
+        name_beside(last, apart);
 }
 
 } // namespace bngsim::held

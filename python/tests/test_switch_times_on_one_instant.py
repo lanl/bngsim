@@ -75,6 +75,7 @@ COMPOSED = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(COMPOSED))
 def test_conditions_on_one_instant_that_do_not_commute_are_refused(case):
     """Each has a kink in the requested parameter at the value it is run at."""
@@ -230,6 +231,7 @@ ACROSS_CLOCKS = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(ACROSS_CLOCKS))
 def test_conditions_on_two_clocks_that_do_not_commute_are_refused(tmp_path, case):
     """One condition on the time and one on a counter that reads the same
@@ -277,6 +279,7 @@ TIED = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(TIED))
 def test_two_composed_switches_that_one_parameter_moves_together_are_refused(case):
     """``tA := p + a`` and ``tB := p + b`` with a = b = 0: one parameter moves
@@ -310,6 +313,7 @@ def test_a_neighbour_whose_rate_law_reads_the_moved_switch_time():
     np.testing.assert_allclose(_columns(text, ["tau"]), [[-1.0], [7.5]], rtol=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_a_gate_a_hundred_ulp_past_the_instant_is_not_taken_for_a_slope():
     """``r·gate(tau)·(gate(3) + gate(3·(1 + 100·ε)))``: dY/dtau is −2 from
     above and 0 from below, and came back −1. The second fixed gate is not on
@@ -493,6 +497,7 @@ NEAR = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(NEAR))
 def test_gates_a_few_ulp_from_the_instant_are_refused(case):
     """``r·gate(tau)·(gate(3 + a) + gate(3 + b) + …)`` with the fixed gates a
@@ -516,6 +521,7 @@ def test_gates_a_few_ulp_from_the_instant_are_refused(case):
         sim.run(sample_times=TIMES, rtol=1e-10, atol=1e-12)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("ulps", [100, -100])
 def test_a_gate_composed_with_the_switch_a_hundred_ulp_away_is_refused(ulps):
     """``r·gate(tau)·g`` with g going from 0.5 to 1 a hundred ulp from tau,
@@ -641,6 +647,7 @@ def test_a_gate_on_the_time_less_the_same_gate_on_a_counter(tmp_path):
     assert np.asarray(run.sensitivities)[-1, 0, 0] == pytest.approx(0.0, abs=1e-9)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("first", ["Y", "Z"])
 def test_a_refusal_does_not_depend_on_the_order_the_laws_are_written_in(first):
     """Y's law is ``r·gate(tau)·g`` with g going from 0.5 to 1 a hundred ulp
@@ -683,6 +690,7 @@ def test_a_vanishing_law_in_one_rate_law_with_another_gate(case, tau):
     np.testing.assert_allclose(got, [[want]], rtol=1e-6, atol=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_a_composed_kink_is_refused_whatever_the_units():
     """The product of a fitted and a fixed gate with r = 1e-9: the kink is
     −7.5e-10 | −3.75e-10. A cut that allowed a kink no column could show
@@ -716,6 +724,7 @@ def test_gates_in_other_laws_a_few_thousand_ulp_after_the_switch():
     np.testing.assert_allclose(_columns(text, ["tau"]), [[-1.0], [0.0], [0.0]], atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_hair_that_cannot_clear_the_instant_is_refused():
     """The same two gates summed into the switch's own rate law, so the three
     are read together and the clock is put past the nearer gate, 2,000 ulp
@@ -751,6 +760,7 @@ RATE_OF = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(RATE_OF))
 def test_a_gate_composed_through_the_rate_of_a_species_is_refused(case):
     """A rate law that reads ``rateOf(X)`` reads every rate law that changes
@@ -847,6 +857,7 @@ def test_a_curved_vanishing_law_in_one_rate_law_with_a_gate(case, tau):
     np.testing.assert_allclose(got, [[want]], rtol=1e-6, atol=1e-8)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("weight", [1.9, 2.1])
 def test_three_steps_whose_weights_are_nearly_a_slope_are_refused(weight):
     """A gate on the instant and two steps of ``floor`` 33 and 66 ulp after
@@ -868,6 +879,7 @@ def test_three_steps_whose_weights_are_nearly_a_slope_are_refused(weight):
         sim.run(sample_times=[0.0, 1.5, 3.0, 4.5, 5.5], rtol=1e-10, atol=1e-12)
 
 
+@pytest.mark.previous_engine
 def test_a_quarter_of_the_hair_has_to_clear_the_instant_too():
     """A gate 700 ulp after tau and one 9,000 ulp after it, summed into the
     switch's own rate law. The farther caps the hair at a quarter of 9,000

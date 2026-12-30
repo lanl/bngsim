@@ -3,7 +3,7 @@
 A fire that moves the crossing schedule has the run work its plan out again
 (contract G7 step 7). Worked out over the whole rest of the run each time, a
 run whose events fire F times did work that grew as F², and BIOMD0000000408
-ran 50 times slower held than on today's engine. The run keeps its plan
+ran 50 times slower held than on the previous engine. The run keeps its plan
 instead (:class:`KeptPlan`) and works out again only what a fire changes. A
 track here is the crossings of one slot, or of one event line (an event's
 trigger, or a trigger slot's line):

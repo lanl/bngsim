@@ -1,12 +1,11 @@
 """The ODE legs' ``--switches`` option reaches bngsim's Simulator (issue #2053).
 
-Each leg's runner takes ``--switches {live,held}`` (``_core.switches``) and
+Each leg's runner takes ``--switches {held,live}`` (``_core.switches``) and
 hands it down to the place it builds its ODE Simulator. These tests build each
-of those Simulators with a stand-in that records its keyword arguments: under
-``held`` it is given ``switches="held"``, under ``live`` it is given nothing
-new, so today's runs are built exactly as they were. A run of another method
-or engine never takes the option. One test runs the real held engine through
-a leg's adapter, so the option is also seen to change the engine.
+of those Simulators with a stand-in that records its keyword arguments: it is
+given the engine by name. A run of another method or engine never takes the
+option. One test runs both engines through a leg's adapter, so the option is
+also seen to change the engine.
 """
 
 from __future__ import annotations
@@ -33,8 +32,8 @@ for _d in (
         sys.path.insert(0, str(REPO / _d))
 NO_SWITCH_NET = REPO / "tests" / "data" / "derived_rate_const.net"
 
-# A one-species SBML model whose rate switches on the species: both the held
-# engine and today's engine run it (#2055).
+# A one-species SBML model whose rate switches on the species: both engines run
+# it (#2055).
 STATE_SWITCH_SBML = """<?xml version="1.0" encoding="UTF-8"?>
 <sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
   <model id="state_switch">
@@ -65,7 +64,7 @@ STATE_SWITCH_SBML = """<?xml version="1.0" encoding="UTF-8"?>
 </sbml>
 """
 
-# The runners of the legs that take the option (pr_legs.HELD_LEGS), as their
+# The runners of the legs that take the option (pr_legs.ODE_LEGS), as their
 # jobs run them.
 RUNNERS = (
     "parity_checks/bng_parity/bng_ode_run.py",
@@ -106,9 +105,10 @@ def test_the_option_names_bngsims_engines():
 
 
 @pytest.mark.parametrize(
-    ("value", "kwargs"), [(None, {}), ("live", {}), ("held", {"switches": "held"})]
+    ("value", "kwargs"),
+    [(None, {}), ("live", {"switches": "live"}), ("held", {"switches": "held"})],
 )
-def test_live_adds_nothing_and_held_names_the_held_engine(value, kwargs):
+def test_each_value_names_its_engine_and_none_leaves_it_to_bngsim(value, kwargs):
     assert SW.simulator_kwargs(value) == kwargs
 
 
@@ -117,11 +117,11 @@ def test_another_value_is_refused():
         SW.simulator_kwargs("fast")
 
 
-def test_the_flag_defaults_to_live_and_takes_only_the_two():
+def test_the_flag_defaults_to_held_and_takes_only_the_two():
     ap = argparse.ArgumentParser()
     SW.add_switches_arg(ap)
-    assert ap.parse_args([]).switches == "live"
-    assert ap.parse_args(["--switches", "held"]).switches == "held"
+    assert ap.parse_args([]).switches == "held"
+    assert ap.parse_args(["--switches", "live"]).switches == "live"
     with pytest.raises(SystemExit):
         ap.parse_args(["--switches", "fast"])
 
@@ -137,23 +137,23 @@ def test_each_ode_legs_runner_takes_the_flag(runner):
         cwd=REPO,
     )
     assert done.returncode == 0, done.stderr
-    assert "--switches {live,held}" in done.stdout
+    assert "--switches {held,live}" in done.stdout
 
 
 # --------------------------------------------------------------------------- #
 # Each leg's ODE Simulator takes it; nothing else does
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize(("value", "expected"), [("live", None), ("held", "held")])
-def test_bng_ode_builds_its_simulator_with_the_option(built, value, expected):
+@pytest.mark.parametrize("value", ["held", "live"])
+def test_bng_ode_builds_its_simulator_with_the_option(built, value):
     import _bng_common as C
 
     with pytest.raises(_Built):
         C.bn_ode_net(NO_SWITCH_NET, 0.0, 1.0, 3, 1e-6, 1e-8, codegen=False, switches=value)
-    assert built[-1].get("switches") == expected
+    assert built[-1]["switches"] == value
     assert built[-1]["codegen"] is False
 
 
-@pytest.mark.parametrize(("method", "expected"), [("ode", "held"), ("ssa", None)])
+@pytest.mark.parametrize(("method", "expected"), [("ode", "live"), ("ssa", None)])
 def test_a_protocol_replay_gives_the_option_to_its_ode_segments_only(built, method, expected):
     import _bng_common as C
 
@@ -167,33 +167,33 @@ def test_a_protocol_replay_gives_the_option_to_its_ode_segments_only(built, meth
             rtol=1e-6,
             seed=1,
             poplevel=0.0,
-            switches="held",
+            switches="live",
         )
     assert built[-1].get("switches") == expected
 
 
-@pytest.mark.parametrize(("value", "expected"), [("live", None), ("held", "held")])
-def test_rr_ode_builds_its_simulator_with_the_option(built, value, expected):
+@pytest.mark.parametrize("value", ["held", "live"])
+def test_rr_ode_builds_its_simulator_with_the_option(built, value):
     import _rr_common as rc
 
     with pytest.raises(_Built):
         rc.bn_ode(STATE_SWITCH_SBML, 0.0, 1.0, 3, 1e-6, 1e-8, switches=value)
-    assert built[-1].get("switches") == expected
+    assert built[-1]["switches"] == value
 
 
-@pytest.mark.parametrize(("value", "expected"), [("live", None), ("held", "held")])
-def test_amici_sens_builds_its_simulator_with_the_option(built, value, expected):
+@pytest.mark.parametrize("value", ["held", "live"])
+def test_amici_sens_builds_its_simulator_with_the_option(built, value):
     pytest.importorskip("libsbml")
     import _amici_sens as asens
 
     with pytest.raises(_Built):
         asens.bn_sens(STATE_SWITCH_SBML, 0.0, 1.0, 3, 1e-6, 1e-8, ["k"], "forward", switches=value)
-    assert built[-1].get("switches") == expected
+    assert built[-1]["switches"] == value
     assert built[-1]["sensitivity_params"] == ["k"]
 
 
-@pytest.mark.parametrize(("value", "expected"), [("live", None), ("held", "held")])
-def test_fd_sens_builds_all_three_of_its_simulators_with_the_option(built, value, expected):
+@pytest.mark.parametrize("value", ["held", "live"])
+def test_fd_sens_builds_all_three_of_its_simulators_with_the_option(built, value):
     import fd_sens_run as F
 
     job = {"t_start": 0.0, "t_end": 1.0, "n_points": 3, "switches": value}
@@ -202,7 +202,7 @@ def test_fd_sens_builds_all_three_of_its_simulators_with_the_option(built, value
         F._plain_species(NO_SWITCH_NET, param, 1.0, job)
     with pytest.raises(_Built):
         F._sweep_runs(NO_SWITCH_NET, [param], {**job, "sens_method": "forward"})
-    assert [c.get("switches") for c in built] == [expected, expected]
+    assert [c["switches"] for c in built] == [value, value]
     # The third, the analytic run in _worker, reads the spec make_specs writes.
     args = argparse.Namespace(
         switches=value, param_cap=2, timeout=60.0, rtol=1e-6, atol=1e-8, fd_tol=1e-2
@@ -212,8 +212,8 @@ def test_fd_sens_builds_all_three_of_its_simulators_with_the_option(built, value
     assert specs and all(s["switches"] == value for s in specs)
 
 
-@pytest.mark.parametrize(("value", "expected"), [("live", None), ("held", "held")])
-def test_the_sbml_suite_builds_its_simulator_with_the_option(built, tmp_path, value, expected):
+@pytest.mark.parametrize("value", ["held", "live"])
+def test_the_sbml_suite_builds_its_simulator_with_the_option(built, tmp_path, value):
     import _engines
 
     path = tmp_path / "m.xml"
@@ -222,7 +222,7 @@ def test_the_sbml_suite_builds_its_simulator_with_the_option(built, tmp_path, va
     with pytest.raises(_engines.BngsimStageError) as err:
         _engines.build_bngsim_series(path, settings, switches=value)
     assert isinstance(err.value.__cause__, _Built)
-    assert built[-1].get("switches") == expected
+    assert built[-1]["switches"] == value
 
 
 def test_the_discontinuity_sweep_gives_the_option_to_every_point_but_diffraxs(monkeypatch):
@@ -237,23 +237,23 @@ def test_the_discontinuity_sweep_gives_the_option_to_every_point_but_diffraxs(mo
         S, "run_point", lambda c, p, options=None: seen.setdefault(p, options) and None
     )
     monkeypatch.setattr(S, "converge_row", lambda c, g, judged: None)
-    held = S.Options(sim={"switches": "held"})
-    S.run_row(case, row, options=held)
+    live = S.Options(sim={"switches": "live"})
+    S.run_row(case, row, options=live)
     points = case.points(row)
     assert {p.engine for p in points} == {"ode", "diffrax"}
-    assert seen["warm"] is held
+    assert seen["warm"] is live
     for p in points:
-        assert seen[p] is (None if p.engine == "diffrax" else held), p
+        assert seen[p] is (None if p.engine == "diffrax" else live), p
 
 
 # --------------------------------------------------------------------------- #
 # The real engine, through a leg's adapter
 # --------------------------------------------------------------------------- #
-def test_held_runs_the_held_engine_through_a_legs_adapter(tmp_path):
-    """Today's engine gives an answer where two states are held on their surfaces
-    at once and a rate reads the two together, which no rule settles (#2063); the
-    held engine refuses it by name. So the option, given to the adapter, changes
-    the engine that runs."""
+def test_each_value_runs_its_engine_through_a_legs_adapter(tmp_path):
+    """The previous engine gives an answer where two states are held on their
+    surfaces at once and a rate reads the two together, which no rule settles
+    (#2063); the held engine, the default, refuses it by name. So the option, given
+    to the adapter, changes the engine that runs."""
     import _bng_common as C
     from bngsim._exceptions import SimulationError
 
@@ -266,7 +266,7 @@ def test_held_runs_the_held_engine_through_a_legs_adapter(tmp_path):
         "begin reactions\n  1 0 1 f\n  2 0 2 g\n  3 0 3 h\nend reactions\n"
         "begin groups\n  1 Xobs 1\n  2 Yobs 2\nend groups\n"
     )
-    C.bn_ode_net(joint, 0.0, 1.0, 3, 1e-6, 1e-8, codegen=False)
+    C.bn_ode_net(joint, 0.0, 1.0, 3, 1e-6, 1e-8, codegen=False, switches="live")
     with pytest.raises(SimulationError) as err:
-        C.bn_ode_net(joint, 0.0, 1.0, 3, 1e-6, 1e-8, codegen=False, switches="held")
+        C.bn_ode_net(joint, 0.0, 1.0, 3, 1e-6, 1e-8, codegen=False)
     assert err.value.code == "solver.slide_not_unique"

@@ -49,6 +49,7 @@ def _run(rows: int, codegen: bool):
     return r, model._core.rhs_eval_count - before
 
 
+@pytest.mark.previous_engine
 def test_rows_reached_without_a_step_ask_for_no_new_look():
     """Interpreted: the look's evaluations, beyond CVODE's own, do not grow with
     the rows. With a look at each row they were 1,800 at 10,001 rows, against 35

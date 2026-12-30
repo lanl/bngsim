@@ -58,6 +58,7 @@ def _run(model, **kwargs):
     )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("eps", [1e-8, 1e-10])
 def test_a_surface_approached_too_slowly_to_cross_is_refused(tmp_path, eps):
     """At 1e-8 the run ended in the timeout. At 1e-10 it returned Y(10) = 0 for
@@ -68,6 +69,7 @@ def test_a_surface_approached_too_slowly_to_cross_is_refused(tmp_path, eps):
         _run(_model(tmp_path, eps), sensitivity_params=["thr"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("eps", [1e-10, 1e-12, 1e-13])
 def test_a_slow_approach_reported_on_a_grid_is_refused(tmp_path, eps):
     """At the default tolerances and 101 points no interval uses a batch of
@@ -80,6 +82,7 @@ def test_a_slow_approach_reported_on_a_grid_is_refused(tmp_path, eps):
         sim.run(t_span=(0.0, 10.0), n_points=101, timeout=30)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("n_points", [1001, 10001])
 def test_a_slow_approach_reported_on_a_dense_grid_is_refused(tmp_path, n_points):
     """eps = 1e-13 on a grid whose intervals take a step or two each: the

@@ -192,6 +192,14 @@ recursion on expression depth.
   `s` in `abs((time() - c)/(w/2)) - 1`) before emitting crossing-time trees,
   matching the exact user arithmetic and avoiding rounding drift in both `T(p)`
   and `∂T/∂p`.
+- **Quadratics about their middle.** The two roots of a quadratic are
+  `m ± sqrt(-c/a)`, with `m` halfway between them and the quadratic multiplied out
+  about `m`. Multiplied out about 0, `((t - 50)/1e-6)^2 < 1` is
+  `1e12*t^2 - 1e14*t + 2.5e15 - 1`, whose last digits a double does not hold, and its
+  window came out with the wrong width (#2060).
+- **Edges of a domain.** A comparison is false where a side is not a number, as
+  `sqrt(t - 100) > 2` is before 100. The edge is a candidate crossing beside the
+  residual's zeros, kept where the condition turns there (#2060).
 - **Branch splitting.** `If`, `abs`, `max`, `min`, and `clamp` nodes depending
   on time or clocks are split (up to 16 branches) into guarded residuals, with
   guards split into parameter-only guards (`guard`) evaluated once per leg and
@@ -220,6 +228,6 @@ recursion on expression depth.
 ## Verification
 
 See [`parity_checks/crossing_schedule/README.md`](https://github.com/lanl/bngsim/blob/main/parity_checks/crossing_schedule/README.md)
-for the oracle against today's `find_discontinuities`, `compute_switch_time_sens`,
+for the oracle against the previous engine's `find_discontinuities`, `compute_switch_time_sens`,
 and the discontinuity suite, and `python/tests/test_crossing_schedule.py` for
 the unit, finite-difference, zero-SymPy, and emitter-equivalence tests.

@@ -100,6 +100,7 @@ def _refused(sim, names, rtol=1e-10, match="a rate law of it holds"):
     assert names in str(caught.value)
 
 
+@pytest.mark.previous_engine
 def test_a_counter_that_jumps_beside_a_declined_rate_law_is_refused(tmp_path):
     """A = A0 + k·t passes thr at 3.4, and Y = kb·(T − t*) from there:
     dY/dk = 10.2. It came back 14.52."""
@@ -107,6 +108,7 @@ def test_a_counter_that_jumps_beside_a_declined_rate_law_is_refused(tmp_path):
     _refused(sim, "Aobs>thr")
 
 
+@pytest.mark.previous_engine
 def test_the_same_counter_thresholded_twice_is_refused(tmp_path):
     """The model of issue #938: a second condition on the same surface, through
     ``max()``. dY/dk came back 14.55."""
@@ -114,6 +116,7 @@ def test_the_same_counter_thresholded_twice_is_refused(tmp_path):
     _refused(sim, "Aobs")
 
 
+@pytest.mark.previous_engine
 def test_a_counter_against_a_literal_is_moved_too(tmp_path):
     """``Aobs > 4.4`` is a threshold nothing moves, crossed at a time the
     counter's own rate constant and initial amount both move. dY/dk and dY/dA0
@@ -122,6 +125,7 @@ def test_a_counter_against_a_literal_is_moved_too(tmp_path):
     _refused(sim, "Aobs>4.4")
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("kc", ["1e6", "1e8"])
 def test_a_counter_beside_a_flux_a_million_times_the_jump_is_refused(tmp_path, kc):
     """The declined rate law is ``kc·clamp(0.5, Aobs, big)`` with kc at 1e6 and 1e8.
@@ -133,6 +137,7 @@ def test_a_counter_beside_a_flux_a_million_times_the_jump_is_refused(tmp_path, k
     _refused(sim, "Aobs>thr")
 
 
+@pytest.mark.previous_engine
 def test_a_column_that_does_not_move_the_counter_runs(tmp_path):
     """Control. Only thr is requested: its value is held while the quotient is
     taken and no sensitivity moves A, so nothing reads across the threshold.
@@ -142,6 +147,7 @@ def test_a_column_that_does_not_move_the_counter_runs(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), [-3.0], rtol=1e-8)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("param", ["k", "A0", "thr"])
 def test_a_state_switch_that_jumps_is_refused(tmp_path, param):
     """A decays through thr and Y is made at kb from there. At rtol 1e-4 the run
@@ -153,6 +159,7 @@ def test_a_state_switch_that_jumps_is_refused(tmp_path, param):
     _refused(sim, "Aobs<thr", rtol=1e-4)
 
 
+@pytest.mark.previous_engine
 def test_a_run_that_ends_short_of_the_crossing_is_refused_too(tmp_path):
     """The quotient reads across the surface before the state gets there, so a
     run that ends 1e-5 short of the crossing has part of the jump already:
@@ -164,6 +171,7 @@ def test_a_run_that_ends_short_of_the_crossing_is_refused_too(tmp_path):
         sim.run(t_span=(0.0, 3.4 - 1e-5), n_points=3, rtol=1e-4, atol=1e-6, timeout=10)
 
 
+@pytest.mark.previous_engine
 def test_a_step_call_on_the_state_is_refused(tmp_path):
     """``floor(Aobs/P)`` steps each time A passes a multiple of P, and no root
     is placed on a step call: the run ended in CVODE's no-progress error at the
@@ -172,6 +180,7 @@ def test_a_step_call_on_the_state_is_refused(tmp_path):
     _refused(sim, "floor(Aobs/P)")
 
 
+@pytest.mark.previous_engine
 def test_a_step_call_on_the_state_inside_a_condition_is_refused(tmp_path):
     """``if(floor(Aobs/P) > 2, 1, 2)``: the condition's atom reads the state
     through a step call. dZ/dk came back −67.9 for −49.5."""
@@ -180,6 +189,7 @@ def test_a_step_call_on_the_state_inside_a_condition_is_refused(tmp_path):
     _refused(sim, "floor(Aobs/P)", rtol=1e-4, match=_STEPPED_CONDITION)
 
 
+@pytest.mark.previous_engine
 def test_a_step_of_time_that_a_requested_parameter_moves_is_refused(tmp_path):
     """``kc·floor(time()/P)`` with P requested: the steps move with P, and
     nothing jumps a column at a step. dZ/dP came back −56.7 for −50 at rtol
@@ -193,6 +203,7 @@ STEP_TABLE = NET.replace(
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("method", ["step", "linear"])
 def test_a_table_that_steps_on_the_state_is_refused(tmp_path, method):
     """A table function read as a step, indexed by an observable: no condition,
@@ -261,6 +272,7 @@ ISSUE_932 = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("model", sorted(ISSUE_932))
 def test_a_run_that_stalled_short_of_a_jump_is_refused_by_name(model):
     """The models of issue #932 ended in ``CVODE made no progress`` just
@@ -327,6 +339,7 @@ def test_a_rate_the_derivations_write_out_is_not_refused():
             np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-7, err_msg=f"d{sp}/d{p}")
 
 
+@pytest.mark.previous_engine
 def test_a_jump_no_requested_column_moves_is_refused_all_the_same(tmp_path):
     """kb and kc move neither A nor thr, so neither column reads across the
     surface, and main returns them: dY/dkb = T − t* and dY/dkc = 0. Whether a
@@ -422,6 +435,7 @@ BENDS_PROVED = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(BENDS_PROVED))
 def test_a_bend_that_is_proved_one_runs(tmp_path, case):
     """Control. A decays through thr and the rate law turns on from 0 there.
@@ -434,6 +448,7 @@ def test_a_bend_that_is_proved_one_runs(tmp_path, case):
     np.testing.assert_allclose(_y_columns(sim), _ramp_columns(), rtol=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_a_ramp_from_a_counter_s_threshold_runs(tmp_path):
     """Control. The rate law turns on as a ramp from the counter's threshold:
     Y = kb·k·(T − t*)²/2 with t* = (thr − A0)/k, so
@@ -443,6 +458,7 @@ def test_a_ramp_from_a_counter_s_threshold_runs(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), [36.66], rtol=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_a_window_written_as_a_product_runs(tmp_path):
     """Control. ``(A − 4.4)·(A − 5) < 0`` is 0 with each of its two factors,
     and the law has both. Against a central difference of plain runs."""
@@ -480,6 +496,7 @@ BENDS_NOT_PROVED = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(BENDS_NOT_PROVED))
 def test_a_bend_that_is_not_proved_one_is_refused(tmp_path, case):
     """Refused here, where main is right. Each of these laws is continuous
@@ -598,6 +615,7 @@ def test_which_rate_law_is_proved_to_bend(law, proved):
     assert _only_bends(_syntax_tree(law), values, frozenset({"T"}), set()) is proved
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "law",
     ["kb*max(thr-Aobs,0)", "kb*(thr-min(Aobs,thr))", "kb*(abs(thr-Aobs)+(thr-Aobs))/2"],
@@ -611,6 +629,7 @@ def test_the_same_bend_written_with_a_choice_runs(tmp_path, law):
     np.testing.assert_allclose(_y_columns(sim), _ramp_columns(), rtol=1e-6)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "law",
     ["kb*abs(Aobs-thr)", "if((Aobs-thr)>0,kb*(Aobs-thr),-kb*(Aobs-thr))"],
@@ -647,6 +666,7 @@ SIGNS = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(SIGNS))
 def test_a_sign_written_as_a_quotient_is_refused(tmp_path, case):
     """``(X − thr)/abs(X − thr)`` is −1 below thr and 1 above it, with no
@@ -658,6 +678,7 @@ def test_a_sign_written_as_a_quotient_is_refused(tmp_path, case):
     _refused_run(model, ["k"])
 
 
+@pytest.mark.previous_engine
 def test_a_sign_of_a_counter_nothing_moves_runs(tmp_path):
     """Control. A is made at a rate of 1 and only kb is requested: A is a
     clock, read at the same value in both terms of the quotient, and the
@@ -673,6 +694,7 @@ def test_a_sign_of_a_counter_nothing_moves_runs(tmp_path):
     assert got == pytest.approx(T_END - 3.4, rel=1e-4)
 
 
+@pytest.mark.previous_engine
 def test_a_sign_of_the_time_that_a_requested_parameter_moves_is_refused(tmp_path):
     """``(time() − tau)/abs(time() − tau)`` with tau requested: nothing stops
     at tau and nothing holds it while the quotient is taken. dY/dtau came
@@ -696,6 +718,7 @@ CHOICES_THAT_BEND = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(CHOICES_THAT_BEND))
 def test_a_choice_that_only_bends_runs(tmp_path, case):
     """Control. A division beside an ``abs``, ``max`` or ``min`` that is not
@@ -928,6 +951,7 @@ def test_a_long_rate_law_is_read(tmp_path):
     assert found == "X / abs(X)"
 
 
+@pytest.mark.previous_engine
 def test_a_scan_that_fails_refuses(tmp_path, monkeypatch):
     """A rate law that cannot be read for a crossing is not let through."""
     from bngsim import _switch_sensitivity
@@ -941,6 +965,7 @@ def test_a_scan_that_fails_refuses(tmp_path, monkeypatch):
         sim.run(t_span=(0.0, T_END), n_points=3, rtol=1e-6, atol=1e-8, timeout=20)
 
 
+@pytest.mark.previous_engine
 def test_a_time_crossing_beside_a_declined_rate_law_runs(tmp_path):
     """Control. ``time() > tau`` on the difference quotient: tau is held while
     the quotient is taken, and Y = kb·(T − tau) gives dY/dtau = −kb."""
@@ -949,6 +974,7 @@ def test_a_time_crossing_beside_a_declined_rate_law_runs(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), [0.0, -3.0], atol=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_a_fixed_step_of_time_beside_a_time_crossing_runs(tmp_path):
     """Control. ``floor(time()/7)`` is declined and steps at a fixed time."""
     sim = _simulator(tmp_path, "if(time()>tau,kb,0)", "kc*floor(time()/7)", ["tau", "kb"])
@@ -956,6 +982,7 @@ def test_a_fixed_step_of_time_beside_a_time_crossing_runs(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), [-3.0, T_END - 3.4], rtol=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_a_step_of_time_whose_parameter_is_not_requested_runs(tmp_path):
     """Control. ``floor(time()/P)`` with only kc requested: the steps do not
     move. Z = kc·1.3·(0 + 1 + 2 + 3) + kc·4·(6 − 5.2), so dZ/dkc = 11."""
@@ -974,6 +1001,7 @@ def test_a_jump_on_the_analytic_path_runs(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), [10.2, -3.0], rtol=1e-8)
 
 
+@pytest.mark.previous_engine
 def test_a_declined_rate_law_with_no_crossing_runs(tmp_path):
     """Control. Nothing crosses: the difference quotient is right, and slower."""
     sim = _simulator(tmp_path, "kb", DECLINED, ["k", "kb"])
@@ -993,6 +1021,7 @@ def test_the_plain_run_is_untouched(tmp_path):
     )
 
 
+@pytest.mark.previous_engine
 def test_a_steady_state_solve_is_not_refused():
     """Control. A steady state reads ∂f/∂p at one state and integrates through
     nothing, step calls on the state included."""
@@ -1010,6 +1039,7 @@ def test_a_steady_state_solve_is_not_refused():
     sim.steady_state(sensitivity_params=["a", "ks"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("fy", "fz", "params"),
     [("if(Aobs>thr,kb,0)", DECLINED, ["k", "thr"]), ("kb", "kc*floor(time()/P)", ["P", "kc"])],
@@ -1027,6 +1057,7 @@ def test_every_column_at_once_is_refused_by_its_own_columns(tmp_path, fy, fz, pa
         )
 
 
+@pytest.mark.previous_engine
 def test_one_simulator_is_asked_again_for_other_columns(tmp_path):
     """The sign of ``Aobs − thr`` with A a counter: with kb requested no
     column moves A, and the law's answer is kept. Asked next for k, which
@@ -1042,6 +1073,7 @@ def test_one_simulator_is_asked_again_for_other_columns(tmp_path):
         )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("fy", "fz", "params", "match"),
     [
@@ -1057,6 +1089,7 @@ def test_a_step_of_a_counter_nothing_moves_is_a_step_of_the_clock(tmp_path, fy, 
     _refused_run(_wider(tmp_path, fy, fz, decays=False), params, match=match)
 
 
+@pytest.mark.previous_engine
 def test_a_step_table_indexed_through_a_function_is_refused(tmp_path):
     """``fIdx() = Aobs*1`` owns a parameter slot, and a table indexed by it was
     taken as indexed by a parameter: dY/dk = 0 for −3.698."""
@@ -1064,6 +1097,7 @@ def test_a_step_table_indexed_through_a_function_is_refused(tmp_path):
     _refused_run(_wider(tmp_path, table, "kc*Aobs", extra=["fIdx() Aobs*1"]), ["k"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("law", "n"),
     [
@@ -1098,6 +1132,7 @@ def test_a_jump_that_goes_with_what_the_parameters_are_is_refused(tmp_path, law,
     _refused_run(_wider(tmp_path, law, n=n), ["k", "thr"])
 
 
+@pytest.mark.previous_engine
 def test_the_refusal_is_asked_again_when_a_parameter_changes(tmp_path):
     """A is made at rate k: at k = 1 it is a counter, which no requested
     column moves, and its switch at thr is jumped (issue #48). At k = 2 it is
@@ -1112,6 +1147,7 @@ def test_the_refusal_is_asked_again_when_a_parameter_changes(tmp_path):
         sim.run(t_span=(0.0, T_END), n_points=3, rtol=1e-4, atol=1e-6, timeout=20)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("depth", [30, 70])
 def test_a_condition_behind_many_assignment_rules_is_refused(depth):
     """A jump reached through a chain of assignment rules. Past 64 of them
@@ -1128,6 +1164,7 @@ def test_a_condition_behind_many_assignment_rules_is_refused(depth):
         sim.run(sample_times=[0.0, 3.0, 6.0], rtol=1e-4, atol=1e-6, timeout=20)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "law",
     [
@@ -1173,6 +1210,7 @@ BELOW_ZERO = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(BELOW_ZERO))
 def test_a_condition_on_what_goes_below_zero_is_refused(case):
     """``x > 0`` was taken to hold for good where x starts above 0, as a
@@ -1188,6 +1226,7 @@ def test_a_condition_on_what_goes_below_zero_is_refused(case):
         sim.run(sample_times=[0.0, 3.0, 6.0], rtol=1e-8, atol=1e-10, timeout=20)
 
 
+@pytest.mark.previous_engine
 def test_a_batch_row_is_asked_about_with_its_own_parameters(tmp_path):
     """A is made at rate k: a counter at k = 1, which the one requested
     column, thr, does not move, and a state like any other at k = 2. The
@@ -1205,6 +1244,7 @@ def test_a_batch_row_is_asked_about_with_its_own_parameters(tmp_path):
         sim.run_batch(params=[{"k": 2.0}], t_span=(0.0, T_END), n_points=3, rtol=1e-4, atol=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_a_divisor_is_asked_about_again_when_a_parameter_changes_sign(tmp_path):
     """``kb/max(thr − Aobs, g)``: a floor under the divisor at g = 1e-4, and
     a division by what is 0 wherever A is above thr at g = 0."""
@@ -1218,6 +1258,7 @@ def test_a_divisor_is_asked_about_again_when_a_parameter_changes_sign(tmp_path):
         sim.run(t_span=(0.0, 1.0), n_points=3, rtol=1e-6, atol=1e-8, timeout=20)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("n", [1.0 + 1e-6, 1.0, 1.0 - 1e-6, 1.001, 0.9])
 def test_a_condition_a_requested_parameter_is_near_flipping_is_refused(tmp_path, n):
     """``if(n > 1, kb, 0)`` holds one way for the whole run, and is a surface
@@ -1228,6 +1269,7 @@ def test_a_condition_a_requested_parameter_is_near_flipping_is_refused(tmp_path,
     _refused_run(_wider(tmp_path, "if(n>1,kb,0)", n=n), ["n", "k"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(("n", "params"), [(1.5, ["n", "k"]), (0.5, ["n", "k"]), (1.0, ["k"])])
 def test_a_condition_on_a_parameter_far_from_flipping_runs(tmp_path, n, params):
     """Control. n half of itself from where the comparison flips, and n on
@@ -1240,6 +1282,7 @@ def test_a_condition_on_a_parameter_far_from_flipping_runs(tmp_path, n, params):
     np.testing.assert_allclose(_y_columns(sim), [0.0] * len(params), atol=1e-9)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("law", "n"),
     [
@@ -1256,6 +1299,7 @@ def test_a_jump_in_a_requested_parameter_is_refused(tmp_path, law, n):
     _refused_run(_wider(tmp_path, law, n=n), ["n", "k"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("law", "param", "value"),
     [("if((n-1)*(n-1.1)<0,kb,0)", "n", 0.95), ("if(g>0.1,kb,0)", "g", 0.0)],
@@ -1273,6 +1317,7 @@ def test_how_far_a_requested_parameter_is_moved(tmp_path, law, param, value):
     _refused_run(model, [param, "k"])
 
 
+@pytest.mark.previous_engine
 def test_an_equality_on_a_parameter_that_does_not_hold_runs(tmp_path):
     """Control. ``n == 1`` at n = 1.1 holds at one value of n, which the
     quotient does not read at."""
@@ -1283,6 +1328,7 @@ def test_an_equality_on_a_parameter_that_does_not_hold_runs(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), [0.0, 0.0], atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_rate_law_that_does_not_parse_is_refused(tmp_path, monkeypatch):
     """A rate law with an ``abs``, ``max`` or ``min`` in it that is not read
     is one whose quotients are not known."""
@@ -1294,6 +1340,7 @@ def test_a_rate_law_that_does_not_parse_is_refused(tmp_path, monkeypatch):
         sim.run(t_span=(0.0, T_END), n_points=3, rtol=1e-6, atol=1e-8, timeout=20)
 
 
+@pytest.mark.previous_engine
 def test_a_condition_in_a_rate_law_that_does_not_parse_is_refused(tmp_path, monkeypatch):
     """A bend is proved from the law's syntax tree. With none there is no
     proof, and the condition is refused as any other on the state. What the
@@ -1315,6 +1362,7 @@ def test_a_condition_in_a_rate_law_that_does_not_parse_is_refused(tmp_path, monk
     assert "holds 'Aobs<thr'" in str(caught.value)
 
 
+@pytest.mark.previous_engine
 def test_a_bend_is_proved_again_when_a_parameter_changes_sign(tmp_path):
     """``if(Aobs < thr, (thr − Aobs)·kb/max(Aobs, g), 0)``: a ramp over a
     floor at g = 1e-4, and over what may be 0 at g = 0, where it is not
@@ -1329,6 +1377,7 @@ def test_a_bend_is_proved_again_when_a_parameter_changes_sign(tmp_path):
         sim.run(t_span=(0.0, 1.0), n_points=3, rtol=1e-6, atol=1e-8, timeout=20)
 
 
+@pytest.mark.previous_engine
 def test_a_bend_with_no_choice_in_it_is_proved_again(tmp_path):
     """``if(Aobs < thr, (thr − Aobs)·kb/(Aobs² + g), 0)``: the divisor is above
     0 at g = 1e-4 and may be 0 at g = 0. Nothing but the proof of the bend
@@ -1351,6 +1400,7 @@ def test_a_bend_with_no_choice_in_it_is_proved_again(tmp_path):
                     sim.run(t_span=(0.0, 1.0), n_points=3, rtol=1e-6, atol=1e-8, timeout=20)
 
 
+@pytest.mark.previous_engine
 def test_a_condition_on_a_requested_parameter_is_asked_again(tmp_path):
     """``if(n > 1, kb, 0)`` with n requested: refused at n = 1.001 and run at
     n = 2, on one Simulator, each way round."""
@@ -1370,6 +1420,7 @@ def test_a_condition_on_a_requested_parameter_is_asked_again(tmp_path):
                     sim.run(t_span=(0.0, 1.0), n_points=3, rtol=1e-6, atol=1e-8, timeout=20)
 
 
+@pytest.mark.previous_engine
 def test_what_is_kept_between_runs_does_not_grow(tmp_path):
     """What is made of each rate law's text, and the last answer for it,
     whatever the parameters are set to: a fit that changes them ten thousand
@@ -1386,6 +1437,7 @@ def test_what_is_kept_between_runs_does_not_grow(tmp_path):
     assert len(sizes) == 1 and sizes.pop() <= 6
 
 
+@pytest.mark.previous_engine
 def test_a_branch_scan_that_fails_refuses(tmp_path, monkeypatch):
     """The scan for a branch crossing whose time moves (issue #414) comes
     before this one, and where it failed the model was run: nothing after it
@@ -1401,6 +1453,7 @@ def test_a_branch_scan_that_fails_refuses(tmp_path, monkeypatch):
         sim.run(t_span=(0.0, T_END), n_points=3, rtol=1e-6, atol=1e-8, timeout=20)
 
 
+@pytest.mark.previous_engine
 def test_an_equality_that_holds_a_step_holds_over_an_interval(tmp_path):
     """``if(floor(Aobs/thr) == 0, kb, 0)`` with nothing declined, so on the
     analytic path: kb while A is under thr. An equality over the state was
@@ -1412,6 +1465,7 @@ def test_an_equality_that_holds_a_step_holds_over_an_interval(tmp_path):
         sim.run(t_span=(0.0, T_END), n_points=3, rtol=1e-8, atol=1e-10, timeout=20)
 
 
+@pytest.mark.previous_engine
 def test_an_equality_on_the_state_is_refused(tmp_path):
     """Refused here, where main is right. ``if(Aobs == 4.4, kb, 2*kb)`` holds
     at one value of A, which A passes through, and dY/dk is 0. An equality
@@ -1420,6 +1474,7 @@ def test_an_equality_on_the_state_is_refused(tmp_path):
     _refused(sim, "Aobs==4.4", rtol=1e-4)
 
 
+@pytest.mark.previous_engine
 def test_an_equality_the_state_sits_on_is_refused():
     """B is 0 until A falls past q, and is made from there: ``B == 0`` holds
     over an interval, and stops holding where A passes q. Taken to hold at
@@ -1452,6 +1507,7 @@ MORE_SIGNS = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(MORE_SIGNS))
 def test_a_sign_written_as_a_quotient_is_refused_however_the_choice_is_written(tmp_path, case):
     """The same sign with its choice written as a ``clamp``, inside a
@@ -1460,6 +1516,7 @@ def test_a_sign_written_as_a_quotient_is_refused_however_the_choice_is_written(t
     _refused_run(_wider(tmp_path, MORE_SIGNS[case]), ["k", "thr"])
 
 
+@pytest.mark.previous_engine
 def test_a_step_table_indexed_by_what_is_made_of_a_requested_parameter_is_refused(tmp_path):
     """``idx = 2*n`` with n requested and the table's index on a step edge,
     4.4004: the table named a requested parameter and not one made of it.
@@ -1468,6 +1525,7 @@ def test_a_step_table_indexed_by_what_is_made_of_a_requested_parameter_is_refuse
     _refused_run(_wider(tmp_path, table, n=2.2002), ["n"])
 
 
+@pytest.mark.previous_engine
 def test_a_bend_in_a_requested_parameter_that_is_close_is_refused(tmp_path):
     """``min(one, near)·Aobs`` with near = 1.001: one is the lesser, and the
     column for near is 0. The quotient moves near by more than a thousandth
@@ -1476,6 +1534,7 @@ def test_a_bend_in_a_requested_parameter_that_is_close_is_refused(tmp_path):
     _refused_run(_wider(tmp_path, "kb*min(one,near)*Aobs"), ["near", "k"])
 
 
+@pytest.mark.previous_engine
 def test_a_bend_in_a_parameter_that_is_far_runs(tmp_path):
     """Control. ``min(one, tau)·Aobs`` with tau = 3.4: the column for tau is 0."""
     model = _wider(tmp_path, "kb*min(one,tau)*Aobs")
@@ -1484,6 +1543,7 @@ def test_a_bend_in_a_parameter_that_is_far_runs(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), [0.0], atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_root_past_the_edge_of_where_it_has_a_value_is_not_proved_a_bend(tmp_path):
     """``if((sqrt(Aobs−thr)−1) < 0, kb·(sqrt(Aobs−thr)−1), 0)``: one branch 0
     and the other the difference the condition compares. Below thr the root
@@ -1494,6 +1554,7 @@ def test_a_root_past_the_edge_of_where_it_has_a_value_is_not_proved_a_bend(tmp_p
     _refused_run(_wider(tmp_path, law), ["k", "thr"])
 
 
+@pytest.mark.previous_engine
 def test_a_batch_row_s_refusal_is_a_refusal(tmp_path):
     """A row that is refused raises what ``run`` raises for its model, in a
     batch run in threads as in one run in order."""
@@ -1564,6 +1625,7 @@ def _with_derived(tmp_path, fy, params=(), reactions=(), n=0.0):
 RAMP_TO_A_POWER = "if(Aobs<thr,kb*(thr-Aobs)^pw,0)"
 
 
+@pytest.mark.previous_engine
 def test_a_derived_parameter_that_is_overridden_is_read_again(tmp_path):
     """``pw = 2*half`` is 1, and the law a ramp that is proved to bend.
     ``set_param("pw", 0)`` makes pw a number and the law a step. What was kept
@@ -1583,6 +1645,7 @@ def test_a_derived_parameter_that_is_overridden_is_read_again(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), _ramp_columns(), rtol=1e-6)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("num_processors", [None, 2])
 def test_a_batch_row_that_overrides_a_derived_parameter_is_read_again(tmp_path, num_processors):
     """The rows write another value of a derived parameter the model has
@@ -1602,6 +1665,7 @@ def test_a_batch_row_that_overrides_a_derived_parameter_is_read_again(tmp_path, 
         )
 
 
+@pytest.mark.previous_engine
 def test_every_column_at_once_reads_an_overridden_derived_parameter_again(tmp_path):
     model = _with_derived(tmp_path, RAMP_TO_A_POWER, ["half 0.5", "pw 2*half"])
     sim = bngsim.Simulator(model, method="ode")
@@ -1613,6 +1677,7 @@ def test_every_column_at_once_reads_an_overridden_derived_parameter_again(tmp_pa
         sim.compute_all_sensitivities(**kwargs)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("fy", "params", "reactions", "n"),
     [
@@ -1632,6 +1697,7 @@ def test_a_jump_in_a_derived_parameter_is_refused(tmp_path, fy, params, reaction
     _refused_run(model, ["n"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("params", "n", "requested"),
     [(["kd if(n>1,3,0)"], 1.001, ["k"]), (["kd if(n>1,3,0)"], 2.0, ["n"])],
@@ -1646,6 +1712,7 @@ def test_a_derived_parameter_that_does_not_jump_here_runs(tmp_path, params, n, r
     sim.run(t_span=(0.0, T_END), n_points=3, rtol=1e-6, atol=1e-8, timeout=20)
 
 
+@pytest.mark.previous_engine
 def test_a_derived_parameter_that_is_in_no_rate_is_not_asked_about(tmp_path):
     """Control. ``kd = if(n > 1, 3, 0)`` and ``c0 = rint(4.4*n)`` with n
     requested and beside the threshold, where kd is nothing's rate constant
@@ -1665,6 +1732,7 @@ def test_a_derived_parameter_that_is_in_no_rate_is_not_asked_about(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), [0.0], atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_requested_derived_parameter_near_its_threshold_is_refused(tmp_path):
     """``tD = 2*n`` requested itself, with ``if(tD > 1, kb, 0)`` at tD = 1.001.
     Written out, the condition reads n and names nothing requested: dY/dtD came
@@ -1677,6 +1745,7 @@ def test_a_requested_derived_parameter_near_its_threshold_is_refused(tmp_path):
     sim.run(t_span=(0.0, T_END), n_points=3, rtol=1e-6, atol=1e-8, timeout=20)
 
 
+@pytest.mark.previous_engine
 def test_an_equality_written_with_one_equals_sign_is_refused(tmp_path):
     """ExprTk's ``=`` outside any ``if()``: ``kb*(max(Aobs − thr, 0) = 0)`` is a
     step that the scan of conditions does not read. dY/dk came back 4.41 for
@@ -1685,6 +1754,7 @@ def test_an_equality_written_with_one_equals_sign_is_refused(tmp_path):
     _refused(sim, "Eq(max(Aobs - thr, 0), 0)", rtol=1e-4)
 
 
+@pytest.mark.previous_engine
 def test_an_equality_of_numbers_written_with_one_equals_sign_runs(tmp_path):
     """Control. Nothing a column moves is in it."""
     sim = _simulator(tmp_path, "kb*(tau=3.4)", DECLINED, ["k"], decays=True)
@@ -1707,6 +1777,7 @@ SHARP_BENDS = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("case", sorted(SHARP_BENDS))
 def test_a_bend_with_no_bound_on_its_slope_and_an_unknown_call_are_refused(tmp_path, case):
     """``max(thr − A, 0)^0.1`` is continuous and leaves 0 with a slope that has
@@ -1721,6 +1792,7 @@ def test_a_bend_with_no_bound_on_its_slope_and_an_unknown_call_are_refused(tmp_p
     _refused(sim, "", rtol=1e-4)
 
 
+@pytest.mark.previous_engine
 def test_a_power_that_a_requested_exponent_may_take_under_one_is_refused(tmp_path):
     """``max(thr − A, 0)^n`` with n requested: at n = 1.2 the quotient moves it
     under 1. At n = 2 it runs."""
@@ -1731,6 +1803,7 @@ def test_a_power_that_a_requested_exponent_may_take_under_one_is_refused(tmp_pat
     sim.run(t_span=(0.0, T_END), n_points=3, rtol=1e-6, atol=1e-8, timeout=20)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("power, rtol, within", [("1", 1e-8, 1e-6), ("1.5", 1e-8, 1e-6)])
 def test_a_power_of_one_or_more_of_a_bend_runs(tmp_path, power, rtol, within):
     """Control. From 1 up the slope has a bound. Against central differences
@@ -1754,6 +1827,7 @@ def test_a_power_of_one_or_more_of_a_bend_runs(tmp_path, power, rtol, within):
     assert got == pytest.approx(want, rel=within)
 
 
+@pytest.mark.previous_engine
 def test_windows_written_with_the_word_and_are_read(tmp_path):
     """Control. Twenty-five windows on the time, each written ``(a) and (b)``
     as an SBML ``<and/>`` arrives: no call, and nothing this does not know.
@@ -1769,6 +1843,7 @@ def test_windows_written_with_the_word_and_are_read(tmp_path):
     np.testing.assert_allclose(got, [7.5, 0.0], rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_batch_is_asked_row_by_row_and_not_of_the_models_own_values(tmp_path):
     """Control. The model's own values make C a species that is no counter,
     and the one row makes it one that no requested column moves: asked of the
@@ -1832,6 +1907,7 @@ def test_what_is_kept_for_each_way_a_model_is_written_has_a_bound(tmp_path):
         assert 1 <= len(shared) <= ss._STORES_KEPT
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("params", "n", "requested"),
     [
@@ -1851,6 +1927,7 @@ def test_two_requested_derived_parameters_one_written_in_the_other(tmp_path, par
     _refused_run(_with_derived(tmp_path, "kb*kd", params, n=n), requested)
 
 
+@pytest.mark.previous_engine
 def test_two_requested_derived_parameters_far_from_flipping_run(tmp_path):
     """Control. The same two with tD at 3."""
     model = _with_derived(tmp_path, "kb*kd", ["tD 2*n", "kd if(tD>1,3,0)"], n=1.5)
@@ -1859,6 +1936,7 @@ def test_two_requested_derived_parameters_far_from_flipping_run(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), [0.0, 18.0], rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("fy", "params", "reactions"),
     [
@@ -1890,6 +1968,7 @@ def test_a_comparison_outside_an_if_in_a_derived_parameter_is_refused(
     _refused_run(_with_derived(tmp_path, fy, params, reactions, n=1.001), ["n"])
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("fy", "params", "n", "requested", "want"),
     [
@@ -1911,6 +1990,7 @@ def test_a_comparison_in_a_derived_parameter_that_no_column_moves_runs(
     np.testing.assert_allclose(_y_columns(sim), want, rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_comparison_that_is_not_read_and_that_no_column_moves_runs(tmp_path):
     """Control. ``kd = one > 0.5 ? 2 : 1`` is ExprTk's conditional, which the
     syntax tree does not read, so the law it is in is not read either. With k
@@ -1926,6 +2006,7 @@ def test_a_comparison_that_is_not_read_and_that_no_column_moves_runs(tmp_path):
     )
 
 
+@pytest.mark.previous_engine
 def test_a_constant_equality_beside_the_state_runs(tmp_path):
     """Control. ``kb*(one = 1)*Aobs/10`` with k requested: the equality reads
     nothing a column moves. Y(6) = kb·(1 − e^(−6k))/k."""
@@ -1993,6 +2074,7 @@ def test_which_rate_law_compares_outside_an_if(text, found):
 TWO_CROSSINGS = "if((time()-tau)*(time()-P)>0,kb,0)"
 
 
+@pytest.mark.previous_engine
 def test_a_batch_row_that_puts_two_crossings_on_one_instant_is_refused(tmp_path):
     """Y' = kb outside the window between tau and P. A row with P = tau has
     the two crossings on one instant, where dY/dtau has no value: ``run``
@@ -2012,6 +2094,7 @@ def test_a_batch_row_that_puts_two_crossings_on_one_instant_is_refused(tmp_path)
     np.testing.assert_allclose(got, [-3.0, 3.0], rtol=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_a_batch_row_is_scanned_for_a_branch_only_where_it_changes_what_a_law_reads(
     tmp_path, monkeypatch
 ):
@@ -2044,6 +2127,7 @@ def test_a_batch_row_is_scanned_for_a_branch_only_where_it_changes_what_a_law_re
 LINEAR_TABLE = 'tfun([0,2,4.4,8],[0,1,3,5],idx,method=>"linear")'
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "index", ["idx if(n>1,3,6)", "idx 3*min(n,one)", "idx 3*(n>1)+3"], ids=["if", "min", "bare"]
 )
@@ -2055,6 +2139,7 @@ def test_a_jump_in_the_index_of_a_table_is_refused(tmp_path, index):
     _refused_run(_with_derived(tmp_path, LINEAR_TABLE, [index], n=1.001), ["n"])
 
 
+@pytest.mark.previous_engine
 def test_an_index_of_a_table_that_does_not_jump_here_runs(tmp_path):
     """Control. The same index with n at 2: the table is read at 3, on the
     slope between 2 and 4.4, whatever n is."""
@@ -2064,6 +2149,7 @@ def test_an_index_of_a_table_that_does_not_jump_here_runs(tmp_path):
     np.testing.assert_allclose(_y_columns(sim), [0.0, 0.0], atol=1e-9)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("requested", [["tD"], ["n"], ["idx"], ["mid"]])
 def test_a_step_table_is_asked_of_every_name_its_index_is_written_in(tmp_path, requested):
     """``idx = mid + 1``, ``mid = 1*tD``, ``tD = 2*n``, on a step edge at
@@ -2075,6 +2161,7 @@ def test_a_step_table_is_asked_of_every_name_its_index_is_written_in(tmp_path, r
     _refused_run(_with_derived(tmp_path, table, params, n=1.7002), requested)
 
 
+@pytest.mark.previous_engine
 def test_a_step_table_whose_index_no_column_moves_runs(tmp_path):
     """Control. The same table with k requested: nothing moves the index."""
     table = 'tfun([0,2,4.4,8],[0,1,3,5],idx,method=>"step")'
@@ -2194,6 +2281,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine
 def test_a_counter_started_by_a_derived_parameter_is_moved_by_what_that_is_written_in(tmp_path):
     """C counts from ``c0 = 2*n``: the column of n moves the counter, and the
     condition on it is one the quotient reads across. Which parameter starts
@@ -2260,6 +2348,7 @@ def _declared(tmp_path, fz, row):
     return model
 
 
+@pytest.mark.previous_engine
 def test_a_counter_a_declared_seed_moves_is_moved_on_the_fallback(tmp_path):
     """The run is seeded with the declared row, and the clocks a column moves
     were read off the model's own initial conditions alone: dY/dn came back
@@ -2287,6 +2376,7 @@ def test_a_counter_a_declared_seed_moves_has_its_jump_on_the_analytic_path(tmp_p
     np.testing.assert_allclose(_y_columns(sim), [3.0, T_END - 3.4 + 0.5], rtol=1e-6)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("row", [None, {"n": 0.0}, {"kc": 1.0}], ids=["none", "zero", "another"])
 def test_a_counter_no_declared_seed_moves_runs(tmp_path, row):
     """Control. No declaration, a declared 0, and a declaration for a
@@ -2298,6 +2388,7 @@ def test_a_counter_no_declared_seed_moves_runs(tmp_path, row):
     np.testing.assert_allclose(_y_columns(sim), [0.0, T_END - 3.4 + 0.5], rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_a_counter_started_by_an_overridden_derived_parameter_is_not_moved(tmp_path):
     """Control. ``C() c0`` with ``c0 = 2*n``, and ``set_param("c0", 0.7)``: c0
     is a number from then on, and n does not reach the counter. Read off the

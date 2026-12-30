@@ -21,8 +21,8 @@ path no rule names runs every leg: when unsure, run the leg.
 
 Usage, in the plan job:  ``gh api .../pulls/N/files --jq '.[].filename' |
 python3 parity_checks/nightly/pr_legs.py >> "$GITHUB_OUTPUT"``; with ``--all``
-(no stdin), every leg; with ``--held`` (no stdin), the legs a dispatched run
-under the workflow's ``switches: held`` input runs (``HELD_LEGS``).
+(no stdin), every leg; with ``--ode`` (no stdin), the legs a dispatched run
+under the workflow's ``switches: live`` input runs (``ODE_LEGS``).
 """
 
 from __future__ import annotations
@@ -43,10 +43,10 @@ LEGS = (
 )
 # The legs whose runners take ``--switches`` (parity_checks/_core/switches.py):
 # every leg that runs bngsim's ODE engine against a reference (issue #2053). A
-# dispatched run under ``switches: held`` runs these and no other: the
-# stochastic legs run no ODE, and the differential leg runs the held engine
-# against today's every night already (``_held_check.py``).
-HELD_LEGS = frozenset({"sbml", "rr-ode", "bng-ode", "fd-sens", "amici-sens", "discontinuity"})
+# dispatched run under ``switches: live`` runs these and no other: the
+# stochastic legs run no ODE, and the differential leg runs the previous engine
+# against the default every night already (``_held_check.py``).
+ODE_LEGS = frozenset({"sbml", "rr-ode", "bng-ode", "fd-sens", "amici-sens", "discontinuity"})
 # The legs that read the BioModels corpus, which the corpus job fetches.
 CORPUS_LEGS = frozenset({"rr-ode", "rr-ssa", "amici-sens", "differential"})
 _PARITY = frozenset(LEGS) - {"sbml"}
@@ -171,8 +171,8 @@ def outputs(legs: set[str]) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    if "--held" in argv:
-        legs = set(HELD_LEGS)
+    if "--ode" in argv:
+        legs = set(ODE_LEGS)
     elif "--all" in argv:
         legs = set(LEGS)
     else:

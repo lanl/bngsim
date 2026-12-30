@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The crossing schedule against today's code and the discontinuity suite (#2050).
+"""The crossing schedule against the previous engine's code and the discontinuity suite (#2050).
 
 For each model file (or discontinuity-suite case) it builds
 :func:`bngsim._crossing_schedule.crossing_schedule` once and checks:
@@ -9,15 +9,15 @@ For each model file (or discontinuity-suite case) it builds
    through ``_expr_c.to_c`` (compiled path) and ``_expr_tree.to_exprtk`` /
    C++ ExprTk (interpreted path).
 3. **Stop times to the bit**: evaluated through #1918's printer and C++ ExprTk,
-   the schedule's crossing and smooth-pulse times match today's
+   the schedule's crossing and smooth-pulse times match the previous engine's
    ``crossings_with_periodic`` + ``table_function_stops`` + ``smooth_pulse_stops``
    to the bit, with every difference classified by cause (D7 clocks at rate != 1,
    D11 numerical solves, #1657 table indexed by function, #1797 table switch
    times, #2007 smooth pulses on clock residuals, event-set held clocks, etc.).
-4. **Derivatives ``dT/dp``**: agrees with today's ``compute_switch_time_sens``
-   on every crossing today computes, and agrees with central finite differences
+4. **Derivatives ``dT/dp``**: agrees with the previous engine's ``compute_switch_time_sens``
+   on every crossing the previous engine computes, and agrees with central finite differences
    of ``schedule.evaluate`` on every crossing of every suite case (including
-   those today refuses or leaves to state roots: #1805 ``periodic_window``,
+   those the previous engine refuses or leaves to state roots: #1805 ``periodic_window``,
    D7 clocks, D11 ``kepler_time``).
 5. **Against the discontinuity suite's ``Switch.reads``** (``--suite``): every
    clock switch the suite declares ``state`` and the schedule takes under D7
@@ -150,7 +150,7 @@ def _check_emitters(model, sched) -> list[str]:
 
 
 def _today_stops(model, t_start: float, t_end: float) -> dict[str, Any]:
-    """Collect today's crossing stops, table stops, and smooth-pulse stops."""
+    """Collect the previous engine's crossing stops, table stops, and smooth-pulse stops."""
     from bngsim._smooth_pulses import smooth_pulse_stops
     from bngsim._switch_sensitivity import (
         StopsMoveWithAnEvent,
@@ -193,7 +193,7 @@ def _today_stops(model, t_start: float, t_end: float) -> dict[str, Any]:
         else []
     )
 
-    # Exact crossing instants today places:
+    # Exact crossing instants the previous engine places:
     # - `crossings`: fixed affine/monomial/quadratic/floor/mod stops
     # - `periodic_at`: exact un-nudged trig/poly crossings (`periodic` is nudged!)
     # - `knots`: table-function breakpoints
@@ -218,7 +218,7 @@ def _today_stops(model, t_start: float, t_end: float) -> dict[str, Any]:
 def _today_sens(
     model, t_start: float, t_end: float, clock_species: Sequence[int]
 ) -> dict[str, Any]:
-    """Collect today's ``compute_switch_time_sens`` records."""
+    """Collect the previous engine's ``compute_switch_time_sens`` records."""
     from bngsim._exceptions import SensitivityUnsupportedError
     from bngsim._switch_sensitivity import compute_switch_time_sens
 
@@ -251,7 +251,7 @@ def _compare_times(
     t_end: float,
     ev_all=None,
 ) -> dict[str, Any]:
-    """Compare schedule stop times against today's stop times to the bit."""
+    """Compare schedule stop times against the previous engine's stop times to the bit."""
     sched_cross_by_t: dict[float, list] = collections.defaultdict(list)
     for c in ev.crossings:
         sched_cross_by_t[c.time].append(c)
@@ -273,7 +273,7 @@ def _compare_times(
     matched_times: set[float] = set()
 
     # Earliest scheduled firing time of any event that actually moves a switch
-    # (e.g. BIOMD613/620/621 where today's _held_schedule predicts post-event
+    # (e.g. BIOMD613/620/621 where the previous engine's _held_schedule predicts post-event
     # firings ahead of time). Only stops strictly after that event fires are
     # attributable to later-leg rescheduling (#2056).
     moving_event_ids = {em.event_id for em in sched.event_moves if em.switches}
@@ -293,7 +293,7 @@ def _compare_times(
             used_sched.add(idx)
             matched_times.add(tt)
         elif tt in all_time_set:
-            # Today's time_discontinuity_conditions scanned a non-RHS output function.
+            # The previous engine's time_discontinuity_conditions scanned a non-RHS output function.
             non_rhs_match += 1
             matched_times.add(tt)
         else:
@@ -303,7 +303,7 @@ def _compare_times(
     rem_sched = [i for i in range(len(sched_times)) if i not in used_sched]
     still_missing: list[float] = []
     for tt in unmatched_today:
-        # Check if today placed a nudged duplicate 1-4 ulp past a time we ALREADY matched!
+        # Check if the previous engine placed a nudged duplicate 1-4 ulp past a time we ALREADY matched!
         if any(_ulp_diff(tt, mt) <= 8 for mt in matched_times):
             today_nudged_dup += 1
             continue
@@ -336,7 +336,7 @@ def _compare_times(
             non_rhs_match += 1
             matched_times.add(tt)
         elif earliest_moving_event_t is not None and tt > earliest_moving_event_t:
-            # Post-event leg crossing predicted ahead of time by today's _held_schedule;
+            # Post-event leg crossing predicted ahead of time by _held_schedule;
             # #2050 + #2056 re-schedule it when the event fires via event_moves.
             event_moved_later_leg += 1
         else:
@@ -398,7 +398,7 @@ def _compare_times(
 
 
 def _classify_extra(sched, sws: list, today: dict[str, Any]) -> str:
-    """Explain why our schedule has a crossing that today's code did not."""
+    """Explain why our schedule has a crossing that the previous engine's code did not."""
     if any(sw.form == "numerical" for sw in sws):
         return "d11_numerical"
     if any(sw.construct == "table" for sw in sws):
@@ -422,15 +422,15 @@ def _compare_sens(
     model=None,
     t_start: float = 0.0,
 ) -> dict[str, Any]:
-    """Compare ``dT/dp`` against today's ``compute_switch_time_sens``.
+    """Compare ``dT/dp`` against the previous engine's ``compute_switch_time_sens``.
 
-    For a unit-rate counter-clock crossing (``rec.clock_idx0 >= 0``), today's
+    For a unit-rate counter-clock crossing (``rec.clock_idx0 >= 0``), the previous engine's
     ``rec.dtstar[p]`` holds only ``d(threshold)/dp`` while the C++ core
     subtracts the clock's own sensitivity ``s_clock(t*)`` at run time
     (``s_clock(t*) = d(x_clock(0))/dp + (t* - t_start) * d(rate_clock)/dp``).
     Our schedule's ``total_derivs`` already holds the complete ``dt*/dp``
     (including both initial value and clock rate), so for ``clock_idx0 >= 0``
-    we reconstruct today's full ``dt*/dp`` before comparing.
+    we reconstruct the previous engine's full ``dt*/dp`` before comparing.
     """
     names = sens_today["names"]
     records = sens_today["records"]
@@ -439,7 +439,7 @@ def _compare_sens(
     mismatches: list[dict[str, Any]] = []
 
     # Pre-evaluate clock rate derivatives & IC derivatives for unit-rate clocks
-    # referenced by today's records.
+    # referenced by the previous engine's records.
     clock_rate_d: dict[int, dict[str, float]] = {}
     clock_ic_d: dict[int, dict[str, float]] = {}
     if model is not None and any(rec.clock_idx0 >= 0 for rec in records):
@@ -924,14 +924,15 @@ def summarize_rows(rows: list[dict[str, Any]]) -> int:
     print(f"  Emitter errors (to_c / ExprTk): {len(emitter_bad)} {emitter_bad[:5]}")
     if today_timeouts:
         print(
-            f"  Today's legacy code timed out (>15s, e.g. #2281): {len(today_timeouts)} {today_timeouts[:10]}"
+            "  The previous engine's code timed out (>15s, e.g. #2281): "
+            f"{len(today_timeouts)} {today_timeouts[:10]}"
         )
     print(f"  Switch schedule forms: {dict(forms)}")
     print(f"  Models with root_on_t switches: {len(root_on_t_models)} {root_on_t_models[:10]}")
     print(
         f"  Stop times: {exact_stops} exact bit-matches (RHS/triggers), "
         f"{non_rhs_stops} non-RHS function matches, {near_stops} within ulps, "
-        f"{nudged_dups} today-nudged duplicates, {event_later} event-moved later-leg, "
+        f"{nudged_dups} nudged duplicates, {event_later} event-moved later-leg, "
         f"{missing_stops} missing"
     )
     if near_examples:

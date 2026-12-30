@@ -244,6 +244,12 @@ class TestSelectorAPI:
 class TestUnsupportedConstructs:
     """Every unsupported construct fails loudly with a targeted reason (#198)."""
 
+    @pytest.mark.previous_engine(
+        "cmp_fn-comparison",
+        "floor_fn-floor()",
+        "ceil_fn-ceil()",
+        "rint_fn-rounding",
+    )
     @pytest.mark.parametrize(
         "ename,needle",
         [

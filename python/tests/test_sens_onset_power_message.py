@@ -79,6 +79,7 @@ def _failure(tmp_path, *, onset, a, rtol, atol, params=("k0", "on"), monkeypatch
     return " ".join(str(exc.value).split())
 
 
+@pytest.mark.previous_engine
 def test_the_onset_derivative_names_its_column_not_a_species(tmp_path, monkeypatch):
     """``on`` is the second column, so the name has to come from the column that
     went non-finite rather than from the first one."""
@@ -96,6 +97,7 @@ def test_the_onset_derivative_names_its_column_not_a_species(tmp_path, monkeypat
     assert "is the likelier half here, and is worth reporting" in msg, msg
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("a", "rtol", "atol"),
     [(1.1, 1e-8, 1e-12), (1.2, 1e-8, 1e-8)],
@@ -125,3 +127,43 @@ def test_a_rate_law_that_is_itself_infinite_keeps_the_domain_advice(tmp_path):
     assert "Constrain the species, or write the law so it is defined there" in msg, msg
     assert "Every rate law and every species is finite there" not in msg, msg
     assert "leaving that parameter out of sensitivity_params avoids it" not in msg, msg
+
+
+# A rate that swings far faster than any step the solver can take, from t = 5 on.
+SWING_NET = """\
+begin parameters
+    1 k1 1  # Constant
+    2 c  5  # Constant
+end parameters
+begin functions
+    1 rate() if(time()>c,k1*1e30*sin(1e25*time()),0)
+end functions
+begin species
+    1 X() 1
+end species
+begin reactions
+    1 0 1 rate #_R1
+end reactions
+"""
+
+
+@pytest.mark.parametrize("switches", ["held", "live"])
+def test_a_plain_run_is_not_told_that_it_has_sensitivities(tmp_path, switches):
+    """Issue #1996: a sensitivity run leaves its compiled right-hand side on the Model,
+    and a plain run on that Model which gave out just past a crossing then said "This run
+    integrates forward sensitivities" and to leave the parameter out of
+    ``sensitivity_params``. The sensitivity run, which gives out at the same place, does
+    say so."""
+    path = tmp_path / "swing.net"
+    path.write_text(SWING_NET)
+    model = bngsim.Model.from_net(str(path))
+    said = {}
+    for name, options in {"with columns": {"sensitivity_params": ["k1"]}, "plain": {}}.items():
+        sim = bngsim.Simulator(model, method="ode", switches=switches, **options)
+        with pytest.raises(bngsim.SimulationError) as exc:
+            sim.run(t_span=(0.0, 10.0), n_points=3, rtol=1e-8, atol=1e-12, max_steps=2000)
+        model.reset()
+        said[name] = " ".join(str(exc.value).split())
+        assert "made no progress" in said[name], said[name]
+    assert "This run integrates forward sensitivities" in said["with columns"], said
+    assert "sensitivit" not in said["plain"], said

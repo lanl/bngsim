@@ -29,12 +29,11 @@ bits. ``arrays=True`` keeps the arrays of each result as well, so that
 Of the engine's inside this file knows the three calls it wraps, the one ``run_core``
 makes into C++, ``run_held(times, opts, plan, reschedule)``, and the names in
 ``_LEFT_ON_THE_MODEL``, ``_NOT_OF_THE_RUN``, ``_IN_NO_ORDER``, ``_read_returned``,
-``_read_given`` and ``force_held``. The planner's functions and the C++ engine can change
+and ``_read_given``. The planner's functions and the C++ engine can change
 as they like without a change here.
 
 It is also a pytest plugin: ``pytest -p held_recorder`` records each test's held runs
-under the test's name, into the folder ``$HELD_RECORD_DIR``. With ``$HELD_RECORD_FORCE``
-set, a test's ``Simulator(model)`` is on the held engine where the test did not choose.
+under the test's name, into the folder ``$HELD_RECORD_DIR``.
 """
 
 from __future__ import annotations
@@ -417,23 +416,6 @@ def install(folder: str | os.PathLike, arrays: bool = False) -> Recorder:
 # ── The pytest plugin ────────────────────────────────────────────────────────
 
 
-def force_held() -> None:
-    """From now on ``Simulator(model)`` runs an ODE model on the held engine, unless the
-    caller says ``switches=``."""
-    from bngsim._simulator import HeldSimulator, Simulator, normalize_method
-
-    new = Simulator.__new__
-
-    def held_unless_chosen(cls, model=None, method="ode", *args, switches=None, **kwargs):
-        if cls is Simulator and switches is None:
-            with contextlib.suppress(Exception):  # a bad method is the constructor's to refuse
-                if normalize_method(method)[1] == "ode":
-                    return object.__new__(HeldSimulator)
-        return new(cls, model, method, *args, switches=switches or "live", **kwargs)
-
-    Simulator.__new__ = held_unless_chosen
-
-
 #: What kept a test from being run to its end: a file that could not be read, or a process
 #: that died.
 _not_run: list[str] = []
@@ -441,8 +423,6 @@ _not_run: list[str] = []
 
 def pytest_configure(config) -> None:
     folder = os.environ["HELD_RECORD_DIR"]
-    if os.environ.get("HELD_RECORD_FORCE"):
-        force_held()
     install(folder, arrays=bool(os.environ.get("HELD_RECORD_ARRAYS")))
 
 

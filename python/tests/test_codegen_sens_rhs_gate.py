@@ -383,6 +383,7 @@ class TestNoSilentDifferenceQuotient:
         sim = bngsim.Simulator(m, method="ode", sensitivity_params=["kmax"], codegen=True)
         assert _emits_sens_rhs(sim._codegen_so_path or sim._codegen_c_source)
 
+    @pytest.mark.previous_engine
     @requires_cc
     def test_a_plain_artifact_is_not_reused_for_a_sensitivity_run(self, tmp_path):
         """The constructor's reuse block. ``_auto_codegen_for_sensitivity`` no-ops

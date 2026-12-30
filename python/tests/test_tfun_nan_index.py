@@ -70,7 +70,7 @@ def test_a_nan_index_refuses_the_run(tmp_path, method, codegen):
     # A .net model codegens only when asked: BNGSIM_CODEGEN_THRESHOLD alone
     # leaves it on the interpreter, which would pin that path twice.
     assert (sim.codegen_backend == "exprtk") is not codegen
-    with pytest.raises(bngsim.SimulationError, match="non-finite"):
+    with pytest.raises(bngsim.SimulationError, match=r"Non-finite there: F\(\)"):
         sim.run((0.0, 1.0), 3)
 
 

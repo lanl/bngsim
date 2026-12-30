@@ -447,6 +447,7 @@ end groups
 """
 
 
+@pytest.mark.previous_engine
 def test_an_abs_window_on_a_counter_whose_edges_a_column_moves_is_refused(tmp_path):
     """A is a counter: Y = k*c*0.02 = 1, dY/dc = 0.2, dY/dk = 0.1.
 

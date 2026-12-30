@@ -301,6 +301,7 @@ class TestSensAutoTrigger:
             "tiny sensitivity model must still codegen (no size gate)"
         )
 
+    @pytest.mark.previous_engine
     def test_small_model_auto_codegens_when_threshold_lowered(self, monkeypatch):
         # The trigger mechanics still fire once the coupled system clears the
         # gate (forced here via the shared BNGSIM_CODEGEN_THRESHOLD knob).
@@ -341,6 +342,7 @@ class TestSensAutoTrigger:
         with pytest.raises(ValueError, match="requires code generation"):
             bngsim.Simulator(m, method="ode", sensitivity_params=["k1"])
 
+    @pytest.mark.previous_engine
     def test_an_existing_sensitivity_codegen_so_is_not_clobbered(self):
         # If the model already carries a _codegen_so_path built for a sensitivity
         # run, the Simulator reuses it rather than re-preparing a fresh one.
@@ -385,6 +387,7 @@ class TestSensAutoTrigger:
         with pytest.raises(ValueError, match="requires code generation"):
             bngsim.Simulator(m, method="ode", sensitivity_params=["k1"], codegen=False)
 
+    @pytest.mark.previous_engine
     def test_mir_jit_backend_routes_sens_to_c_source(self, monkeypatch):
         # GH #78: with BNGSIM_CODEGEN_JIT=mir the sensitivity auto-trigger must
         # stash the codegen C source for the in-process MIR JIT instead of

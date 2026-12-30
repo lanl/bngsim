@@ -45,7 +45,8 @@ def test_it_fires_at_the_clocks_own_time(trigger, at, t0):
     t = np.asarray(run.time)
     fired = at - t0
     want = np.exp(-0.1 * t) + 10 * np.exp(-0.1 * (t - fired)) * (t > fired)
-    np.testing.assert_allclose(run.species["Y"], want, rtol=1e-7)
+    rows = t != fired  # a row on the crossing reports either side
+    np.testing.assert_allclose(run.species["Y"][rows], want[rows], rtol=1e-7)
 
 
 @pytest.mark.parametrize("rtol", [1e-4, 1e-10])

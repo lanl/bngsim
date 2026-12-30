@@ -52,7 +52,7 @@ for report in "${reports[@]}"; do
   i=$((i + 1))
 done
 
-switches=${PARITY_SWITCHES:-live}
+switches=${PARITY_SWITCHES:-held}
 prov=$(printf '{"run_id": "%s", "sha": "%s", "event": "%s", "switches": "%s"}' \
   "${GITHUB_RUN_ID:-local}" "${GITHUB_SHA:-}" "${GITHUB_EVENT_NAME:-local}" "$switches")
 if ! python3 "$here/verdicts.py" extract --kind "$kind" --suite "$suite" \

@@ -204,12 +204,14 @@ def test_ssa_runs_a_zero_constant_parameter_delay():
 
 
 @pytest.mark.parametrize(
-    ("load", "set_to", "want"), [(1.0, None, [0, 0, 0, 5]), (0.0, 0.5, [0, 0, 5, 5])]
+    ("load", "set_to", "want", "ode"),
+    [(1.0, None, [0, 0, 0, 5], [0, 0, 5, 5]), (0.0, 0.5, [0, 0, 5, 5], [0, 0, 5, 5])],
 )
-def test_ssa_runs_a_nonzero_constant_parameter_delay(load, set_to, want):
+def test_ssa_runs_a_nonzero_constant_parameter_delay(load, set_to, want, ode):
     # Issue #526: a delay runs under SSA as under ODE, including one a
-    # set_param gives after load. `time > 1` fires just after 1, so a delay of
-    # 1 lands just after the row at 2.
+    # set_param gives after load. `time > 1` fires just after 1, so under SSA a
+    # delay of 1 lands just after the row at 2. The ODE engine fires it on the next
+    # double after 1, whose sum with 1 rounds to 2 (the contract's D17).
     rows = {}
     for method in ("ode", "ssa"):
         model = bngsim.Model.from_antimony_string(_SSA_DELAY_ANT.format(d=load))
@@ -217,4 +219,5 @@ def test_ssa_runs_a_nonzero_constant_parameter_delay(load, set_to, want):
             model.set_param("d", set_to)
         run = bngsim.Simulator(model, method=method).run(t_span=(0, 3), n_points=4, seed=1)
         rows[method] = list(run.species[:, 0])
-    assert rows["ssa"] == rows["ode"] == want
+    assert rows["ssa"] == want
+    assert rows["ode"] == ode

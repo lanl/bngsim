@@ -590,7 +590,8 @@ def check_rhs_against_engine(model: Any, rhs: Any, times: Any = None) -> None:
         if len(rxn_sp):
             np.add.at(gross, rxn_sp, rxn_mult * abs_props[rxn_id])
         finite = gross[np.isfinite(gross)]
-        tol = 1e-7 * gross + 1e-12 * float(finite.max(initial=0.0))
+        # XLA rounds a value below the least normal double to 0, as exp(-740) is.
+        tol = 1e-7 * gross + 1e-12 * float(finite.max(initial=0.0)) + np.finfo(np.float64).tiny
         agree = (
             (f_jax == f_eng) | (np.isnan(f_eng) & np.isnan(f_jax)) | (np.abs(f_jax - f_eng) <= tol)
         )

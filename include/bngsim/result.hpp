@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -255,6 +256,8 @@ class Result {
     };
     void add_one_sided_switch(OneSidedSwitch entry);
     const std::vector<OneSidedSwitch> &one_sided_switches() const;
+    // Each of their times by `moved`, as for a run on its own clock (onto_own_clock).
+    void move_one_sided_switches(const std::function<double(double)> &moved);
     int n_sens_params() const;
     const std::vector<std::string> &sens_param_names() const;
 

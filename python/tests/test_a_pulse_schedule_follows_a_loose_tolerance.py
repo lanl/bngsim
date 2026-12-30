@@ -106,6 +106,7 @@ class _Options:
         pass
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("rtol", [1e-2, 1e-3])
 def test_each_stop_is_the_last_double_before_its_change(tmp_path, rtol):
     model = _model(tmp_path, _SPELLINGS["remainder"], 0.3, 0.1)

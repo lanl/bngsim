@@ -185,6 +185,7 @@ def test_the_declined_model_really_is_on_the_difference_quotient():
     assert not has_sens_rhs
 
 
+@pytest.mark.previous_engine
 def test_pbar_unit_degrades_the_difference_quotient_for_a_large_parameter(monkeypatch):
     """The cost the tolerance framing of ``pbar`` does not describe."""
     k = 1e6

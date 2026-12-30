@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from _cases import (
     _flips,
+    _flips_input,
     bend,
     clock,
     coincident,
@@ -47,10 +48,10 @@ _FAMILIES = (
 CASES = tuple(gap3.with_twins(c) for m in _FAMILIES for c in m.CASES)
 BY_NAME = {c.name: c for c in CASES}
 
-# #1914's and #1915's coin flips, measured over their cases' own runs (``_flips``).
+# The points whose outcome rides on the step sequence (``_flips``).
 for _c in CASES:
-    _c.exclude = {**_c.exclude, **_flips.for_case(_c.name)}
-_stray = set(_flips.ALL) - {k for c in CASES for k in c.exclude}
+    _c.exclude = {**_c.exclude, **_flips_input.excluded(_c.name)}
+_stray = set(_flips.FLIPS) - {k for c in CASES for k in c.exclude}
 if _stray:
     raise ValueError(f"_flips names points no case sweeps: {sorted(_stray)[:3]}")
 

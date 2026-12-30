@@ -464,6 +464,7 @@ def test_the_sensitivity_of_a_value_frozen_after_the_jump():
     )
 
 
+@pytest.mark.previous_engine
 def test_the_sensitivity_of_a_value_frozen_between_two_fires_is_refused():
     """f's values are frozen after the jump and before e sets X, which they
     read: that state is neither the one before the batch nor the one at f, the
@@ -711,6 +712,7 @@ def test_a_size_that_reads_a_concentration_a_jump_moves(case, codegen):
             )
 
 
+@pytest.mark.previous_engine
 def test_the_sensitivity_of_a_concentration_a_jump_moves():
     """Sn decays at k in cv, and cw := piecewise(1, t < 2, 1 + Sn) from t = 2
     on, the amount of Sw, 3, held: [Sw] = 3/(1 + e^(-kt)) there, and d[Sw]/dk =
@@ -1206,6 +1208,7 @@ def test_the_sensitivity_of_jumps_a_constant_puts_on_one_instant_stands():
     )
 
 
+@pytest.mark.previous_engine
 def test_the_sensitivity_of_jumps_a_few_ulp_apart_is_refused():
     """It returned [Sn] = 10/3 with no word; the derivative of the instant's
     one rescale is not implemented."""
@@ -1232,7 +1235,7 @@ def test_the_sensitivity_of_an_equality_beside_a_step_names_what_it_refuses():
     sim = bngsim.Simulator(
         bngsim.Model.from_sbml_string(xml), method="ode", sensitivity_params=["k"]
     )
-    with pytest.raises(bngsim.SimulationError, match=r"jumps 2 times at one instant") as err:
+    with pytest.raises(bngsim.SimulationError, match=r"jumps 2 times in one held batch") as err:
         sim.run(sample_times=[0.0, 1.5, 2.5], rtol=1e-10, atol=1e-12)
     assert "no run constant relates" not in str(err.value)
 

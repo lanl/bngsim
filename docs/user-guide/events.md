@@ -165,20 +165,19 @@ var c = 0.5;
 E: at (time == c && c < 91): dose = dose + 100, c = c + 1;
 ```
 
-The run stops on each instant in turn: 0.5, 1.5, 2.5 and so on. This also works
-where `c` is read through an assignment rule, after a delay, with `!=`, and for
-a first dose or a later one (`time == t0 || (time == c + t0 && time < t_end)`).
-In a stochastic run, a value within rounding of a whole number is kept on that
-number.
+The run stops on each instant in turn: 0.5, 1.5, 2.5 and so on. In an ODE run any
+event may set `c`, one on the state included. This also works where `c` is read
+through an assignment rule, after a delay, with `!=`, and for a first dose or a later
+one (`time == t0 || (time == c + t0 && time < t_end)`).
 
-For this, each event that sets `c` must fire at a fixed time (`time >= t1`), on
-such an instant, or on a flag only events set (`on == 1`) at the instant another
-event raises it. And it must set a value known before the run: numbers,
-constants, parameters events set, or the instant's time. Several such events at
-one instant run together where none reads or sets what another sets.
-
-Otherwise the run is refused, with an error naming the parameter and why. It is
-refused when:
+A stochastic run places the instants before it starts, so it asks more. A value
+within rounding of a whole number is kept on that number. Each event that sets `c`
+must fire at a fixed time (`time >= t1`), on such an instant, or on a flag only
+events set (`on == 1`) at the instant another event raises it. And it must set a
+value known before the run: numbers, constants, parameters events set, or the
+instant's time. Several such events at one instant run together where none reads or
+sets what another sets. Otherwise the run is refused, with an error naming the
+parameter and why. It is refused when:
 
 - an event on the state sets the parameter, or reads such a parameter;
 - two events at one instant each set what the other reads, or a third reads
@@ -187,10 +186,6 @@ refused when:
   reads;
 - an event on `time > t1`, which fires at a root just after t1, makes a trigger
   rise, or executes beside an instant where their order matters;
-- in an ODE run, an instant falls within rounding of another instant's stop, or
-  of a fixed-time event that reads or sets what it does, since the integrator
-  merges them (every 8 h beside every 12 h, in days, puts 1/3 + 1/3 + ... at
-  1.9999999999999998 beside 2.0; a stochastic run takes both);
 - the events execute more than 10,000 times in one run. Run it in shorter legs.
 
 An equality that no double satisfies, such as `time - 1 == 1.3`, can never fire.
@@ -204,40 +199,35 @@ refused.
 An event whose trigger is first met at the time of an output row fires before
 the row is taken, so the row holds the state after the event. That
 includes a trigger on a counter, a variable whose rate rule is 1 (`x' = 1`):
-BNGsim solves the time at which such a trigger is met
-before the run and stops there. For `>=` and `<` on a rising counter, and `>`
-and `<=` on a falling one, the time is the first double at which the trigger's
-residual, as BNGsim's threshold evaluator computes it, is 0 (or, where no double
-makes it 0, the one nearest): for `x >= 2.6` from `x = 0.1` that is t = 2.5,
-because `(2.5 + 0.1) - 2.6` is exactly 0. A row at t = 2.5 then reads the state
-after the event, for a run of any length (in earlier versions it read the state
-before the event for some run lengths and after it for others). The time is
-solved over a scale taken from the crossing itself, the power of two at or
-above it, not from the run's end, so the same trigger gives the same stop in
-every run that reaches it, whatever the run's length, for every operator.
+BNGsim solves the time at which such a trigger is met before the run and stops
+there, at the same double in every run that reaches it, whatever the run's
+length.
 
-That evaluator reads a number written with 17 digits (`3.0700000000000003`, or
-a time between two short ones) more finely than a double holds it, so where
-several doubles of t give the threshold exactly, the stop can be several doubles
-after the first of them (up to 15 in a sweep of 400 thresholds, as in earlier
-versions), and a row on one of those doubles can read the state before the event. The
-stop can also land on one of those doubles before the row, and a counter, whose
-value is integrated, has not reached the threshold at that stop: the event is
-taken after the row, which reads the state before the event at every run length,
-where the same trigger written on the clock reads the state after it (`x >= 3.9`
-from `x = 3`, a row at 0.9; `x >= 1002.37` from `x = 1000`, a row at 2.37). A
-trigger written with `abs()` or a square,
-`abs(x - 3.1) <= 0.5` or `(x - 3.1)^2 <= 0.25`, is two such crossings, one per
-edge, each placed by the operator written. A strict `x > 2.6` (or
-`abs(x - 3.1) < 0.5`) is met only after the zero and is stopped where the solve
-puts it, the same double at every run length; for `x > 2.6` from `x = 0.1` that
-is the double after t = 2.5, so a row at 2.5 reads the state before the event.
+The time is worked out from the exact values of the doubles in the trigger, and
+then rounded. For `>=` and `<` on a rising clock, and `>` and `<=` on a falling
+one, the event fires at the double nearest to it: for `x >= 2.6` from `x = 0.1`
+that is t = 2.5. A row at t = 2.5 then reads the state after the event. A strict
+`x > 2.6` is met only past the crossing, so it fires at the next double, and a
+row at 2.5 reads the state before the event. A trigger written with `abs()` or a
+square, `abs(x - 3.1) <= 0.5` or `(x - 3.1)^2 <= 0.25`, is two such crossings,
+one per edge, each placed by the operator written.
 
-Which side the row falls on there is decided in doubles, where `0.1 + 2.5` is
-the double 2.6, so the trigger is met at t = 2.5. The exact sum of those two
-doubles is 8.3e-17 below the double 2.6, and libRoadRunner, which integrates the
-counter, reports the row before the event. A threshold a hair either side of the
-row (`x >= 2.6 + 1e-9`) does not depend on this, and reads the same in both.
+Two roundings can put a row on the other side from the one you expect:
+
+- The numbers of the trigger are doubles too. The double 1002.37 is a little
+  above the decimal, so `time + 1000 >= 1002.37` is met at
+  t = 2.3700000000000045, ten doubles after 2.37, and a row at 2.37 reads the
+  state before the event. Write the instant on one side (`time >= 2.37`) to have
+  the row on it.
+- A counter is integrated, so it carries a rounding error of its own. A row
+  nearer the crossing than about 1e-13 of the counter's value, and not on it, can
+  read either side.
+
+libRoadRunner, which integrates the counter and reads its trigger there, can
+report the state before the event at the row t = 2.5 above: the exact sum of the
+doubles 0.1 and 2.5 is 8.3e-17 below the double 2.6. A threshold a hair either
+side of the row (`x >= 2.6 + 1e-9`) does not depend on this, and reads the same
+in both.
 
 ### A trigger that starts on its threshold
 
@@ -284,9 +274,9 @@ a first run is.
 
 ### An event beside a rate-law switch
 
-A forward-sensitivity run stops at a state-dependent switch in a rate law,
-`if(A < thr, ...)`, and restarts about 1e-13 of the time scale past it. An event
-whose trigger rises inside that step, such as `at (A < thr)` on the same
-threshold, has no crossing of its own to locate, so the run is refused rather
-than the event dropped. A trigger that falls there is recorded, so its next
-rise fires. Runs without sensitivities are not affected.
+An event may share a threshold with a rate law, such as `at (A < thr)` beside
+`if(A < thr, ...)`, or fall at the same time as a switch. A run with sensitivities
+takes both. Where a requested parameter moves one and not the other, and their order
+changes the result, the column of that parameter is refused. See
+[An event at the same time as a
+switch](sensitivities.md#an-event-at-the-same-time-as-a-switch).

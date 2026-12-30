@@ -87,6 +87,12 @@ Use the default. `"newton"` only adds work on top of it. Use `"newton"` when:
 - you have cut `max_time` well below its default. Newton can reach `tol` from
   a state integration has not yet brought under it.
 
+**A rate law that switches on the state.** The integration stops at each switch on
+the way, as a run does. Some models come to rest on the threshold itself, because the
+rates on both sides push the state back to it: `if(X < 1, 2, -1)` rests at `X = 1`.
+`"integration"` returns that state. `"newton"` has no root there, and is refused with
+the code `solver.branches_not_settled`.
+
 ## What converged means
 
 `ss.converged` is decided by one test on every path. Under the default,

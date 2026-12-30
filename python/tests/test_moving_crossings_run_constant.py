@@ -75,6 +75,7 @@ def test_a_run_constant_condition_is_not_listed(tmp_path, cond):
     assert sw.model_moving_crossings(m._core) == ("Atot<5",)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("cond", ["a<b", "(a==b)<1"])
 def test_the_decline_warning_does_not_claim_a_moving_crossing(tmp_path, cond, caplog):
     # abs() declines the analytic RHS; the run-constant condition beside it
@@ -101,6 +102,7 @@ def test_a_step_call_over_state_is_listed(tmp_path, rate, listed):
     assert sw.model_moving_crossings(m._core) == listed
 
 
+@pytest.mark.previous_engine
 def test_a_state_step_on_the_fallback_is_refused_by_name(tmp_path):
     """The warning named ``floor(Atot)`` and returned the columns. The run is
     refused now, and the error names it (issue #938)."""

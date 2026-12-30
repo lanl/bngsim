@@ -1,11 +1,11 @@
-"""The held engine against today's engine, model by model (issue #2052).
+"""The held engine against the previous engine, model by model (issue #2052).
 
 ``python corpus.py --net DIR --sbml DIR --out runs/held_engine.jsonl`` loads
 every ``.net`` and SBML ``.xml`` under the directories and runs each model
 twice from its initial state, over (0, 10) at 21 points with the default
-tolerances: on today's engine (``Simulator(model)``) and on the held engine
-(``Simulator(model, switches="held")``). A model with no switch must give
-today's run to the bit, rows and solver counts alike; a model with time
+tolerances: on the previous engine (``Simulator(model, switches="live")``) and
+on the held engine, the default (``switches="held"``). A model with no switch
+must give the previous engine's run to the bit, rows and solver counts alike; a model with time
 switches is compared to tolerance, and the run's steps are kept. A model the
 held engine refuses is a row with its code.
 
@@ -13,9 +13,8 @@ held engine refuses is a row with its code.
 model's first N parameters and its first two species' initial values, and the
 digests hold the columns too.
 
-``--live-only`` runs today's engine alone, for a build without the held engine
-(``main``): its digests, compared with ``--against``, show whether this branch
-moved today's engine. One row per model, written as it finishes; ``--summary
+``--live-only`` runs the previous engine alone: its digests, compared with
+``--against``, show whether a branch moved it. One row per model, written as it finishes; ``--summary
 FILE`` reads a saved report again. Each model runs in a process of its own,
 so one that fails to load or crashes is a row, not the end.
 """
@@ -127,7 +126,7 @@ def check_one(path: str, live_only: bool, sens: int = 0) -> dict:
     if columns:
         row["columns"] = len(columns["sensitivity_params"]) + len(columns["sensitivity_ic"])
     try:
-        _, live = _run(model, **columns)
+        _, live = _run(model, switches="live", **columns)
         row["live"] = _digest(live)
         row["live_steps"] = int(live.solver_stats.get("n_steps", -1))
     except Exception as e:  # noqa: BLE001 - a run that fails is a row
@@ -235,14 +234,15 @@ def summarize(rows: list[dict], against: list[dict] | None = None) -> tuple[str,
         held_only = [r for r in ran if "held_error" in r and "live_error" not in r]
         live_only = [r for r in ran if "live_error" in r and "held_error" not in r]
         lines.append(
-            f"failed on the held engine alone: {len(held_only)}; on today's alone: "
+            f"failed on the held engine alone: {len(held_only)}; on the previous engine's alone: "
             f"{len(live_only)}"
         )
         bad += held_only
         steps = [(r["live_steps"], r["held_steps"]) for r in switched if "live_steps" in r]
         if steps:
             lines.append(
-                f"steps over the switched models: today's {sum(s[0] for s in steps)}, "
+                "steps over the switched models: the previous engine's "
+                f"{sum(s[0] for s in steps)}, "
                 f"held {sum(s[1] for s in steps)}"
             )
     if against is not None:
@@ -257,7 +257,7 @@ def summarize(rows: list[dict], against: list[dict] | None = None) -> tuple[str,
         ]
         both = sum(1 for r in rows if r["file"] in theirs)
         lines.append(
-            f"today's engine against the other report: {both} in both, {len(moved)} moved"
+            f"the previous engine against the other report: {both} in both, {len(moved)} moved"
         )
         bad += moved
     lines.append(f"crashed or timed out: {len(crashed)}")
@@ -277,14 +277,14 @@ def main(argv=None) -> int:
     ap.add_argument("--out", help="write one JSON row per model here")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--timeout", type=float, default=600.0, help="seconds per model")
-    ap.add_argument("--live-only", action="store_true", help="today's engine alone")
+    ap.add_argument("--live-only", action="store_true", help="the previous engine alone")
     ap.add_argument(
         "--sens",
         type=int,
         default=0,
         help="columns for the first N parameters and two initial values",
     )
-    ap.add_argument("--against", help="a report to compare today's engine's digests with")
+    ap.add_argument("--against", help="a report to compare the previous engine's digests with")
     ap.add_argument("--summary", help="summarize a saved report and stop")
     ap.add_argument("--one", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)

@@ -78,6 +78,7 @@ def _run(sim):
     return sim.run(t_span=(0.0, 5.0), n_points=11, rtol=1e-10, atol=bngsim.ExactAtol(1e-12))
 
 
+@pytest.mark.previous_engine
 def test_a_run_works_out_each_verdict_once_and_a_warm_run_none(model, worked):
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["k", "on", "c"])
     first = _run(sim)
@@ -89,6 +90,7 @@ def test_a_run_works_out_each_verdict_once_and_a_warm_run_none(model, worked):
     np.testing.assert_array_equal(again.sensitivities, first.sensitivities)
 
 
+@pytest.mark.previous_engine
 def test_a_parameter_no_threshold_reads_asks_nothing_again(model, worked):
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["k", "on", "c"])
     _run(sim)

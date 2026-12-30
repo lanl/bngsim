@@ -1,7 +1,7 @@
 """The time of one run where a fit makes many, on both engines (issues #2059, #2060).
 
 ``python repeated_runs.py FILE_OR_DIR ... --out runs/timing.jsonl`` takes each model
-(a ``.net`` file or an SBML ``.xml``) and writes one line for it, with the default
+(a ``.net`` file or an SBML ``.xml``) and writes one line for it, with the previous
 engine's and the held engine's milliseconds for each kind of run (``KINDS``). One
 ``Simulator`` is kept and run again and again, and the least time counts. "New" moves
 every parameter that is not 0 or 1 by up to 0.1% before each run, and "same" leaves them.

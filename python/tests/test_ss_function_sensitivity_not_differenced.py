@@ -125,6 +125,7 @@ def test_a_kink_within_the_step_with_no_dual_evaluation_is_refused(tmp_path, nod
     _refused(out, "kx", "if() conditional")
 
 
+@pytest.mark.previous_engine
 def test_a_condition_on_a_parameter_at_0_is_refused(tmp_path):
     """``fq = if(q > 0, 10, 0) + X`` at q = 0 jumps there, and has no
     derivative in q. Its explicit term was differenced at a step of √eps in

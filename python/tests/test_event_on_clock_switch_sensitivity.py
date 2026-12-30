@@ -148,7 +148,7 @@ def test_a_pair_that_tau_pulls_apart_is_refused(event, switch):
     not a derivative, and the run is refused."""
     model = bngsim.Model.from_antimony_string(APART.format(event=event, switch=switch))
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["tau"])
-    with pytest.raises(Exception, match="comes first changes the result"):
+    with pytest.raises(Exception, match="which crosses first changes the result"):
         sim.run(sample_times=TIMES, rtol=1e-10, atol=1e-12)
 
 
@@ -163,6 +163,7 @@ def test_the_same_pair_runs_for_a_column_that_moves_neither(event, switch):
     assert s["Y"][0] == pytest.approx(0.5 * 9.0 / 2, rel=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_an_event_between_two_switch_times_one_instant_apart_is_refused():
     """Switch times at tau and 140 ulp later, and an event 50 ulp after tau.
     The stop at tau has taken the first switch's jump, the second's is still
@@ -457,10 +458,11 @@ def test_a_fixed_switch_the_event_does_not_commute_with_is_refused(kink):
     text, param = KINKS[kink]
     model = bngsim.Model.from_antimony_string(text)
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=[param])
-    with pytest.raises(Exception, match="at a fixed time.*comes first changes the result"):
+    with pytest.raises(Exception, match="which crosses first changes the result"):
         sim.run(sample_times=TIMES, rtol=1e-10, atol=1e-12)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("cmp", [">=", ">"])
 def test_a_fixed_switch_an_ulp_before_the_shared_time_is_refused(cmp):
     """t1 + t2 = 0.1 + 0.2 is one ulp above the literal 0.3. A fixed switch at
@@ -500,7 +502,7 @@ def test_a_fitted_switch_near_the_event_does_not_hide_a_fixed_one(ulps):
     model = bngsim.Model.from_antimony_string(text)
     model.set_param("off", ulps * float(np.spacing(3.0)))
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["tau"])
-    with pytest.raises(Exception, match="at a fixed time.*comes first changes the result"):
+    with pytest.raises(Exception, match="which crosses first changes the result"):
         sim.run(sample_times=TIMES, rtol=1e-10, atol=1e-12)
 
 
@@ -522,7 +524,7 @@ def test_one_column_with_a_large_shift_does_not_hide_another(switch, event):
     )
     model = bngsim.Model.from_antimony_string(text)
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["tau", "z"])
-    with pytest.raises(Exception, match="comes first changes the result"):
+    with pytest.raises(Exception, match="which crosses first changes the result"):
         sim.run(sample_times=TIMES, rtol=1e-10, atol=1e-12)
 
 
@@ -539,7 +541,7 @@ def test_a_fixed_switch_under_an_event_early_in_time_is_refused(tau):
     )
     model = bngsim.Model.from_antimony_string(text)
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["tau"])
-    with pytest.raises(Exception, match="at a fixed time.*comes first changes the result"):
+    with pytest.raises(Exception, match="which crosses first changes the result"):
         sim.run(sample_times=[0.0, 0.5 * tau, 2.0 * tau, 3.0 * tau], rtol=1e-10, atol=1e-30)
 
 
@@ -559,7 +561,7 @@ def test_a_jump_beside_a_species_at_1e13_whatever_the_tolerance(atol):
     )
     model = bngsim.Model.from_antimony_string(text)
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["tau"])
-    with pytest.raises(Exception, match="at a fixed time.*comes first changes the result"):
+    with pytest.raises(Exception, match="which crosses first changes the result"):
         sim.run(sample_times=TIMES, rtol=1e-10, atol=atol)
 
 
@@ -580,7 +582,7 @@ def test_a_fitted_switch_near_an_early_event_does_not_hide_a_fixed_one(t0, off):
     model = bngsim.Model.from_antimony_string(text)
     model.set_param("off", off)
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["tau"])
-    with pytest.raises(Exception, match="comes first changes the result"):
+    with pytest.raises(Exception, match="which crosses first changes the result"):
         sim.run(sample_times=[0.0, 0.5 * t0, 2 * t0, 3 * t0], rtol=1e-10, atol=1e-12)
 
 
@@ -702,7 +704,7 @@ def test_a_second_fitted_switch_on_the_instant_that_does_not_move_with_the_event
     )
     model = bngsim.Model.from_antimony_string(text)
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["ta", "tb"])
-    with pytest.raises(Exception, match="shares its instant with another switch"):
+    with pytest.raises(Exception, match="which crosses first changes the result"):
         sim.run(sample_times=TIMES, rtol=1e-10, atol=1e-12)
 
 
@@ -776,6 +778,7 @@ BESIDE_A_FIXED_GATE = (
 )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("units", [10, 34, 40, 56, 80, 200])
 def test_a_fixed_switch_a_few_ulp_before_a_fitted_one_under_the_event(units):
     """The dose and a zero-order gate are at tau, and a law that reads X turns
@@ -800,7 +803,7 @@ def test_a_fixed_condition_that_rounds_to_before_its_time():
     text = BESIDE_A_FIXED_GATE.format(gate="time + 300 >= 303")
     model = bngsim.Model.from_antimony_string(text)
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["tau"])
-    with pytest.raises(Exception, match="shares its instant with another switch"):
+    with pytest.raises(Exception, match="which crosses first changes the result"):
         sim.run(sample_times=TIMES, rtol=1e-10, atol=1e-12)
 
 
@@ -823,7 +826,7 @@ def test_a_law_switched_off_and_on_again_at_one_instant_under_a_reset(second, pa
     )
     model = bngsim.Model.from_antimony_string(text)
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=params)
-    with pytest.raises(Exception, match="shares its instant with another switch"):
+    with pytest.raises(Exception, match="which crosses first changes the result"):
         sim.run(sample_times=TIMES, rtol=1e-10, atol=1e-12)
 
 

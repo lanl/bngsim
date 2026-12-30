@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The switch table against what today's code handles, over the corpora (#1922).
+"""The switch table against what the previous engine's code handles, over the corpora (#1922).
 
 For each model file it builds :func:`bngsim._switch_table.switch_table` and
-compares its surfaces with the ones today's engine stops or roots at:
+compares its surfaces with the ones the previous engine stops or roots at:
 
 * :meth:`bngsim.Model.time_discontinuity_conditions`, the stops a run places
   (with the SBML loader's registered roots among them);
@@ -12,22 +12,22 @@ compares its surfaces with the ones today's engine stops or roots at:
 * :meth:`bngsim.Model.table_function_breaks`, the knots of a table read at
   time, or at a unit-rate counter, that a run stops at.
 
-Today's lists hold texts, some rewritten: a ``floor(u)`` as
+The previous engine's lists hold texts, some rewritten: a ``floor(u)`` as
 ``sin(pi*(u))<0``, a ``round`` as the ``cos`` form, a ``mod(a, b)`` as
 ``sin(pi*(a)/(b))<0``, ``min`` and ``max`` as each pair of their arguments, a
 kink inside a comparison as its edges (each ``abs(u)`` as ``u`` and ``-u``).
 Each text is read back to the surfaces it stands for, and a surface is keyed by
 its residual up to a factor of a number and parameters, functions followed. A
-switch of the table matches today's code where one of its keys is one of
-today's: the key of its own residual, or, where the residual holds a kink, of
+switch of the table matches the previous engine's code where one of its keys is one of
+the previous engine's: the key of its own residual, or, where the residual holds a kink, of
 one of its edges.
 
-A switch found only in an event's trigger is counted apart: today roots on the
+A switch found only in an event's trigger is counted apart: the previous engine roots on the
 trigger as a whole, and the pass's own walk finds the switches in it, so that
-is no match with today's code.
+is no match with the previous engine's code.
 
 The keys are the pass's own polynomials, so the read-back shows that no
-surface of today's is missing, not that a residual is right. The engine checks
+surface of the previous engine's is missing, not that a residual is right. The engine checks
 that. It binds every name and refreshes the observables and functions at a
 state as a run does, and at three random states and times it is asked:
 
@@ -41,13 +41,13 @@ state as a run does, and at three random states and times it is asked:
   species alone, brackets it to rounding, and compares the ``if``'s value
   across the narrow bracket with its value across a wide one.
 
-And every one of today's unit-rate counters must be one of the table's clocks.
+And every one of the previous engine's unit-rate counters must be one of the table's clocks.
 These share nothing with the pass but its parser and its residuals.
 
-A row says what matched, every switch the table has that today's code does
-not (each with the reason the summary sorts it by), every surface today's code
+A row says what matched, every switch the table has that the previous engine's code does
+not (each with the reason the summary sorts it by), every surface the previous engine's code
 has that the table does not, what each matched switch reads beside the list
-today's code puts it on, what the engine found against the pass, and every D8
+the previous engine's code puts it on, what the engine found against the pass, and every D8
 mark.
 
 Each model runs in its own process, with a time limit, so a slow or crashing
@@ -167,7 +167,7 @@ class _Keys:
     def switch_keys(self, s) -> set:
         keys = self.residual_keys(s.residual, s.surfaces, s.knots)
         if s.construct == "table":
-            # Today stops at a table's knots by what it is read at.
+            # The previous engine stops at a table's knots by what it is read at.
             index = s.residual
             if isinstance(index, self.st.Time):
                 keys.add(("table", "time"))
@@ -176,8 +176,8 @@ class _Keys:
         return keys
 
     def today_keys(self, text: str) -> tuple[set, str]:
-        """The keys of one of today's entries, and how it was read: a
-        comparison (``compare``), one of today's rewritten step forms
+        """The keys of one of the previous engine's entries, and how it was read: a
+        comparison (``compare``), one of the previous engine's rewritten step forms
         (``step``), or a call whose every switch is a stop (``call``)."""
         st = self.st
         tree = self.model.parse(text)
@@ -206,7 +206,7 @@ class _Keys:
         return keys, how
 
     def _step_form(self, c) -> tuple | None:
-        """Today's ``sin(pi*(u))<0`` (each integer of u) or ``cos(pi*(u))<0``
+        """The previous engine's ``sin(pi*(u))<0`` (each integer of u) or ``cos(pi*(u))<0``
         (each half-integer), read back: exactly the text
         ``_switch_sensitivity._turn_atoms`` writes, pi as
         ``repr(math.pi)`` leading the product, so that a model's own
@@ -277,7 +277,7 @@ def _nested(s, tree, st) -> bool:
     """Whether a switch sits inside another switch's residual: a proper
     ancestor on its path is a comparison, a call of
     :data:`_RESIDUAL_CALLS`, a ``%``, or a value read as a truth value that
-    is a switch of its own. Today's code writes the outer condition with the
+    is a switch of its own. The previous engine's code writes the outer condition with the
     inner switch in it, and lists no surface of the inner one's."""
     node = tree
     parent = None
@@ -298,7 +298,7 @@ def _nested(s, tree, st) -> bool:
 
 
 def _reason(s, trees, st) -> str:
-    """Why a switch of the table has no surface in today's lists."""
+    """Why a switch of the table has no surface in the previous engine's lists."""
     if s.where in ("event assignment", "event delay", "event priority"):
         return "event expression, read only when its event fires"
     if s.where == "algebraic":
@@ -313,7 +313,7 @@ def _reason(s, trees, st) -> str:
         return "in an expression no rate law reads"
     if s.construct == "table":
         if isinstance(s.residual, st.Time):
-            return "a table read at time whose knots today skips: samples of a smooth signal"
+            return "a table read at time whose knots the previous engine skips: samples of a smooth signal"
         return "a table read at what is not a unit-rate counter: no stop today (#1657)"
     if _nested(s, trees[(s.where, s.owner)], st):
         return "inside another switch's residual"
@@ -1061,8 +1061,8 @@ def _rate_class(rates: list[float | None]) -> str:
 
 
 def _today_clocks_missed(model, table, switch_condition_scope) -> list[dict]:
-    """Today's unit-rate counters that the table has no clock for: D7's
-    clocks hold every one of today's."""
+    """The previous engine's unit-rate counters that the table has no clock for: D7's
+    clocks hold every one of the previous engine's."""
     try:
         today = switch_condition_scope(model._core).clocks
     except Exception as e:  # noqa: BLE001
@@ -1093,7 +1093,7 @@ def check_one(path: Path) -> dict:
     row["seconds_table"] = round(time.perf_counter() - t0, 3)
     keys = _Keys(st, text)
 
-    # Today's lists.
+    # The previous engine's lists.
     today: list[tuple[str, str]] = []
     with _quiet_fd2():
         try:
@@ -1116,7 +1116,7 @@ def check_one(path: Path) -> dict:
             unread.append({"source": source, "text": c[:300], "error": str(e)[:200]})
             continue
         today_keys.append((source, c, k, how))
-    # A table's knots, where today stops at them: a table read at time, or
+    # A table's knots, where the previous engine stops at them: a table read at time, or
     # at an observable that is a unit-rate counter (table_function_stops).
     with _quiet_fd2():
         try:
@@ -1148,8 +1148,8 @@ def check_one(path: Path) -> dict:
     matched = matched_trigger = 0
     for s, k in zip(table, switch_keys, strict=True):
         if k & listed:
-            # On one of today's lists: what the switch reads beside where
-            # today puts it. The probe below checks the reading.
+            # On one of the previous engine's lists: what the switch reads beside where
+            # the previous engine puts it. The probe below checks the reading.
             matched += 1
             lists = sorted({src for src, _, tk, _ in today_keys if tk & k})
             classes[f"{s.reads} | {'+'.join(lists)}"] += 1
@@ -1157,9 +1157,9 @@ def check_one(path: Path) -> dict:
                 clock_matched.append((s, "+".join(lists)))
             continue
         if k & event_keys:
-            # In an event's trigger, which today roots on as a whole: the
+            # In an event's trigger, which the previous engine roots on as a whole: the
             # trigger's switches are found by the pass's own walk, so this is
-            # no match with today's code.
+            # no match with the previous engine's code.
             matched_trigger += 1
             continue
         why = _reason(s, trees, st)
@@ -1175,7 +1175,7 @@ def check_one(path: Path) -> dict:
     engine = _engine_checks(model, text, table, trees, path.read_bytes())
     rates = engine.pop("clock_rates", {})
     row.update(engine)
-    # Each clock switch on today's lists by the rate its clocks were found at,
+    # Each clock switch on the previous engine's lists by the rate its clocks were found at,
     # and whether an event sets one.
     event_set = {c.species for c in table.clocks if c.event_set}
     clock_classes = collections.Counter(
@@ -1405,7 +1405,7 @@ def summary(path: str, show: int) -> None:
     print(
         f"files: {len(rows)}; tables built: {len(built)}; load refused: "
         f"{sum('load_error' in r for r in rows)}; table errors: "
-        f"{sum('table_error' in r for r in rows)}; today's lists failed: "
+        f"{sum('table_error' in r for r in rows)}; the previous engine's lists failed: "
         f"{sum('today_error' in r for r in rows)}; child errors: "
         f"{sum('error' in r for r in rows)}"
     )
@@ -1427,7 +1427,7 @@ def summary(path: str, show: int) -> None:
     print(
         f"models with switches: {len(with_switches)}; switches: "
         f"{sum(r['n_switches'] for r in built)}; surfaces: "
-        f"{sum(r['n_surfaces'] for r in built)}; on today's lists: "
+        f"{sum(r['n_surfaces'] for r in built)}; on the previous engine's lists: "
         f"{sum(r['matched'] for r in built)}; in an event's trigger only: "
         f"{sum(r.get('matched_trigger', 0) for r in built)}; clocks: "
         f"{sum(r['n_clocks'] for r in built)} "
@@ -1435,7 +1435,7 @@ def summary(path: str, show: int) -> None:
         f"delayed value: {sum(r['n_delayed'] for r in built)}"
     )
     print(
-        f"today's entries: {sum(r['n_today'] for r in built)}; not in the table: "
+        f"the previous engine's entries: {sum(r['n_today'] for r in built)}; not in the table: "
         f"{sum(len(r['today_only']) for r in built)}; not read back: "
         f"{sum(len(r['today_unread']) for r in built)}"
     )
@@ -1454,8 +1454,8 @@ def summary(path: str, show: int) -> None:
         f"clocks checked {sum(r.get('clocks_checked', 0) for r in built)}, wrong "
         f"{sum(len(r.get('clocks_wrong', ())) for r in built)}; kinds wrong "
         f"{sum(len(r.get('kinds_wrong', ())) for r in built)}; bends whose rates jump "
-        f"{sum(len(r.get('rates_wrong', ())) for r in built)}; today's counters with no "
-        f"clock {sum(len(r.get('today_clocks_missed', ())) for r in built)}"
+        f"{sum(len(r.get('rates_wrong', ())) for r in built)}; the previous engine's "
+        f"counters with no clock {sum(len(r.get('today_clocks_missed', ())) for r in built)}"
     )
     print(
         "kind (the table's: the engine's): "
@@ -1491,16 +1491,16 @@ def summary(path: str, show: int) -> None:
         ):
             for d in r.get(key, ()):
                 print(json.dumps({"file": r["file"], "check": key, **d})[:600])
-    print("\n## Today's, not the table's")
+    print("\n## The previous engine's, not the table's")
     for r in built:
         for d in r["today_only"] + r["today_unread"]:
             print(json.dumps({"file": r["file"], **d})[:600])
-    print("\n## The table's, not today's: unexplained")
+    print("\n## The table's, not the previous engine's: unexplained")
     for r in built:
         for d in r["here_only"]:
             if d["why"] == "unexplained":
                 print(json.dumps({"file": r["file"], **d})[:600])
-    print(f"\n## The table's, not today's: up to {show} of each reason")
+    print(f"\n## The table's, not the previous engine's: up to {show} of each reason")
     shown = collections.Counter()
     for r in built:
         for d in r["here_only"]:

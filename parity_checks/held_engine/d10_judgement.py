@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""The held engine judged against the default engine by the contract's D10 (#2059).
+"""The held engine judged against the previous engine by the contract's D10 (#2059).
 
 D10 (docs/development/integrator-contract.md, "How phase 3 is judged against
 this record") says what the held engine (``Simulator(model, switches="held")``)
-has to do better than, or as well as, the default engine. The evidence is
+has to do better than, or as well as, the previous engine. The evidence is
 committed under ``d10-judgement/``:
 
 * ``points.jsonl``: every point of the discontinuity suite that failed on any
@@ -12,8 +12,8 @@ committed under ``d10-judgement/``:
 * ``records.json``: the two draw records, how many points each family has, and
   the pooled rates of rare failures;
 * ``corpora.json``: each parity leg on the held engine against its baseline;
-* ``refusals.json``: each model that the default engine runs and the held engine
-  refuses, with whether the default engine was right;
+* ``refusals.json``: each model that the previous engine runs and the held engine
+  refuses, with whether the previous engine was right;
 * ``timing.jsonl``: a run of each switched corpus model on both engines, repeated
   as a fit repeats it, and the time to build its ``Simulator`` (``repeated_runs.py``);
 * ``slow.keys``: the points that take either engine 50 ms or more, which were run on
@@ -189,7 +189,7 @@ def _points_section(points: list[dict], rec: dict) -> list[str]:
         "",
         "Failures of the points that nearly always pass, pooled over each family (D10's fourth item). "
         "These are the points that fail on at most 5% of the draws on both engines. A point that "
-        "always fails on the default engine and rarely on the held one is not among them. It is in "
+        "always fails on the previous engine and rarely on the held one is not among them. It is in "
         "the next table.",
         "",
         *_table(
@@ -216,7 +216,7 @@ def _points_section(points: list[dict], rec: dict) -> list[str]:
         "In the `log_surface` points the rate is `if(X>0, log(X), 0)` and X reaches 0, where the rate "
         "goes to minus infinity. The run is right to stop. The points ask for the held engine's own "
         "error code, and it sometimes stops with a general `SimulationError` or a stalled solver "
-        "instead. The default engine fails them on every draw.",
+        "instead. The previous engine fails them on every draw.",
         "",
     ]
     return out
@@ -374,7 +374,7 @@ def render() -> str:
             [[i["item"], *(i[k].format(**known) for k in ("met", "evidence"))] for i in items],
         ),
         "",
-        "Where the held engine does worse than the default engine:",
+        "Where the held engine does worse than the previous engine:",
         "",
         *(f"- {line.format(**known)}" for line in _json("worse.json")),
         "",
@@ -394,12 +394,12 @@ def render() -> str:
         "",
         corpora["steady"],
         "",
-        "## What the held engine refuses and the default engine runs",
+        "## What the held engine refuses and the previous engine runs",
         "",
         refusals["about"],
         "",
         *_table(
-            ["model", "run", "code", "was the default engine right", "why"],
+            ["model", "run", "code", "was the previous engine right", "why"],
             [
                 [r["model"], r["run"], f"`{r['code']}`", r["right"], r["why"]]
                 for r in refusals["rows"]
@@ -434,7 +434,7 @@ def render() -> str:
         '"Left alone". Such a row names no published model, because none is known to meet it.',
         "",
         *_table(
-            ["on the held engine", "on the default engine", "recorded in"],
+            ["on the held engine", "on the previous engine", "recorded in"],
             [[x["what"], x["default"], x["where"]] for x in _json("left.json")],
         ),
         "",

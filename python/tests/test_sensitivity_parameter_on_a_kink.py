@@ -124,16 +124,14 @@ def test_a_run_on_an_if_switch_returns_the_branch_taken(model):
 
 def test_a_condition_over_a_bend_is_judged_and_refused(model):
     """``if(abs(q) > 1, ...)`` at q = 1. Differentiated over the parser's plain
-    symbols, d|q| raised from sympy's printer instead. The compiled ∂f/∂p
-    declines this law, so the steady state's dual numbers take it from each
-    side and refuse it themselves (issue #1330)."""
+    symbols, d|q| raised from sympy's printer instead."""
     from bngsim._parameter_kinks import parameters_on_a_kink
 
     m = model("if(abs(q) > 1, 10*q, 0) + s", 1.0)
     assert parameters_on_a_kink(m._core, ["q"]) == [
         "'q' in reaction 1 (r): if(abs(q) > 1, ...), on its switch at q = 1"
     ]
-    with pytest.raises(bngsim.SimulationError, match=r"depends on the side it is approached from"):
+    with pytest.raises(bngsim.SensitivityUnsupportedError, match=REFUSED):
         _steady(m, ["q"])
 
 

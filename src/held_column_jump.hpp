@@ -47,12 +47,14 @@ class Jump {
           nc_(integ.columns()), s_before_(s_before), f_before_(f_before), place_(place) {}
 
     // The columns after, `f_after` the flows there. Refuses those with no derivative, the ones
-    // listed among them.
+    // listed among them, and names the slots `beside` with those that flip here.
     std::vector<double> after(double t, const double *x, const std::vector<double> &f_after,
                               const std::vector<int> &extra_at_a_tie,
-                              const std::vector<int> &extra_no_tau);
+                              const std::vector<int> &extra_no_tau,
+                              const std::vector<int> &beside = {});
 
   private:
+    std::vector<int> named(const std::vector<int> &beside) const;
     std::vector<double> step(const double *s, const std::vector<double> &f_a,
                              const std::vector<double> &f_b, double tau) const;
     bool flows_on(double t, const double *x, const std::vector<std::size_t> &on,

@@ -4,7 +4,11 @@ summary: "For contributors: every term of a forward-sensitivity column, written 
 
 # Forward-sensitivity terms
 
-This page writes down, once, every term that goes into a forward-sensitivity
+This page describes the engine that every run used before #2060, which
+`Simulator(model, switches="live")` still runs. [The held engine](held-engine.md)
+says how the columns are made since.
+
+It writes down, once, every term that goes into a forward-sensitivity
 column: the seed, the variational right-hand side, and the jumps at events,
 rate-law switches, counter clocks and comoving frames. For each term it names
 where the term is implemented and which oracle test checks it. It is the
@@ -207,7 +211,7 @@ D_k = D_{k−1}, except on the rows fire k assigns:
 s⁺ = D_n − f⁺·τ                                     f⁺ after the whole batch
 ```
 
-Sensitivities refuse a batch with a cascaded instance today, so only the first
+Sensitivities refuse a batch with a cascaded instance, so only the first
 and third cases of `D_read` are reachable.
 
 - `process_firing_batch` (the run loop in `cvode_simulator.cpp`) executes the

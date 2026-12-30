@@ -319,6 +319,7 @@ def test_the_builder_refused_a_table_function_answers_from_what_it_built(isolate
     np.testing.assert_array_equal(np.asarray(second.output_sensitivities(["ratio"])), want)
 
 
+@pytest.mark.previous_engine
 @needs_cc
 @pytest.mark.parametrize("who", ["the builder", "a model handed the artifact"])
 @under_jit_no_cc_artifact
@@ -392,6 +393,7 @@ def test_a_table_over_a_function_of_a_cut_build_is_refused(isolated_cache, over)
         result.output_sensitivities(["ratio"])
 
 
+@pytest.mark.previous_engine
 @needs_cc
 @under_jit_no_cc_artifact
 def test_the_builds_reasons_hold_where_the_model_cannot_be_analysed(isolated_cache, monkeypatch):

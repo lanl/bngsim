@@ -305,6 +305,7 @@ def test_a_state_gated_window_written_as_a_number_is_rooted(tmp_path, law, rtol)
     assert y == pytest.approx(_GATE_EXACT, rel=1000 * rtol)
 
 
+@pytest.mark.previous_engine
 def test_a_sensitivity_run_still_refuses_a_comparison_outside_an_if(tmp_path):
     """The plain run roots it; a sensitivity run has a jump to apply there and
     no reading of it, and keeps its refusal."""
@@ -375,6 +376,7 @@ def _stops_of(tmp_path, dose: str, params) -> list[float]:
     return opts.stops
 
 
+@pytest.mark.previous_engine
 def test_a_sensitivity_run_stops_on_a_fixed_time_that_only_evaluating_places(tmp_path):
     """`exp(time()) >= e^3` reads no requested parameter: its change is a
     fixed time of the run with no jump to make in any column, and without the
@@ -384,6 +386,7 @@ def test_a_sensitivity_run_stops_on_a_fixed_time_that_only_evaluating_places(tmp
     )
 
 
+@pytest.mark.previous_engine
 def test_a_sensitivity_run_is_not_handed_a_stop_a_requested_parameter_moves(tmp_path):
     """The same condition on a threshold the run differentiates: the run reads
     it itself (and refuses it); a stop at today's value of the threshold is not
@@ -394,6 +397,7 @@ def test_a_sensitivity_run_is_not_handed_a_stop_a_requested_parameter_moves(tmp_
     )
 
 
+@pytest.mark.previous_engine
 def test_a_sensitivity_run_is_not_handed_a_scanned_comparison_on_a_counter(tmp_path):
     """A counter's `exp(t) >= e^3` is one of the sensitivity run's own roots,
     with a jump, and a stop there as well would be a second reading of one
@@ -458,6 +462,7 @@ def test_a_bend_is_stopped_at_in_a_sensitivity_run_whatever_it_reads(tmp_path):
     assert column[2] == pytest.approx(x / 0.25, rel=1e-4)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     ("dose", "params", "names"),
     [
@@ -505,6 +510,7 @@ _SBML_WINDOWS = {
 }
 
 
+@pytest.mark.previous_engine("mod_of_a_square_root")
 @pytest.mark.parametrize("law, exact", _SBML_WINDOWS.values(), ids=_SBML_WINDOWS.keys())
 def test_an_sbml_models_window_is_integrated(law, exact):
     m = bngsim.Model.from_antimony_string(_ANTIMONY.format(law=law))
@@ -745,6 +751,7 @@ def test_a_condition_that_never_settles_is_not_resolved():
         _scan(_ESSENTIAL, hi=240.0, budget=10**9)
 
 
+@pytest.mark.previous_engine
 def test_a_condition_that_does_not_settle_is_refused_by_name(tmp_path):
     m = _model(tmp_path, f"if({_ESSENTIAL}, 1, 0)")
     with pytest.raises(bngsim.SimulationError, match="could not count its changes"):
@@ -762,11 +769,13 @@ _FEW = {
 }
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("dose, exact", _FEW.items(), ids=range(len(_FEW)))
 def test_many_jumps_inside_a_comparison_are_not_many_changes(tmp_path, dose, exact):
     assert _x_end(tmp_path, dose) == pytest.approx(exact, rel=1e-5)
 
 
+@pytest.mark.previous_engine
 def test_a_sawtooth_against_a_level_inside_its_range_is_still_over_budget(tmp_path):
     m = _model(tmp_path, "if(frac(time()/0.0001) < 0.5, 1, 0)")
     with pytest.raises(
@@ -937,6 +946,7 @@ def _trigger_stops(text: str) -> list[float]:
     return [round(t, 6) for t in opts.stops]
 
 
+@pytest.mark.previous_engine
 def test_what_is_remembered_about_a_condition_is_about_what_its_names_stand_for():
     """Two models spell one trigger, `g > 0`, over an assignment rule that is
     a line in the first and a cubic through the same point in the second,
@@ -951,6 +961,7 @@ def test_what_is_remembered_about_a_condition_is_about_what_its_names_stand_for(
     assert _trigger_stops(cubic) == [99.5, 100.0, 156.5]
 
 
+@pytest.mark.previous_engine
 def test_a_name_that_reads_the_clock_is_a_second_read_of_it():
     """`(time - 256)*g > 0` reads time once by its text, and the linear
     resolver's probes pass because the residual vanishes at 256. With
@@ -1236,6 +1247,7 @@ def test_what_flickers_and_what_does_not():
     assert not flickers(lambda t: -((t - 5.0) ** 2))  # a turn
 
 
+@pytest.mark.previous_engine
 def test_a_condition_that_could_not_be_counted_is_not_read_by_sampling(tmp_path, monkeypatch):
     """Past the stop budget a comparison is sampled for the few changes it
     may have. That reading sees nothing of a pulse between two samples, and a
@@ -1427,6 +1439,7 @@ _FLICKERS = [
 ]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("dose, run", _FLICKERS, ids=range(len(_FLICKERS)))
 def test_a_step_call_whose_argument_flickers_across_a_level_is_refused_by_name(
     tmp_path, dose, run
@@ -1453,6 +1466,7 @@ def test_the_refusal_names_the_call_and_where_it_flickers(tmp_path):
     assert isinstance(refused.value, _clock_scan.Unresolved)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("max_step", [60.0, 5.0, 1.0, 0.1])
 def test_no_step_bound_stands_for_the_stop_of_a_call_that_flickers(tmp_path, max_step):
     """A bound no wider than half the shortest stretch between two switches
@@ -1465,6 +1479,7 @@ def test_no_step_bound_stands_for_the_stop_of_a_call_that_flickers(tmp_path, max
         sim.run(t_span=(0.0, 240.0), n_points=3, max_step=max_step)
 
 
+@pytest.mark.previous_engine
 def test_the_stretch_named_is_inside_the_run_and_the_first_of_those_found(tmp_path):
     dose = f"0.5 + 0.5*sign(1e-09 - {_Q4})"
     sim = bngsim.Simulator(_model(tmp_path, dose), method="ode")
@@ -1521,6 +1536,7 @@ def test_how_far_a_bracket_is_grown_where_the_argument_does_not_get_clear():
     assert not found.cleared_below[0] and not found.cleared_above[0] and found.flickers[0]
 
 
+@pytest.mark.previous_engine
 def test_a_piece_of_a_run_is_judged_by_an_instant_of_the_run(tmp_path):
     """A comparison whose floor jumps fifty million times and which changes
     once is read around that change alone, on a piece of the run a few cells
@@ -1639,6 +1655,7 @@ def test_a_top_a_rounding_or_two_past_a_level_is_a_window_with_clean_edges(tmp_p
     assert x == pytest.approx(_quadrature(tmp_path, f"3 + {call}", 100.0), rel=1e-6)
 
 
+@pytest.mark.previous_engine
 def test_an_argument_that_comes_onto_a_level_is_a_window_while_it_stays(tmp_path):
     """`3*sin(time())` is 3 for ten million doubles around each top, and
     `floor` of it with it: a window rounding makes, 2e-8 wide, which the
@@ -1716,6 +1733,7 @@ _LEAVES_A_LEVEL = [
 ]
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("dose", _LEAVES_A_LEVEL, ids=range(len(_LEAVES_A_LEVEL)))
 def test_a_call_changes_where_its_argument_leaves_a_level_it_sat_on(tmp_path, dose):
     """The argument of the first sits on -0.5, where `round` is -1, and
@@ -1735,6 +1753,7 @@ def test_a_call_changes_where_its_argument_leaves_a_level_it_sat_on(tmp_path, do
     )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("dose", _LEAVES_A_LEVEL, ids=range(len(_LEAVES_A_LEVEL)))
 def test_an_argument_that_creeps_off_a_level_is_refused_where_it_cannot_be_read(tmp_path, dose):
     """`tanh` of a large number leaves 1 one last place at a time, each held
@@ -1773,6 +1792,7 @@ _FAR_CLOCK = [
 ]
 
 
+@pytest.mark.previous_engine
 def test_a_stretch_the_argument_sits_on_zero_for_is_a_window_of_its_own(tmp_path):
     """`inrange(3, x, 3)` is one while x is 3 and zero on both sides of that.
     Here x is 3 for 0.002, two instants of a run to a million, on its way up:
@@ -1897,6 +1917,7 @@ def test_a_window_whose_edges_are_pulses_some_instants_long_is_not_lost(tmp_path
     assert np.any(np.abs(stops - 2.5000000005) < 1e-10)
 
 
+@pytest.mark.previous_engine("0", "2")
 @pytest.mark.parametrize("dose, run", _FAR_CLOCK, ids=range(len(_FAR_CLOCK)))
 def test_a_bracket_is_no_longer_than_a_few_instants_on_a_large_clock(tmp_path, dose, run):
     """Sixteen million doubles of t = 2.4e8 are half a time unit, thousands
@@ -1930,6 +1951,7 @@ def test_a_half_the_call_does_not_change_in_is_no_refusal(tmp_path, dose, run):
     )
 
 
+@pytest.mark.previous_engine
 def test_a_comparison_past_the_budget_with_another_step_call_in_it_is_refused(tmp_path):
     """The samples that read a comparison past the budget for the few changes
     it has read nothing of another step call's jumps. This one is true for
@@ -2004,6 +2026,7 @@ _WIDE_WINDOW = [
 ]
 
 
+@pytest.mark.previous_engine("2")
 @pytest.mark.parametrize("dose, run", _WIDE_WINDOW, ids=range(len(_WIDE_WINDOW)))
 def test_a_window_wider_than_its_edges_brackets_keeps_both_edges(tmp_path, dose, run):
     """X was 36.23 for 34.36, 1000 for 992.6 and 0 for 6.9e-5: no stop at
@@ -2020,6 +2043,7 @@ def test_a_window_wider_than_its_edges_brackets_keeps_both_edges(tmp_path, dose,
     assert _x_over(tmp_path, dose, lo, hi) == pytest.approx(want, rel=5e-3)
 
 
+@pytest.mark.previous_engine
 def test_every_change_of_a_train_of_pulses_has_its_stop(tmp_path):
     """`floor` of 1e9 plus a sine two and a half last places high, eleven
     instants to the period: the brackets of its 372 changes run into each
@@ -2052,6 +2076,7 @@ def test_a_pulse_before_a_step_does_not_take_the_steps_stop(tmp_path, pulse):
     assert stops == pytest.approx([pulse - 0.08, pulse + 0.08, -0.67], abs=0.03)
 
 
+@pytest.mark.previous_engine
 def test_a_call_that_is_one_on_a_level_alone_has_both_of_its_stretches(tmp_path):
     """`inrange(a, x, a)` for an x that goes through a twice, one tread of it
     on a each way: one for two stretches 0.375 long. A bracket cut on the
@@ -2145,6 +2170,7 @@ def test_a_jump_a_pass_missed_for_the_call_inside_is_a_jump_for_the_call_around(
     assert _scan_value(tmp_path, call, 0.0, 5000.0).size == 14594  # by a walk
 
 
+@pytest.mark.previous_engine
 def test_an_argument_never_clear_of_a_level_is_read_where_the_run_is_short(tmp_path):
     """`1e9 + 3e-7*sin(...)` is within three of its own last places of 1e9
     throughout. On a clock of 1e9 a run of 100 is two hundred thousand
@@ -2274,6 +2300,7 @@ _BESIDE_A_JUMP = (
 )
 
 
+@pytest.mark.previous_engine
 def test_a_window_in_the_cell_beside_a_jump_inside_the_argument_is_found(tmp_path):
     """The parabola is under its level for 1.7e-6 around 5; the `sign` inside
     jumps 8.4e-7 before 5, which is where that window opens. The window had
@@ -2578,6 +2605,7 @@ def test_a_sawtooth_beyond_what_its_argument_resolves_is_refused(tmp_path, call,
     assert (refused.value.lo, refused.value.hi) == run
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "dose, run",
     [
@@ -2615,6 +2643,7 @@ def test_a_run_on_a_sawtooth_beyond_what_its_argument_resolves_says_so(
 # The run path declined a condition for anything the scan raised but its three
 # refusals, with a line in the debug log: an IndexError inside the scan was a
 # window stepped over and no word of it.
+@pytest.mark.previous_engine
 def test_a_defect_of_the_scan_is_said(tmp_path, monkeypatch, caplog):
     from bngsim import _switch_sensitivity
 
@@ -2635,6 +2664,7 @@ def test_a_defect_of_the_scan_is_said(tmp_path, monkeypatch, caplog):
     assert "IndexError" in said[0] and "max_step" in said[0] and "121.25" in said[0]
 
 
+@pytest.mark.previous_engine
 def test_a_text_the_evaluator_cannot_be_asked_about_is_declined(tmp_path, monkeypatch, caplog):
     """...and that alone: the condition then has the stops it had before
     there was a scan, which is none, and the run is main's."""
@@ -2693,6 +2723,7 @@ def test_a_line_in_time_may_be_written_with_names_that_do_not_move():
     assert _clock_scan._a_line_in_time(phase, {"t0"}) and not _clock_scan._a_line_in_time(phase)
 
 
+@pytest.mark.previous_engine
 def test_a_step_call_of_the_clock_and_a_parameter_is_read_however_coarse(tmp_path):
     """`ceil(t0 + time())` with t0 = 1e12 moves once in 500 instants of a run
     240 long. Without the names it was more than can be read."""
@@ -2759,6 +2790,11 @@ def test_a_remainder_of_a_coarse_line_has_every_wrap(tmp_path, call, run, wraps)
     assert all(np.min(np.abs(stops - drop)) <= reach for drop in drops)
 
 
+@pytest.mark.previous_engine(
+    "if(mod(1000000000.0 + time(), 0.001) < 0.0005, 1, 0)-run0-0.5",
+    "if(mod(1700000000.0 + time(), 0.01) < 0.005, 1, 0)-run1-5.0",
+    "if(mod(100000000000.0 + time(), 0.3) < 0.15, 1, 0)-run3-120.0",
+)
 @pytest.mark.parametrize(
     "dose, run, exact",
     [
@@ -2842,6 +2878,7 @@ def test_a_pulse_in_a_run_a_tenth_long_at_1e11_is_integrated(tmp_path, caplog):
 
 
 # ── Two edges closer than the step resolver's arithmetic tells apart ─────────
+@pytest.mark.previous_engine
 def test_a_pulse_inside_the_step_resolvers_rounding_is_not_its_to_place(tmp_path):
     """`floor(mod(1e12 + time(), 0.3)/0.3 + 0.0005)` is one for 1.5e-4 before
     each wrap. The step resolver reads `(1e12 + time())/0.3` to 5e-4 of a
@@ -2859,6 +2896,7 @@ def test_a_pulse_inside_the_step_resolvers_rounding_is_not_its_to_place(tmp_path
     assert gain == pytest.approx(exact, rel=1e-9)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("law", ["floor(time() - 1000000000.0)", "floor(time() - 300000000.0)"])
 @pytest.mark.parametrize("doubles", [4, 8, 16])
 def test_a_leg_that_begins_a_few_doubles_before_an_edge_has_the_edges_stop(tmp_path, law, doubles):
@@ -2915,6 +2953,7 @@ def _coarse_exact(period: float, t_end: float, scale: float = 100.0) -> float:
     return float(np.sum(scale * np.fmod(1.1e12 + k * u, period) * widths))
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize(
     "dose, t_end, exact",
     [
@@ -2938,6 +2977,7 @@ def test_a_run_on_a_sawtooth_of_a_coarse_line_adds_every_period(tmp_path, dose, 
     )
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("x0", [0.0, 1e4])
 def test_a_run_in_legs_on_a_sawtooth_of_a_coarse_line_adds_every_period(tmp_path, x0):
     """Ten legs of 0.2 fell to 0.22 of the integral; with a second stop to
@@ -2954,6 +2994,7 @@ def test_a_run_in_legs_on_a_sawtooth_of_a_coarse_line_adds_every_period(tmp_path
     assert gain == pytest.approx(_coarse_exact(0.0048828125, 1.2), rel=1e-4, abs=1e-8 * x0 * 6)
 
 
+@pytest.mark.previous_engine
 def test_the_scan_is_not_asked_to_place_a_sawtooth_of_a_coarse_line(tmp_path):
     """`frac`, which no resolver reads: the scan has every wrap of it (below),
     and the run takes none of those for its stops while the line holds each
@@ -2975,6 +3016,12 @@ def test_the_scan_is_not_asked_to_place_a_sawtooth_of_a_coarse_line(tmp_path):
 
 
 # ── ...and what the rounds between took with it ──────────────────────────────
+@pytest.mark.previous_engine(
+    "if(mod(1e15 + time(), 2) < 1, 1, 0)-run3-120.0",
+    "if(frac(1e15 + time()) < 0.5, 1, 0)-run4-12.0",
+    "if(mod(1e12 + time(), 0.00146484375) < 0.0007, 1, 0)-run5-0.0732421875",
+    "if(mod(1e9 + time(), 1e-6) + time() > 100, 1, 0)-run6-140.0",
+)
 @pytest.mark.parametrize(
     "dose, run, exact",
     [
@@ -3092,6 +3139,7 @@ def test_round_of_an_argument_that_is_no_line_past_2_to_the_52_has_every_change(
     _each_is_a_change(tmp_path, call, stops)
 
 
+@pytest.mark.previous_engine("4503599627370497")
 @pytest.mark.parametrize("base", [4503599627370498, 4503599627370497, 6000000000000000])
 def test_a_pulse_of_round_past_2_to_the_52_is_placed_or_refused(tmp_path, base):
     """One more than its base for 0.77 of time. It had no crossing, no stop and

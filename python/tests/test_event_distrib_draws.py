@@ -662,10 +662,10 @@ def test_a_rateof_model_whose_event_draws_runs_and_draws_exactly():
 # reset, as on run()'s loop.
 
 
-def _held_steps(**switches):
+def _steps(switches):
     """y after each of four steps of the clock model, the first from its
     initial state and each later one continuing the last: one firing each."""
-    sim = bngsim.Simulator(_clock_model(), method="ode", **switches)
+    sim = bngsim.Simulator(_clock_model(), method="ode", switches=switches)
     got = [_y(sim.run(start="initial", t_span=(0.0, 1.5), n_points=2))]
     for j in range(1, 4):
         got.append(_y(sim.run(start="live", t_span=(j + 0.5, j + 1.5), n_points=2)))
@@ -683,16 +683,17 @@ def test_a_held_run_draws_what_a_live_run_draws():
             _one_draw_model("distrib_normal(50, 5)"), method="ode", switches="held"
         ).run(start="initial", t_span=(0.0, 2.0), n_points=3, seed=seed)
         held.append(float(_species(r, "y")[-1]))
-        assert held[-1] == _draw("distrib_normal(50, 5)", seed=seed)
+        live = _draw("distrib_normal(50, 5)", kw={"switches": "live"}, seed=seed)
+        assert held[-1] == live
     assert len(set(held)) == 3
 
 
 def test_held_runs_in_steps_draw_what_live_runs_in_steps_draw():
     """Each step continues the stream from the seed the last step left, on
     either engine: four distinct draws, the same on both."""
-    held = _held_steps(switches="held")
+    held = _steps("held")
     assert len(set(held)) == len(held)
-    assert held == _held_steps()
+    assert held == _steps("live")
 
 
 def test_reset_starts_a_held_runs_stream_again():
@@ -716,8 +717,9 @@ def test_a_live_run_continues_the_stream_a_held_run_left():
     bngsim.Simulator(m, method="ode", switches="held").run(
         start="initial", t_span=(0.0, 1.5), n_points=2
     )
-    after_held = _y(bngsim.Simulator(m, method="ode").run(start="live", t_span=(1.5, 2.5)))
-    assert after_held == _held_steps()[1]
+    live = bngsim.Simulator(m, method="ode", switches="live")
+    after_held = _y(live.run(start="live", t_span=(1.5, 2.5)))
+    assert after_held == _steps("live")[1]
 
 
 def test_held_sensitivities_of_a_model_that_draws_are_refused():

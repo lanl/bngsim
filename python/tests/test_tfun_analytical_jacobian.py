@@ -190,6 +190,7 @@ class TestCompiledJacobianReadsTheTable:
         np.testing.assert_allclose(compiled, fd, rtol=1e-6, atol=1e-9)
 
 
+@pytest.mark.previous_engine
 def test_observable_indexed_table_still_declines(tmp_path):
     model = _load(tmp_path, *OBSERVABLE_INDEXED)
     sim = bngsim.Simulator(model, method="ode")

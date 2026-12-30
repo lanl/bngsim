@@ -2,7 +2,7 @@
 
 ``at (time - 1 == 1.3)`` is true at no double: 2.3 - 1 is 1.2999999999999998, and the
 next double gives 1.3000000000000003. The event never fired, and nothing said so. The
-run is refused by name now, as on the default engine. Where a double beside the instant
+run is refused by name now, as on the previous engine. Where a double beside the instant
 satisfies the equality, the event fires at it.
 """
 
@@ -105,9 +105,18 @@ def test_a_dose_on_a_double_beside_the_instant_is_exact():
     assert run.species[-1, 0] == pytest.approx(10 * np.exp(-0.5 * (4 - 6.1 / 8.8)), rel=1e-8)
 
 
-@pytest.mark.parametrize("trigger", ["sqrt(time) == 2", "sqrt(time) == 2 || time > 100"])
+def test_an_equality_of_a_square_root():
+    """It fired no event, though sqrt(4) is 2, and was then refused: SBML writes the root as a
+    power to 1/2, which the schedule did not read as a number."""
+    assert fires("sqrt(time) == 2", 10.0) == 1.0
+
+
+_NOT_PLACED = "sqrt(time)*exp(-time) == 0.2"
+
+
+@pytest.mark.parametrize("trigger", [_NOT_PLACED, f"{_NOT_PLACED} || time > 100"])
 def test_an_equality_the_schedule_has_no_instants_of_is_refused(trigger):
-    """It fired no event, though sqrt(4) is 2."""
+    """It fired no event, though the two are equal twice."""
     model = bngsim.Model.from_antimony_string(f"species n = 0; E: at ({trigger}): n = n + 1;")
     with pytest.raises(bngsim.NotSupportedError, match="cannot place the instants") as refused:
         bngsim.Simulator(model, switches="held")

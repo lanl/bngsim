@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "bngsim/platform_compat.hpp"
 #include "bngsim/utf8.hpp"
 
 #include <cvodes/cvodes.h>
@@ -36,6 +37,17 @@ namespace bngsim {
 inline bool caller_routes_sundials_warnings() {
     const char *own = std::getenv("SUNLOGGER_WARNING_FILENAME");
     return own != nullptr && *own != '\0';
+}
+
+// Send a context's warnings to the null device, unless the caller has said where
+// they go. For a run that restarts CVODE at its model's switches and events: the
+// first step after a restart can be so short that t + h rounds to t, which draws a
+// warning on a run that is right.
+inline void drop_sundials_warnings(SUNContext ctx) {
+    SUNLogger logger = nullptr;
+    if (!caller_routes_sundials_warnings() && SUNContext_GetLogger(ctx, &logger) == SUN_SUCCESS &&
+        logger != nullptr)
+        SUNLogger_SetWarningFilename(logger, null_device);
 }
 
 // Whether the caller asked for everything SUNDIALS says: BNGSIM_LOG_SPENT_BATCHES

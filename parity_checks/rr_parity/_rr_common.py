@@ -354,7 +354,7 @@ def bn_ode(
     rtol: float,
     atol: float,
     force_dense_linear_solver: bool = False,
-    switches: str = "live",
+    switches: str = "held",
 ) -> tuple[np.ndarray, np.ndarray, list[str], dict]:
     """One deterministic bngsim run. Returns (time, values[n_time,n_sp], names, timing).
     ``switches`` is the engine for the model's switches, ``Simulator(switches=...)``

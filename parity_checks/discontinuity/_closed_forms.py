@@ -840,7 +840,7 @@ def coincident_time(interacting: bool, x0: float = 10.0):
     columns exist: each switch adds its own term, so the order of the two does
     not matter. The interacting law's are one-sided: dX/dc1 is 0 from below and
     X*d1 from above. The value here is the one from above, for c1 increasing
-    (the contract's D20). A run may decline the c columns there, as today's
+    (the contract's D20). A run may decline the c columns there, as the previous
     engine does, and an ulp from it."""
 
     def fn(p, t, side):

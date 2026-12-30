@@ -19,7 +19,22 @@ class HeldComparisons;
 struct HeldSolver;
 namespace held {
 class CrossingSides;
-}
+
+// The tolerances of a run. `each_atol` is by species, empty where one serves for all, and is what
+// `tracking` (issue #213) starts from where that is on.
+struct Tolerances {
+    double rtol = 0.0;
+    double atol = 0.0;
+    const std::vector<double> &each_atol;
+    const AtolTracking &tracking;
+
+    // What the solver's error weight holds a species to at the value `x`.
+    double at(std::size_t species, double x) const {
+        return tolerance_unit(tracking, rtol, each_atol.empty() ? atol : each_atol[species],
+                              species, x);
+    }
+};
+} // namespace held
 
 // ─── The held engine (issues #2052, #2055) ──────────────────────────────────
 //
@@ -37,6 +52,9 @@ struct HeldRootRuntime {
         int n_cvode_slots = 1; // 1 for Zero, 2 for cell-bounded [lo, hi]
         double lo = -std::numeric_limits<double>::infinity();
         double hi = std::numeric_limits<double>::infinity();
+        // What the run takes from the residual where it reads it: not 0 on a surface that is read
+        // from a little above 0 (held_lift_surfaces).
+        double lift = 0.0;
     };
     struct EventRootEntry {
         int event_idx = -1;
@@ -193,7 +211,7 @@ struct HeldRootRuntime {
         auto &eval = model.evaluator();
         for (std::size_t r = 0; r < roots.size(); ++r) {
             const RootEntry &re = roots[r];
-            const double u = eval.evaluate(re.residual_id);
+            const double u = eval.evaluate(re.residual_id) - re.lift;
             if (re.n_cvode_slots == 1) {
                 gout[re.cvode_offset] = u;
             } else {
@@ -430,8 +448,8 @@ struct HeldRootRuntime {
 void set_held_branches(NetworkModel &model, std::vector<double> &branches,
                        const std::vector<HeldFlip> &flips);
 double held_branch(const std::vector<double> &branches, int slot);
-void require_finite_on_branches(const NetworkModel &model, const std::vector<HeldFlip> *flipped,
-                                double t, const double *x, const double *f, const double *fs,
+void require_finite_on_branches(NetworkModel &model, const std::vector<HeldFlip> *flipped, double t,
+                                const double *x, const double *f, const double *fs,
                                 const std::vector<std::string> &columns, bool leaving = false);
 int cvode_held_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void *user_data);
 void maybe_refuse_d8_branch(NetworkModel &model, const HeldRootRuntime *rt,
@@ -439,6 +457,14 @@ void maybe_refuse_d8_branch(NetworkModel &model, const HeldRootRuntime *rt,
 void check_departing_instant_d8(NetworkModel &model, const HeldRootRuntime *rt,
                                 const std::vector<double> &branches, double t, const double *x,
                                 const HeldInstant &instant, const HeldClocks *clocks);
+// From here on reads the switches of each surface that `fades` (HeldRoot) from a few times the
+// absolute tolerances above 0, once the residual has been well above that. All that it adds up is
+// the solver's error below it, of either sign, and `S*I/(S + I)` there is as large as rounding
+// makes it. A run that begins small is of a model in small units, and is read at 0 until it has
+// grown.
+void held_lift_surfaces(const HeldSolver &solver, HeldRootRuntime *roots, double t,
+                        const double *x);
+
 double held_eval_root(NetworkModel &model, const HeldRootRuntime *roots, int r, double t,
                       const double *x);
 void held_eval_roots(NetworkModel &model, const HeldRootRuntime *roots, double t, const double *x,
@@ -471,16 +497,14 @@ std::string held_slots_text(const std::vector<int> &slots);
 [[noreturn]] void held_refuse_columns_on_a_slide(double t, const std::vector<int> &slots);
 [[noreturn]] void held_throw_branch_not_unique(double t, const std::vector<int> &slots);
 // The solver's tolerance band on a residual whose partials in the state are `gx`.
-double held_state_tol_g(double rtol, double atol, const std::vector<double> &atol_v,
-                        const double *x, const std::vector<int> &species,
-                        const std::vector<double> &gx);
+double held_state_tol_g(const held::Tolerances &tol, const double *x,
+                        const std::vector<int> &species, const std::vector<double> &gx);
 // How far from its surface a residual can be and be on it to rounding (kHeldOnToRounding), from its
 // gradient in the species and `others`, the size of the terms that read none of them.
 double held_rounding_g(const double *x, const std::vector<int> &species,
                        const std::vector<double> &gx, double others);
 
-double held_root_tol_g(const HeldRoot &root, double rtol, double atol,
-                       const std::vector<double> &atol_v, const double *x,
+double held_root_tol_g(const HeldRoot &root, const held::Tolerances &tol, const double *x,
                        const std::vector<int> &species, const std::vector<double> &gx);
 double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y, double target,
                               double horizon, double rtol, double atol,

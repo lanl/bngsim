@@ -84,6 +84,7 @@ class TestCodegenBackend:
 class TestJacobianStrategy:
     """T0.2 — ``Simulator.jacobian_strategy`` reports the resolved strategy."""
 
+    @pytest.mark.previous_engine
     def test_functional_model_uses_analytical(self):
         # saturation.net has a Functional (saturating) rate law whose Jacobian is
         # symbolically derived. GH #145: the derivation is deferred off the load
@@ -142,6 +143,7 @@ class TestCodegenSetupTime:
         assert sim.codegen_backend == "exprtk"
         assert sim.last_codegen_sec == 0.0
 
+    @pytest.mark.previous_engine
     @under_jit_engine_name
     def test_cc_codegen_records_cold_compile_then_cache_hit(self, monkeypatch, tmp_path):
         # The cc backend compiles native C; a cold compile costs real wall time,

@@ -197,6 +197,7 @@ def test_a_step_on_the_closing_edge_beside_an_event_is_refused():
     _refused(model, ["D"], 958)
 
 
+@pytest.mark.previous_engine
 def test_a_step_on_the_closing_edge_is_refused_with_no_event():
     """Control. The same crossing with the frames on is issue #949's refusal."""
     model = _with_event("closing", 1.1, event=False, extra=" + piecewise(kj, time >= 7, 0)")
@@ -266,6 +267,7 @@ def test_a_singular_edge_on_a_state_crossing_beside_an_event_is_refused(jump, a)
         sim.run(sample_times=STATE_T, rtol=1e-8, atol=1e-10, timeout=120)
 
 
+@pytest.mark.previous_engine("opens-from-0")
 @STATE_CASES
 def test_without_the_event_a_state_crossing_enters_the_frame(jump, a):
     """Control. Against central differences of plain runs in `on`, extrapolated."""
@@ -602,6 +604,7 @@ def test_an_exponent_of_exactly_0_runs_with_no_event(shape):
     np.testing.assert_allclose(got, _expected(shape, 1.0, "on"), rtol=2e-5, atol=2e-7)
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("shape", ["closing", "opening"])
 def test_an_exponent_that_is_a_species_builds(shape):
     """The exponent of a power read from a species: asked for at the run's
@@ -648,6 +651,7 @@ NO_ANALYTIC = COUNTER.replace(
 ).replace("    1 t 2\n", "    1 t 2\n    2 xo 1\n")
 
 
+@pytest.mark.previous_engine
 @pytest.mark.parametrize("params", [["T0"], ["r"]])
 def test_a_counter_under_a_power_with_no_analytic_right_hand_side(tmp_path, params):
     """Control. A ``max()`` in another term leaves the model with no analytic
@@ -746,6 +750,7 @@ CHOSEN = COUNTER.replace("    3 a {a}\n", "    3 a1 {a}\n    9 a2 3.0\n   10 tc 
 )
 
 
+@pytest.mark.previous_engine
 def test_an_exponent_a_condition_chooses_is_asked_branch_by_branch(tmp_path):
     """``a() = if(t < tc, a1, a2)`` has no one value to ask. Each branch has:
     with 3 and 3 nothing is singular and the counter's own column runs, where
@@ -797,6 +802,7 @@ def test_a_pole_on_the_window_s_own_edge_is_refused_in_the_counters_column(
     _refused(_on_a_counter(tmp_path, shape, 0.99), params, 948)
 
 
+@pytest.mark.previous_engine
 def test_a_pole_written_with_a_number_is_held_to_the_same(tmp_path):
     """``(1 - s)^(-0.01)`` with the exponent a number was never asked about,
     and came back 4e-4 off."""
@@ -835,6 +841,7 @@ def _by_plain_runs(model, param, value, h=1e-4):
     return slope
 
 
+@pytest.mark.previous_engine
 def test_a_pole_that_meets_the_gate_at_the_run_s_values_is_refused_there(tmp_path):
     """``(1 - s)^(-0.01)`` under ``t <= off``, with ``off`` a parameter of its
     own. At ``off = on + D = 8`` the pole is on the gate and dX/dT0 came back
@@ -869,6 +876,7 @@ def test_a_pole_the_gate_closes_short_of_is_not_on_an_edge(tmp_path, a):
     )
 
 
+@pytest.mark.previous_engine
 def test_a_pole_gated_under_the_counter_s_other_name_is_refused(tmp_path):
     """The law closes on ``u``, a second observable of the counter species, and
     its power reads ``t``: the same edge, with no one threshold to put into the
@@ -885,6 +893,7 @@ def test_a_pole_gated_under_the_counter_s_other_name_is_refused(tmp_path):
     )
 
 
+@pytest.mark.previous_engine
 def test_a_pole_on_a_gate_that_is_not_solved_for_is_refused(tmp_path):
     """``(8.5 - t - cos(t))^(-0.01)`` under ``t + cos(t) <= 8.5``: the edge has
     no closed form to put into the base, and is taken to be on its zero. The
@@ -896,6 +905,7 @@ def test_a_pole_on_a_gate_that_is_not_solved_for_is_refused(tmp_path):
     _refused(_on_a_counter(tmp_path, "closing", 0.99, text=text), ["T0"], 948)
 
 
+@pytest.mark.previous_engine
 def test_a_pole_on_a_gate_that_reads_a_state_is_refused(tmp_path):
     """The law closes at ``t <= z``, with ``z`` a species that stays at 8,
     which is ``on + D``: the pole is on the gate by the value of a state, and
@@ -1039,6 +1049,7 @@ def test_an_exponent_chosen_among_six_values_runs(tmp_path):
     )
 
 
+@pytest.mark.previous_engine
 def test_the_last_of_six_values_counts_as_each_does(tmp_path):
     """The sixth value of the selection, which the run never takes, at 1.1:
     refused, as with 1.1 in any other. dX/dT0 came back -0.6591 for -0.6620

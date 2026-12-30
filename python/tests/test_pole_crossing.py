@@ -123,6 +123,7 @@ def test_a_run_short_of_the_pole_takes_the_steps_it_took_unwatched(kw):
     np.testing.assert_array_equal(rows["watched"][0], rows["unwatched"][0])
 
 
+@pytest.mark.previous_engine
 def test_unwatched_the_run_steps_across_the_pole_with_no_error():
     # The bug the watch is for: without it the run returns a trajectory past t*.
     r = bngsim.Simulator(_unwatched(_model()), "ode", jacobian="fd").run(
@@ -210,6 +211,7 @@ def test_a_clone_carries_the_guards():
     assert info.value.code == "solver.pole_crossed"
 
 
+@pytest.mark.previous_engine
 def test_a_simulator_reads_the_guards_its_model_has_at_each_run():
     # The engine keeps what it reads of a model's guards from one run to the
     # next; guards set between runs are what the next one reads. Watched only

@@ -1246,8 +1246,8 @@ end reactions
     for c in ev.crossings:
         by_owner.setdefault(sched.by_switch[c.switch_id].owner, []).append(c.time)
 
-    # (t - 3)^0.5 + t - 5 = 0 => t = 4.0
-    assert by_owner["f_pow"] == pytest.approx([4.0], abs=1e-13)
+    # (t - 3)^0.5 + t - 5 = 0 => t = 4.0, and the edge at 3.0 the power is a number from
+    assert sorted(by_owner["f_pow"]) == pytest.approx([3.0, 4.0], abs=1e-13)
     # 1/(t - 5) > 0 flips at pole t = 5.0
     assert by_owner["f_pole1"] == pytest.approx([5.0], abs=1e-14)
     # 1/(t - 5) > 1 flips at pole t = 5.0 and root t = 6.0
@@ -1929,3 +1929,40 @@ def test_reading_a_clocks_schedule_leaves_the_model_as_it_was():
     with pytest.raises(TypeError):
         sched.evaluate(model, 3.0, 9.0, state=[2.0, 0.0], sens_params=1)
     assert {n: core.get_param(n) for n in core.function_names} == before
+
+
+# ── A quadratic in the time, solved about its middle (#2060) ──
+
+_WINDOWS = {
+    "a square": ("((time - t0)/w)^2 < 1", 1.0),
+    "a product": ("(time - t0)*(time - t0) < w*w", 1.0),
+    "a fraction": ("1/(1 + ((time - t0)/w)^2) > 0.5", 1.0),
+    "a pole in the middle": ("1/((time - t0)/w)^2 > 1", 1.0),
+    "an exponential": ("exp(-((time - t0)/w)^2) > 0.5", math.sqrt(math.log(2.0))),
+    "a power": ("(1 + ((time - t0)/w)^2)^(-2) > 0.25", 1.0),
+}
+
+
+@pytest.mark.parametrize("numbers", [False, True], ids=["parameters", "numbers"])
+@pytest.mark.parametrize("w", [1.0, 1e-3, 1e-6, 1e-9])
+@pytest.mark.parametrize("shape", sorted(_WINDOWS))
+def test_a_window_written_as_a_square_is_right_at_any_width(shape, w, numbers):
+    """The two edges are read off the middle of the window. Multiplied out about 0,
+    ``((time - 50.123)/1e-6)^2 < 1`` lost the digits that say how wide it is: 5% of the width at
+    1e-6, and below that the whole window, with no message."""
+    law, half = _WINDOWS[shape]
+    if numbers:
+        law = law.replace("t0", "50.123").replace("w", repr(w))
+    model = bngsim.Model.from_antimony_string(
+        f"species X; X = 0; t0 = 50.123; w = {w!r}\n-> X; piecewise(3, {law}, 0)\n"
+    )
+    columns = None if numbers else ["w", "t0"]
+    sim = bngsim.Simulator(model, method="ode", switches="held", sensitivity_params=columns)
+    result = sim.run(sample_times=[0.0, 50.123, 100.0], rtol=1e-9, atol=1e-11)
+    # The doubles near 50 are 7e-15 apart, so each edge is that far off at the least.
+    np.testing.assert_allclose(
+        result.species[:, 0], [0.0, 3.0 * half * w, 6.0 * half * w], rtol=1e-12, atol=5e-14
+    )
+    if columns:
+        want = [[0.0, 0.0], [3.0 * half, -3.0], [6.0 * half, 0.0]]
+        np.testing.assert_allclose(result.sensitivities[:, 0, :], want, rtol=1e-5, atol=1e-5)

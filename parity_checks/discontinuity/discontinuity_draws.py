@@ -18,7 +18,7 @@ Run ``record`` under the memory watchdog::
         record /tmp/draws/main --set runs1915 --families slide --workers 12
 
 The README's "Judging a change by distributions" says when to read a record
-rather than the nightly's rows, and how #1781's phase 3 is to be judged.
+rather than the nightly's rows, and how a change of the engine is judged.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import argparse
 import ast
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -87,6 +88,10 @@ def _cases(args):
     from _cases import BY_NAME, CASES
 
     names = [n for n in (args.cases or "").split(",") if n]
+    if names == ["table"]:
+        from _cases._flips_input import set_of
+
+        names = [n for n in BY_NAME if set_of(n) == args.set]
     unknown = [n for n in names if n not in BY_NAME]
     if unknown:
         raise SystemExit(f"unknown cases {unknown}; the suite holds {sorted(BY_NAME)}")
@@ -108,6 +113,23 @@ def _indices(text: str | None, n: int) -> list[int]:
     if not (0 <= lo < hi <= n):
         raise SystemExit(f"--draws {text!r} is outside the set's 0:{n}")
     return list(range(lo, hi))
+
+
+def _by_draws(args, rows: dict, n: int) -> list[tuple[dict, list[int], int]]:
+    """The rows to run, each part with its draws and the draws per job: all of
+    ``--draws``, but for ``--cases table`` those the flip table counts. A case
+    it counts few of (``FEW_RUNS``) is a slow one, so its jobs are short."""
+    from _cases._flips_input import FEW_RUNS
+
+    every = _indices(args.draws, n)
+    few = FEW_RUNS if args.cases == "table" else {}
+    parts: dict[int, dict] = {}
+    for rid, row in rows.items():
+        parts.setdefault(few.get(row[0].name, n), {})[rid] = row
+    return [
+        (part, [i for i in every if i < runs], args.chunk if runs == n else 2)
+        for runs, part in sorted(parts.items())
+    ]
 
 
 def cmd_record(args) -> int:
@@ -151,20 +173,21 @@ def cmd_record(args) -> int:
 
         Path(args.dir).mkdir(parents=True, exist_ok=True)
         A.write_coverage(Path(args.dir), cover)
-    out = D.run_record(
-        Path(args.dir),
-        rows,
-        args.set,
-        _indices(args.draws, n),
-        workers=args.workers,
-        chunk=args.chunk,
-        job_gb=args.job_gb,
-        options=options,
-        label=args.label,
-        retry_lost=args.retry_lost,
-        log=lambda msg: print(msg, flush=True),
-    )
-    print(json.dumps(out))
+    for part, indices, chunk in _by_draws(args, rows, n):
+        out = D.run_record(
+            Path(args.dir),
+            part,
+            args.set,
+            indices,
+            workers=args.workers,
+            chunk=chunk,
+            job_gb=args.job_gb,
+            options=options,
+            label=args.label,
+            retry_lost=args.retry_lost,
+            log=lambda msg: print(msg, flush=True),
+        )
+        print(json.dumps(out), flush=True)
     return 0
 
 
@@ -291,10 +314,11 @@ def cmd_flips(args) -> int:
         records[name] = Path(path)
     g = G.generate(records, _all_cases())
     text = G.render(g)
-    print(f"entries by source: {G.tally(g)}")
+    kinds = Counter(why if why in G.I.KINDS else "near miss" for _, _, why in g.entries.values())
+    print(f"entries by kind: {dict(kinds)}")
     for p in g.problems:
         print(f"PROBLEM {p}")
-    diffs = G.check(text)
+    diffs = G.check(g)
     for d in diffs:
         print(f"DIFFERS {d}")
     if args.write:
@@ -342,7 +366,11 @@ def main(argv=None) -> int:
     r.add_argument("dir")
     r.add_argument("--set", required=True, help="a named draw set, or random:SEED:N")
     r.add_argument("--draws", help="A:B, the slice of the set to run (default: all of it)")
-    r.add_argument("--cases", help="comma-separated case names (default: all)")
+    r.add_argument(
+        "--cases",
+        help="comma-separated case names, or 'table': those the flip table measures on this set "
+        "(default: all)",
+    )
     r.add_argument("--families", help="comma-separated families")
     r.add_argument("--points", default="all", help="all, kept, marked, flips or slice")
     r.add_argument("--keys", help="a glob on the point keys")

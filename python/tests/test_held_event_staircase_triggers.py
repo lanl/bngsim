@@ -5,7 +5,7 @@ true at an ordinary instant, but what they compare is flat past it, or jumps ove
 threshold. The time such an event fires at moves with the parameters all the same, and it
 fires once.
 
-The default engine took how the time moves from differences across the step, and weighed each
+The previous engine took how the time moves from differences across the step, and weighed each
 species by the width of its own difference: ``at (floor(X + 2*Y) >= 3)`` gave -5.03 for -5.75
 and -4.57, without a word. The tests of ``engine`` run on both.
 """
@@ -77,7 +77,7 @@ _RISING = [
 @pytest.mark.parametrize("trigger", _FALLING + _RISING)
 def test_the_time_of_an_event_on_a_flat_trigger_moves_as_its_crossing_does(trigger, engine):
     """X = X0*exp(r*t) comes to 3 at ln(3/X0)/r. The held engine gave 0 for how that time moves
-    in all but the first trigger of each list, and its own time as the default engine does."""
+    in all but the first trigger of each list, and its own time as the previous engine does."""
     x0, r = (10.0, -0.2) if trigger in _FALLING else (1.0, 0.2)
     text = (
         f"species X, S; X = {x0}; S = -1; k = 0.2\n"
@@ -470,7 +470,7 @@ def test_the_time_of_an_event_moves_as_the_exact_crossing_does(trigger, engine):
 @_BOTH
 @pytest.mark.parametrize("t0", [0.1, 0.5, 1.0, 1.3, 2.7])
 def test_a_trigger_a_clock_steps_moves_as_the_clock_does(t0, engine):
-    """The event comes as the step does, at T0 + 1. The default engine gave -(T0 + 1)/T0 for
+    """The event comes as the step does, at T0 + 1. The previous engine gave -(T0 + 1)/T0 for
     -1 below T0 = 1, and close to it above (issue #1804)."""
     text = (
         f"species B, C, D; B = 0.5; C = 0; D = 0; kr = 0.1; kd = 0.4; T0 = {t0}\n"
@@ -516,7 +516,7 @@ def test_two_events_that_cross_together_are_told_so(one, other, engine):
 @pytest.mark.parametrize("large", [1.0, 1e2, 1e4, 1e6])
 def test_a_crossing_between_the_stairs_of_a_much_smaller_species(small, large):
     """Y brings the trigger to its threshold while X is between two of its stairs, so only j
-    moves the time. The default engine takes a difference in X over a wider step beside a
+    moves the time. The previous engine takes a difference in X over a wider step beside a
     large Y, which can reach across dozens of stairs, and the two halves of it then agree."""
     for u, k, v, j, n in ((2.2, 0.05, 1.0, 0.5, 2.7), (1.2, 0.07, 1.0, 0.6, 1.9)):
         text = (
@@ -570,7 +570,7 @@ def test_a_trigger_that_steps_with_no_function_in_it(trigger, plain, engine):
 
 @pytest.mark.parametrize("size", [1.0, 1e9, 1e14, 1e15])
 def test_a_step_of_one_beside_a_large_count_is_no_rounding(size):
-    """X = size*exp(k*t) and Y = size*(0.2 + 0.5*t). The default engine took a step of 1 for the
+    """X = size*exp(k*t) and Y = size*(0.2 + 0.5*t). The previous engine took a step of 1 for the
     rounding of a count of 1e14, and gave the time from differences across it."""
     text = (
         f"species X, Y, S; X = {size!r}; Y = {0.2 * size!r}; S = -1; k = 0.3; q = {0.5 * size!r}\n"
@@ -590,7 +590,7 @@ def test_a_step_of_one_beside_a_large_count_is_no_rounding(size):
 @pytest.mark.parametrize(
     "trigger, good_to",
     [
-        # Smooth: the default engine has these from differences, as for `S + R >= n`.
+        # Smooth: the previous engine has these from differences, as for `S + R >= n`.
         ("max(S + R, 0) >= {n}", 2e-3),
         ("abs(S + R) >= {n}", 2e-3),
         ("piecewise(S + R, time > 1, 0) >= {n}", 2e-3),
@@ -624,7 +624,7 @@ def test_a_few_cells_beside_a_great_many_of_another_kind(trigger, good_to, small
 
 @pytest.mark.parametrize("trigger", ["max({}, 0) >= 2e9", "piecewise({}, time > 1, 0) >= 2e9"])
 def test_a_smooth_trigger_in_a_call_moves_its_time_as_it_does_alone(trigger):
-    """The default engine has no need to look for a crossing where only rounding bends it."""
+    """The previous engine has no need to look for a crossing where only rounding bends it."""
     text = (
         "species S, R, T; S = 1e9; R = 1e-3; T = -1; g = 0.2; h = 0.5\n"
         "J0: -> S; g*S\nJ1: -> R; h*R\nE1: at ({}): T = time\n"
@@ -767,7 +767,7 @@ def test_a_small_species_is_not_moved_past_its_own_steps(trigger, moves, large, 
 
 @pytest.mark.parametrize("trigger", ["floor(X) >= 3", "piecewise(1, X >= 3, 0) >= 1"])
 def test_a_step_one_species_alone_comes_to_keeps_its_quotient(trigger):
-    """X is 3 at the crossing whatever the trigger does there, so the default engine has no need
+    """X is 3 at the crossing whatever the trigger does there, so the previous engine has no need
     to look for it again, which would cost a run that fires often several times as much."""
     got, plain = (
         _run(_TWO.format(t), 9.0, params=["k", "j"], ics=["X", "Y"], engine="live")
@@ -780,7 +780,7 @@ def test_a_step_one_species_alone_comes_to_keeps_its_quotient(trigger):
 @pytest.mark.parametrize("trigger", ["floor(X) >= 3", "piecewise(1, X >= 3, 0) >= 1"])
 def test_a_step_is_found_late_in_a_run(trigger, engine):
     """At a time of 1e9 one rounding of the clock takes X past the whole of its difference, and
-    the trigger is flat there. The default engine refused, as if X only touched 3."""
+    the trigger is flat there. The previous engine refused, as if X only touched 3."""
     begin = 1e9
     model = bngsim.Model.from_antimony_string(
         f"species X, S; X = 1; S = -1; k = 0.2; begin = {begin!r}\nJ0: -> X; k*X\n"
@@ -796,7 +796,7 @@ def test_a_step_is_found_late_in_a_run(trigger, engine):
 @pytest.mark.parametrize("trigger, what", [("X + floor(q) >= 4", "q"), ("X + floor(Z) >= 3", "Z")])
 def test_a_value_that_stands_on_a_stair_has_no_derivative_and_the_others_do(trigger, what):
     """q = 2 and Z = 1 stand where their floor steps, and nothing moves them in the run. The
-    default engine gave -625,000 for q. The held engine gives the derivative on the side they
+    previous engine gave -625,000 for q. The held engine gives the derivative on the side they
     are on."""
     text = (
         "species X, Z, S; X = 1; Z = 1; S = -1; k = 0.2; q = 2\nJ0: -> X; k*X\n"
@@ -833,7 +833,7 @@ def test_two_events_that_part_with_a_parameter_are_refused():
 
 @pytest.mark.parametrize("rtol", [1e-4, 1e-7, 1e-10])
 def test_a_step_that_is_not_at_the_crossing_leaves_the_columns_bit_for_bit(rtol):
-    """The default engine looks for the crossing only where the trigger steps at it: a step
+    """The previous engine looks for the crossing only where the trigger steps at it: a step
     elsewhere costs a trigger none of its own derivative."""
     got = [
         _run(_TWO.format(t), 9.0, params=["k", "j"], ics=["X", "Y"], rtol=rtol, engine="live")

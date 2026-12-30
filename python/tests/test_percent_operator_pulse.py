@@ -98,6 +98,7 @@ def test_a_sensitivity_run_on_the_clock_does_not_step_over_the_pulse(tmp_path):
     assert dy == pytest.approx(10 * np.exp(-1), rel=1e-4)
 
 
+@pytest.mark.previous_engine
 def test_a_sensitivity_run_on_a_counter_is_refused_as_the_call_is(tmp_path):
     """Off the clock the pulse is a step over state on the difference quotient,
     which ``mod()``'s spelling is refused for too."""
@@ -187,6 +188,7 @@ def test_a_derived_threshold_written_with_the_operator_is_still_placed(tmp_path,
     assert float(np.asarray(run.species)[-1, 1]) == pytest.approx(10 * (1 - np.exp(-1)), rel=1e-5)
 
 
+@pytest.mark.previous_engine
 def test_a_derived_rate_constant_written_with_the_operator_is_refused_as_the_call_is(tmp_path):
     """``kd = n % 3`` jumps in n, and the difference quotient over n reads across
     the jump: refused, as ``mod(n, 3)`` is, where it was a CVODE failure."""
