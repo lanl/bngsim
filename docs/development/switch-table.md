@@ -472,8 +472,8 @@ derived parameters and observables followed:
 - `state`: any other species, or a name the model does not declare
   (`table.unresolved` lists those).
 
-Time is `time()`. A bare `time` is no name the model declares, so it is read as
-state and listed in `table.unresolved`.
+Time is `time()`. A bare `time` is read as `time()` too, as the engine reads it,
+unless the model declares a symbol of that name, which the bare word then is.
 
 **A counter clock** is a species made at a constant rate and changed otherwise
 only by events: no reaction consumes it, and every reaction that makes it has a
