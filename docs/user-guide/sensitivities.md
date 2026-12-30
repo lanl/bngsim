@@ -879,7 +879,7 @@ column that moves by much more than the tolerance is suspect.
   `(thr - X)/(abs(thr - X) + 1e-9)`. Write it as an `if()`.
 - A rate law that reads `time` far from 0 carries the clock's rounding error, and its
   columns enlarge it. See [A run that starts far from t =
-  0](solvers.md#a-run-that-starts-far-from-t-0).
+  0](solvers.md#a-run-that-starts-far-from-t--0).
 
 ## The fallback difference quotient
 

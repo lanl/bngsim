@@ -158,8 +158,8 @@ def test_ssa_propensities_compile_once(mir, monkeypatch):
 
 @pytest.mark.parametrize("num_processors", [1, 4])
 def test_shared_builds_give_the_same_numbers_as_own_ones(mir, monkeypatch, num_processors):
-    """BNGSIM_MIR_CACHE_MB=0 turns the cache off, so each row compiles its own
-    module, as on main. The rows' numbers are the same to the bit."""
+    """BNGSIM_MIR_CACHE_MB=0 turns the cache off, so each worker compiles its own
+    module, which it keeps for its rows. The rows' numbers are the same to the bit."""
     model = _chain(31)
     shared = bngsim.Simulator(model, method="ode", codegen=True).run_batch(
         T_SPAN, N_POINTS, params=_points(8), num_processors=num_processors
@@ -169,7 +169,7 @@ def test_shared_builds_give_the_same_numbers_as_own_ones(mir, monkeypatch, num_p
     own = bngsim.Simulator(model, method="ode", codegen=True).run_batch(
         T_SPAN, N_POINTS, params=_points(8), num_processors=num_processors
     )
-    assert _compiles() - before == 8
+    assert 1 <= _compiles() - before <= num_processors
     for a, b in zip(shared, own, strict=True):
         assert np.array_equal(a.species, b.species)
         assert np.array_equal(a.observables, b.observables)
@@ -206,15 +206,20 @@ def test_the_cache_keeps_the_most_recently_used_unused_modules(mir, monkeypatch)
 
 
 def test_the_newest_unused_module_is_kept_whatever_its_size(mir, monkeypatch):
-    """So that a batch of a model bigger than the budget, with no simulator
-    holding its module between rows, still compiles once."""
+    """So that a model bigger than the budget, run again after its simulator is
+    gone, still compiles once."""
     monkeypatch.setenv("BNGSIM_MIR_CACHE_MB", "0.000001")
     sim = bngsim.Simulator(_chain(30), method="ode", codegen=True)
     before = _compiles()
     sim.run_batch(T_SPAN, N_POINTS, params=_points(5))
     assert _compiles() - before == 1
+    model = sim._model
+    del sim
+    gc.collect()
     info = core._mir_jit_cache_info()
     assert info["unused"] == 1 and info["unused_bytes"] > info["budget_bytes"]
+    bngsim.Simulator(model, method="ode", codegen=True).run(T_SPAN, N_POINTS, start="initial")
+    assert _compiles() - before == 1
 
 
 def test_a_module_in_use_stays_and_stays_shared(mir, monkeypatch):
