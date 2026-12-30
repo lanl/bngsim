@@ -313,10 +313,11 @@ class TestTheKeyword:
         assert not np.array_equal(found["amd"], found["colamd"])
         _assert_same_answer(found["amd"], found["colamd"])
 
-    def test_the_held_engine_factors_in_it(self):
+    @pytest.mark.parametrize("switches", ["held", "live"])
+    def test_each_engine_factors_in_it(self, switches):
         out = {}
         for name in ("amd", "colamd"):
-            species, ran = _species(_sim(name, switches="held"))
+            species, ran = _species(_sim(name, switches=switches))
             assert ran == name
             out[name] = species
         assert not np.array_equal(out["amd"], out["colamd"])
@@ -325,10 +326,11 @@ class TestTheKeyword:
     def test_a_run_on_a_kept_solver_reports_that_solvers_ordering(self, monkeypatch):
         """The variable is read when a solver is made. Changed after, with a run
         between that makes a solver of its own, the next run on the kept one is
-        still AMD's and says so."""
-        amd = _species(_sim("amd"))[0]
-        colamd = _species(_sim("colamd"))[0]
-        sim = _sim(None)
+        still AMD's and says so. The engine that reads each switch live is the
+        one with a run that makes a solver of its own (BNGSIM_NO_WARM_CVODE)."""
+        amd = _species(_sim("amd", switches="live"))[0]
+        colamd = _species(_sim("colamd", switches="live"))[0]
+        sim = _sim(None, switches="live")
         first, ran = _species(sim)
         assert ran == "amd" and np.array_equal(first, amd)
         monkeypatch.setenv("BNGSIM_KLU_ORDERING", "colamd")
@@ -341,6 +343,21 @@ class TestTheKeyword:
         kept, ran = _species(sim)
         assert np.array_equal(kept, amd)
         assert ran == "amd"
+
+    def test_the_default_engine_keeps_its_solver_and_reports_its_ordering(self, monkeypatch):
+        """The default engine keeps one solver for every run of a Simulator, so
+        the variable changed after the first run changes neither the factor nor
+        what the next run reports."""
+        amd = _species(_sim("amd"))[0]
+        sim = _sim(None)
+        first, ran = _species(sim)
+        assert ran == "amd" and np.array_equal(first, amd)
+        monkeypatch.setenv("BNGSIM_KLU_ORDERING", "colamd")
+        sim._model.reset()
+        kept, ran = _species(sim)
+        assert ran == "amd" and np.array_equal(kept, amd)
+        fresh, ran = _species(_sim(None))
+        assert ran == "colamd" and not np.array_equal(fresh, amd)
 
     def test_a_solve_that_makes_no_march_is_not_failed_for_its_report(self, monkeypatch):
         """A burst-free Newton solve makes no KLU solver and never read the
@@ -371,10 +388,11 @@ class TestTheKeyword:
         assert _ran(again) == "colamd"
         assert not [n for n in again.notices if n["code"] == "rerun.different_backend"]
 
-    def test_the_held_engines_steady_state_factors_in_it(self):
+    @pytest.mark.parametrize("switches", ["held", "live"])
+    def test_each_engines_steady_state_factors_in_it(self, switches):
         found = {}
         for name in ("amd", "colamd"):
-            sim = _sim(name, force_sparse_linear_solver=False, switches="held")
+            sim = _sim(name, force_sparse_linear_solver=False, switches=switches)
             ss = sim.steady_state(method="integration", tol=1e-9, max_time=1e6)
             assert ss.converged
             assert (ss.linear_solver, ss.klu_ordering) == ("klu", name)
