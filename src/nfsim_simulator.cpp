@@ -962,9 +962,19 @@ struct NfsimSimulator::Impl {
         std::optional<TempXmlGuard> seed_round_guard;
         std::filesystem::path xml_to_load = xml_file;
         std::unordered_map<std::string, double> resolved_param_values;
+        // The file's own numbers, where the full values stand in for them: a
+        // seed amount that is a whole count there was not rounded by anyone.
+        std::unordered_map<std::string, double> written_param_values;
+        bool full_values_loaded = false;
         if (resolved) {
             resolved_param_values = std::move(*resolved);
             if (param_overrides.empty()) {
+                full_values_loaded = true;
+                for (const auto &p : param_table.params) {
+                    if (p.has_value) {
+                        written_param_values[p.name] = p.xml_value;
+                    }
+                }
                 xml_to_load = full_values_copy(xml_file, resolved_param_values);
             } else {
                 temp_guard.emplace(
@@ -986,7 +996,7 @@ struct NfsimSimulator::Impl {
         rounded_seeds.clear();
         if (auto rounded = bngsim::seedround::write_seed_rounded_xml(
                 xml_to_load.string(), resolved_param_values, species_amounts, &applied,
-                &rounded_seeds)) {
+                &rounded_seeds, full_values_loaded ? &written_param_values : nullptr)) {
             seed_round_guard.emplace(*rounded);
             xml_to_load = seed_round_guard->path();
         }

@@ -298,6 +298,48 @@ static int test_an_unquoted_amount_and_a_species_elsewhere() {
     return 0;
 }
 
+// A seed amount worked out in full where the file has its eight digits: one
+// that is a whole count in the file was not rounded by anyone.
+static int test_a_whole_count_in_the_file_is_not_a_rounded_seed() {
+    std::string xml = std::string(XML_HEAD) + "    <Parameter id=\"A0\" value=\"57\"/>\n" +
+                      "    <Parameter id=\"B0\" value=\"56.5\"/>\n" +
+                      "    <Parameter id=\"C0\" value=\"58\"/>\n" + XML_MID +
+                      "    <Species id=\"S1\" concentration=\"A0\" name=\"A\"/>\n" +
+                      "    <Species id=\"S2\" concentration=\" B0 \" name=\"B\"/>\n" +
+                      "    <Species id=\"S3\" concentration=\"C0\" name=\"C\"/>\n" + XML_TAIL;
+    auto in = write_temp(xml);
+    // In full: 0.57*100, 56.5 itself, and one that rounds to another count
+    // than the file's.
+    const std::unordered_map<std::string, double> full = {
+        {"A0", 0.57 * 100}, {"B0", 56.5}, {"C0", 57.25}};
+    const std::unordered_map<std::string, double> written = {
+        {"A0", 57.0}, {"B0", 56.5}, {"C0", 58.0}};
+    CHECK(0.57 * 100 != 57.0);
+
+    std::vector<seedround::RoundedSeed> rounded;
+    auto out = seedround::write_seed_rounded_xml(in.string(), full, {}, nullptr, &rounded, &written);
+    CHECK(out.has_value());
+    const std::string body = read_file(*out);
+    // Each is written as its count, the file's count among them...
+    CHECK(body.find("id=\"S1\" concentration=\"57\"") != std::string::npos);
+    CHECK(body.find("id=\"S2\" concentration=\"57\"") != std::string::npos);
+    CHECK(body.find("id=\"S3\" concentration=\"57\"") != std::string::npos);
+    // ...and only the two the file does not hold as that count are reported.
+    CHECK(rounded.size() == 2);
+    CHECK(rounded[0].id == "S2" && rounded[0].amount == 56.5 && rounded[0].count == 57);
+    CHECK(rounded[1].id == "S3" && rounded[1].amount == 57.25 && rounded[1].count == 57);
+    std::filesystem::remove(*out);
+
+    // Without the file's numbers, as with a parameter the caller set: all three.
+    rounded.clear();
+    auto plain = seedround::write_seed_rounded_xml(in.string(), full, {}, nullptr, &rounded);
+    CHECK(plain.has_value());
+    CHECK(rounded.size() == 3 && rounded[0].id == "S1" && rounded[0].count == 57);
+    std::filesystem::remove(*plain);
+    std::filesystem::remove(in);
+    return 0;
+}
+
 int main() {
     std::cout << "Running seed-count rounding tests (GH #51)\n";
     RUN_TEST(test_round_half_up_count_matrix);
@@ -310,6 +352,7 @@ int main() {
     RUN_TEST(test_rounded_seeds_are_reported);
     RUN_TEST(test_tags_are_found_wherever_the_line_breaks_fall);
     RUN_TEST(test_an_unquoted_amount_and_a_species_elsewhere);
+    RUN_TEST(test_a_whole_count_in_the_file_is_not_a_rounded_seed);
     std::cout << "\n" << tests_passed << "/" << tests_run << " tests passed\n";
     return (tests_passed == tests_run) ? 0 : 1;
 }

@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 import os
 import tempfile
+import warnings
 from pathlib import Path
 
 import bngsim
@@ -345,3 +346,78 @@ def test_a_load_nfsim_refuses_names_the_file_it_was_given(tmp_path):
         session.initialize(seed=1)
     assert "bngsim_paramxml" not in str(refused.value)
     assert f"reading xml file ({xml})" in str(refused.value)
+
+
+def _seeded_by_a_product(tmp_path: Path, value: str) -> Path:
+    """``xml_digits`` seeded with ``A0 f*N``, f 0.57 and N 100, written *value*."""
+    text = (DATA / "xml_digits.xml").read_text()
+    rate = '<Parameter id="k" type="Constant" value="0.1" expr="0.1"/>'
+    assert text.count(rate) == 1
+    text = text.replace(
+        rate,
+        rate
+        + '\n      <Parameter id="f" type="Constant" value="0.57" expr="0.57"/>'
+        + '\n      <Parameter id="N" type="Constant" value="100" expr="100"/>'
+        + f'\n      <Parameter id="A0" type="ConstantExpression" value="{value}" expr="f*N"/>',
+    )
+    assert text.count('concentration="1000"') == 1
+    xml = tmp_path / "xml_digits.xml"
+    xml.write_text(text.replace('concentration="1000"', 'concentration="A0"'))
+    return xml
+
+
+def _started(xml: Path, before=None) -> tuple[float, float, list[str]]:
+    """A session's A0, its first count and what it said of rounded seeds."""
+    session = bngsim.NfsimSession(str(xml))
+    try:
+        if before is not None:
+            before(session)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            session.initialize(seed=1)
+        counts = dict(
+            zip(session.get_observable_names(), session.get_observable_values(), strict=True)
+        )
+        said = [
+            str(w.message) for w in caught if issubclass(w.category, bngsim.SsaRoundingWarning)
+        ]
+        return session.get_parameter("A0"), float(counts["Au"]), said
+    finally:
+        session.destroy()
+
+
+def test_a_seed_amount_that_is_a_whole_count_in_the_file_is_not_called_rounded(tmp_path):
+    """``0.57*100`` is 56.99999999999999 and the file has 57: NFsim on its own
+    reads 57, so nothing was rounded and nothing starts a molecule apart."""
+    assert 0.57 * 100 != 57
+    a0, count, said = _started(_seeded_by_a_product(tmp_path, "57"))
+    assert a0 == 0.57 * 100
+    assert count == 57.0
+    assert said == []
+
+
+def test_a_seed_amount_that_is_not_whole_in_the_file_is_still_called_rounded(tmp_path):
+    """The file's own 56.5 is what NFsim alone would truncate to 56."""
+    xml = _seeded_by_a_product(tmp_path, "57")
+    text = xml.read_text()
+    for old, new in (
+        ('value="0.57" expr="0.57"', 'value="0.25" expr="0.25"'),
+        ('value="100" expr="100"', 'value="226" expr="226"'),
+        ('value="57" expr="f*N"', 'value="56.5" expr="f*N"'),
+    ):
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    xml.write_text(text)
+    a0, count, said = _started(xml)
+    assert a0 == 56.5
+    assert count == 57.0
+    assert len(said) == 1 and "one molecule lower" in said[0] and "at 56" in said[0]
+
+
+def test_a_seed_amount_the_caller_moved_off_a_whole_count_is_still_called_rounded(tmp_path):
+    """With a parameter set, the amount is the caller's and not the file's."""
+    xml = _seeded_by_a_product(tmp_path, "57")
+    a0, count, said = _started(xml, before=lambda s: s.set_param("N", 99))
+    assert a0 == 0.57 * 99
+    assert count == 56.0
+    assert len(said) == 1 and f"{0.57 * 99!r} -> 56" in said[0]
