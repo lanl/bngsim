@@ -1614,7 +1614,7 @@ def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
     read = _read_by_rates(
         text, {**function_text, **derived_text, **dict(functions), **dict(params)}
     )
-    return HeldModel(
+    held = HeldModel(
         model,
         held_core,
         table,
@@ -1629,3 +1629,8 @@ def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
         first,
         edges,
     )
+    # A clone's copy is made anew where its parent has none: one analysis for all of them.
+    held.model._output_sens_family = model._output_sens_family
+    if functions or params:
+        held.model._output_sens_texts = (tuple(functions), tuple(params))
+    return held
