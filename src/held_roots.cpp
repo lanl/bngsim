@@ -761,9 +761,10 @@ class RestOnSurface {
         std::vector<double> own_off;
         std::vector<double> far_off;
         if (step != 0.0) {
-            const std::vector<double> x_on = moved_onto(norm2);
-            own_on = flow(x_on.data(), false);
-            far_on = flow(x_on.data(), true);
+            const int side = held_branch_side(*root_, branches_);
+            const bool gone = all_but_gone(side) && all_but_gone(-side);
+            own_on = flow((gone ? shrunk(side) : moved_onto(norm2)).data(), false);
+            far_on = flow((gone ? shrunk(-side) : moved_onto(norm2)).data(), true);
             if (!held::all_finite(own_on) || !held::all_finite(far_on)) {
                 const std::vector<double> x_off = moved_by(step);
                 own_off = flow(x_off.data(), false);
@@ -799,6 +800,28 @@ class RestOnSurface {
                 break;
             way -= g / norm2;
             x = moved_by(way);
+        }
+        return x;
+    }
+
+    // Whether all that the residual reads is 0 as far as the tolerances tell, and the surface
+    // goes through 0: `S + I > 0` once both have died out. What is left of S and I is then the
+    // solver's error, of either sign, and `S*I/(S + I)` there is as large as rounding makes it.
+    bool all_but_gone(int side) const {
+        double parts = 0.0;
+        for (std::size_t k = 0; k < sp_.size(); ++k)
+            parts += std::fabs(gx_[k] * x_[static_cast<std::size_t>(sp_[k])]);
+        return parts <= band_ &&
+               side * held_eval_root(model_, roots_, r_, t_, shrunk(side).data()) > 0.0;
+    }
+
+    // The state with what the residual reads a millionth as large, and with the signs that put
+    // it on `side`.
+    std::vector<double> shrunk(int side) const {
+        std::vector<double> x(x_, x_ + n_);
+        for (std::size_t k = 0; k < sp_.size(); ++k) {
+            double &at = x[static_cast<std::size_t>(sp_[k])];
+            at = std::copysign(1e-6 * at, side * gx_[k]);
         }
         return x;
     }

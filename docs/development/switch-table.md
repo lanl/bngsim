@@ -522,6 +522,12 @@ side is taken. Each is a jump (see "What reads it" above), as `sgn(X - c)`
 is, so a run stops at the surface and starts again past it, and does not
 evaluate it there.
 
+The marks do not say whether the branch has a limit on its surface. `table.quiet`
+does: by switch and side, it lists the parts of the branch that go to 0 there or stay
+bounded, where every mark of the side on the surface is in one
+([held branches](held-branches.md#contract-d8)). `if(X > 0, X*log(X), 0)` is marked, and
+quiet.
+
 **Past the surface** (`on_surface` false), the reading is loose, since a wrong
 mark costs only a check. The argument need be 0 on only one part of the
 surface, every factor is read as finite, and a pole is read as a 0. So a branch

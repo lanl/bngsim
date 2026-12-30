@@ -1002,7 +1002,7 @@ the narrower classes below (D12).
 | an event whose whole trigger is an equality of the time that no double near its instant satisfies: `at (time - 1 == 1.3)`, since 2.3 - 1 is 1.2999999999999998 (*added 2026-12-29, #2060*) | owed | `SimulationError` (`run.failed`) at the instant, naming the event and what to write instead, as on today's engine | G7 | none; `python/tests/test_held_equality_of_time.py` |
 | chattering or Zeno behavior | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface, or at rtol 1e-12 a's and b's columns refused by parameters: #2057) |
 | two switches located together whose joint classification has more than one solution | owed (D16) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (today it chatters to its budget, or returns one answer with no warning: #2055) |
-| a branch that is not finite on its own surface, where a run arrives at it (a log, or a division by what vanishes there), or that has no finite integral from it, where a run leaves it (`1/X`) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
+| a branch that is not finite on its own surface and has no limit there, where a run arrives at it (`ln(X)`, or `1/X`; `X·ln(X)` goes to 0), or that has no finite integral from it, where a run leaves it (`1/X`) | owed (D8) | a `SimulationError` with the code `solver.branch_not_finite`, naming the switch | G1 | `log_surface` (its plain runs return a value today) |
 | a column that is not finite, because a crossing sets a branch whose derivative in the parameter is infinite: `if(time() > c, k1·sqrt(p), 0)` at p = 0, whose column of p is infinite from c on | owed | a `SimulationError` with the code `solver.branch_not_finite`, naming the column, the switch and the species | G1 | none yet in the suite; the held engine's tests hold it (#2052). Today's engine fails with `solver.failed` |
 | a column whose crossing time's derivative evaluates to a value that is not finite, though the derivative exists: `t0 + d·x^hh` at x = 0, whose derivative in hh, `x^hh·ln(x)`, evaluates to NaN where the true one is 0 | permitted | `SensitivityRefusedForParametersError` (`sens.refused_for_parameters`) | G5 | none; one network in the local corpus (#2052). Today's engine returns the right 0 |
 | a switch a path cannot follow | owed | that path's refusal (D9) | G12 | `diffrax_state` (the JAX path's `UsageError`, `usage.method_unsupported`, which it gives today) |
@@ -1358,6 +1358,16 @@ itself and the solver goes on from there. The columns are read so too. A branch
 with no finite integral, and one a run arrives at, is refused by name as above. So is
 one that is too steep for what it adds up to to be worked out closely: for that law of
 drug release, a shape b under about 0.1, or under 0.2 to 0.3 in a run with columns.
+
+*Also added 2026-12-29 (#2060):* a branch can be 0/0 on its own surface as it is written
+and have a limit there. In `if(N > 0, b*S*I/N, 0)`, the usual guard of an epidemic model,
+N is a sum that S and I are part of, so the rate goes to 0 with N. `S*ln(K/S)` goes to 0
+with S in the same way. The engine finds the parts of the branch that go to 0 at the
+surface from the expression alone. It reads each of them as 0 on the surface and past it.
+A part that only stays bounded is left as it is written: `b*I/N`, in a function that a
+rate multiplies by S. The species that the guard adds up are taken not to be below 0, and
+the parameters that weigh them to be above 0. A branch that has no limit at its surface
+(`1/N`, `ln(N)`) is refused by name as above.
 
 Phase 3.4 (#2051) builds this in the held copy, `bngsim._held`
 ([held branches](held-branches.md)). A projection moves each quantity the

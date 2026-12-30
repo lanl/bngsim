@@ -49,9 +49,14 @@ operation the table marks on that side (``sqrt``, a power that is not whole,
 branch's own side, never a NaN of an ulp. A model whose marked residual is not
 affine so has no held copy (:class:`HeldCopyError`).
 
+A branch not finite on the surface itself is read so too where what makes it so
+is in parts of it that go to 0 there (``S*I/N`` where ``N > 0`` and N holds S
+and I, ``X*log(X)``): each such part reads 0. A part that only stays bounded
+(``I/N``) is left as written (:mod:`bngsim._surface_limits`).
+
 Refused by name, as ``SimulationError`` with the code
-``solver.branch_not_finite`` (:meth:`HeldModel.check`): a branch marked not
-finite on the surface itself (``log(X)`` at X = 0), once the state is on or
+``solver.branch_not_finite`` (:meth:`HeldModel.check`): any other branch marked
+not finite on the surface itself (``log(X)`` at X = 0), once the state is on or
 past its surface with the branch held; and a branch read at its surface whose
 value is not finite there either (``(X - c)^p`` with ``p`` below 0, which the
 table marks only past its surface, a power a parameter sets being read as one
@@ -86,6 +91,7 @@ from ._expr_tree import (
     to_exprtk,
 )
 from ._expr_tree import with_children as _with_children
+from ._surface_limits import QuietParts
 from ._switch_table import (
     ModelText,
     Switch,
@@ -307,6 +313,12 @@ def _iff(cond: Node, then: Node, otherwise: Node) -> Node:
     return If(cond, then, otherwise)
 
 
+def _at_or_past(side: int, g: Node) -> Node:
+    """The test that the state is on the surface ``g = 0`` or past ``side``'s
+    part of it."""
+    return Compare("<=" if side == 0 else ">=", g, _ZERO)
+
+
 def _past(holds: str, side: int, g: Node) -> Node:
     """The test that the state is past ``side``'s part of a switch that holds
     on side 0 where ``g`` ``holds`` 0."""
@@ -350,6 +362,10 @@ class _Build:
     past_marks: dict[int, set[int]] = field(default_factory=dict)
     # ...and the operations each marked side feeds, as written.
     past_texts: dict[tuple[int, int], set[str]] = field(default_factory=dict)
+    # ...and the held node of each part of a branch that goes to 0 on the
+    # surface or stays bounded there (SwitchTable.quiet), by id, with its text
+    # as written, which its slots change.
+    written: dict[int, tuple[Node, str]] = field(default_factory=dict)
     held_g: dict[int, Node] = field(default_factory=dict)
     held_probe: dict[int, Node] = field(default_factory=dict)
     trees: dict[str, Node] = field(default_factory=dict)
@@ -431,7 +447,15 @@ class _Build:
                     j = next(j for j in range(len(anc) - 1, -1, -1) if anc[j] is d)
                     deciding.setdefault(s.path[:j], []).append((s, pol))
 
+        quiet = {text for q in self.table.quiet.values() for text in q.zero | q.bounded}
+
         def visit(node: Node, path: tuple[int, ...], kids: list[Node], _anc) -> Node:
+            out = held(node, path, kids)
+            if quiet and (text := to_exprtk(node)) in quiet:
+                self.written[id(out)] = (out, text)
+            return out
+
+        def held(node: Node, path: tuple[int, ...], kids: list[Node]) -> Node:
             here = sorted(by_path.get(path, ()), key=lambda s: s.part)
             out = _with_children(node, kids)
             truth = None
@@ -594,28 +618,46 @@ class _Build:
                 continue
             for side in sorted(marked):
                 takes_then = (side == 0) == (pol > 0)
+                quiet = self.table.quiet.get((s.id, side))
+                past = _past(s.holds, side, g) if quiet is None else _at_or_past(side, g)
                 if takes_then:
-                    then = _iff(_past(s.holds, side, g), self._put(s, (side,), then, g), then)
+                    then = _iff(past, self._put(s, (side,), then, g, quiet), then)
                 else:
-                    otherwise = _iff(
-                        _past(s.holds, side, g), self._put(s, (side,), otherwise, g), otherwise
-                    )
+                    otherwise = _iff(past, self._put(s, (side,), otherwise, g, quiet), otherwise)
         return If(cond, then, otherwise)
 
     def _clamped(self, s: Switch, side: int, value: Node, g: Node) -> Node:
         return _iff(_past(s.holds, side, g), self._put(s, (side,), value, g), value)
 
-    def _put(self, s: Switch, sides: tuple[int, ...], arm: Node, g: Node) -> Node:
+    def _put(
+        self,
+        s: Switch,
+        sides: tuple[int, ...],
+        arm: Node,
+        g: Node,
+        quiet: QuietParts | None = None,
+    ) -> Node:
         """``arm``, switch ``s``'s branch on ``sides``, read on its surface:
         the quantities ``g`` reads put where ``g`` is 0 (:meth:`_solve`). The
         operations the table marks on those sides are read at the edge of
         their domain there, which is the value the branch approaches on its
         own side: the surface is put only to rounding, and ``sqrt`` of an ulp
-        below 0 is no number."""
+        below 0 is no number.
+
+        The branch's ``quiet`` parts, not finite on the surface as written,
+        read their limit there, 0, or, for one that is only bounded, are left
+        as written. Then a residual that cannot be solved leaves the rest as it
+        is."""
         texts: set[str] = set()
         for side in sides:
             texts |= self.past_texts.get((s.id, side), set())
-        out = self._substitute(s, arm, self._solve(s, g), texts, g)
+        try:
+            values = self._solve(s, g)
+        except HeldCopyError:
+            if quiet is None:
+                raise
+            values = {}
+        out = self._substitute(s, arm, values, texts, g, quiet)
         if len(to_exprtk(out)) > _MAX_PUT_TEXT:
             raise HeldCopyError(
                 f"switch {s.id}'s branch on its surface ({to_exprtk(s.node)!r} in "
@@ -728,13 +770,15 @@ class _Build:
         values: dict[tuple, Node],
         texts: AbstractSet[str] = frozenset(),
         g: Node | None = None,
+        quiet: QuietParts | None = None,
     ) -> Node:
         """``arm`` with each quantity in ``values`` put at its value: in it,
         and in every function it reads that reads one, put in whole. For an
         observable of one species, every observable of that species moves
         with it. An operation written as one of ``texts`` has its argument
         held in its domain (:func:`_in_domain`). Where the arm holds ``g``
-        itself, which ``values`` make 0, it reads 0."""
+        itself, which ``values`` make 0, it reads 0; so does a part of
+        ``quiet`` that goes to 0. One that is only bounded stays as written."""
         shifts: dict[str, list[Node]] = {}
         for leaf, value in values.items():
             if leaf[0] != "name" or leaf[1] not in self.observables:
@@ -760,12 +804,21 @@ class _Build:
                 total = Arith("+", total, part)
             moved[o] = total
         reads = self._reading(frozenset(values), frozenset(moved))
+        if quiet is not None:
+            reads |= quiet.opened
         memo: dict[str, Node] = {}
 
         def put(tree: Node, opening: frozenset[str]) -> Node:
             def visit(n: Node, _p, kids: list[Node], _a) -> Node:
                 if n == g:
                     return _ZERO
+                if quiet is not None:
+                    _, text = self.written.get(id(n), (n, None))
+                    text = to_exprtk(n) if text is None else text
+                    if text in quiet.zero:
+                        return _ZERO
+                    if text in quiet.bounded:
+                        return n
                 if isinstance(n, Time) and ("time",) in values:
                     return values[("time",)]
                 if _is_name(n):
@@ -1413,6 +1466,43 @@ def _refuse_names(
             )
 
 
+def _refusals(
+    table: SwitchTable, build: _Build, index: Mapping[int, int], probes: list[str]
+) -> list[Refusal]:
+    """The refusals: a branch not finite on its surface, held there; and a
+    branch read at its surface past it, or by its limits (``table.quiet``),
+    where that is not finite either. ``index`` has each switch's slot, and each
+    residual read is added to ``probes``."""
+    out: list[Refusal] = []
+    residual_probe: dict[int, int] = {}
+    seen: set[tuple[int, int, bool]] = set()
+    for m in table.marks:
+        if m.switch not in index:
+            continue
+        on_surface = m.on_surface and (m.switch, m.side) not in table.quiet
+        if not on_surface and m.side not in build.past_marks.get(m.switch, ()):
+            continue
+        if (m.switch, m.side, on_surface) in seen:
+            continue
+        seen.add((m.switch, m.side, on_surface))
+        if m.switch not in residual_probe:
+            residual_probe[m.switch] = len(probes)
+            probes.append(to_exprtk(table[m.switch].residual))
+        out.append(
+            Refusal(
+                m.switch,
+                m.side,
+                index[m.switch],
+                residual_probe[m.switch],
+                m.owner,
+                m.text,
+                on_surface=on_surface,
+                holds=table[m.switch].holds,
+            )
+        )
+    return out
+
+
 def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
     """The held copy of a loaded :class:`bngsim.Model`. Raises
     :class:`HeldCopyError` where a D8 branch cannot be put on its surface.
@@ -1447,7 +1537,10 @@ def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
     first = build.give_slots(held_switches, by_owner, taken)
     slots = list(build.slots.values())
     # A side refused on its surface is never read past it: no clamp.
-    refused = {(m.switch, m.side) for m in table.marks if m.on_surface}
+    refused = {(m.switch, m.side) for m in table.marks if m.on_surface} - set(table.quiet)
+    for k, side in table.quiet:
+        if k in first:
+            build.past_marks.setdefault(k, set()).add(side)
     for m in table.marks:
         if not m.on_surface and m.switch in first and (m.switch, m.side) not in refused:
             build.past_marks.setdefault(m.switch, set()).add(m.side)
@@ -1467,37 +1560,9 @@ def held_model(model, as_written: AbstractSet[int] = frozenset()) -> HeldModel:
     # others: their slots mark no branch (issue #2375).
     trigger_slots, triggers = _held_triggers(text, table, symbols, taken)
 
-    # The refusals: a branch not finite on its surface, held there; and a
-    # branch read at its surface past it, where that is not finite either.
     probes = [s.probe for s in slots] + [s.probe for s in trigger_slots]
-    refusals: list[Refusal] = []
     place = {s.switch: k for k, s in enumerate(slots)}
-    index = {s: place[f] for s, f in first.items()}
-    residual_probe: dict[int, int] = {}
-    seen: set[tuple[int, int, bool]] = set()
-    for m in table.marks:
-        if m.switch not in index:
-            continue
-        if not m.on_surface and m.side not in build.past_marks.get(m.switch, ()):
-            continue
-        if (m.switch, m.side, m.on_surface) in seen:
-            continue
-        seen.add((m.switch, m.side, m.on_surface))
-        if m.switch not in residual_probe:
-            residual_probe[m.switch] = len(probes)
-            probes.append(to_exprtk(table[m.switch].residual))
-        refusals.append(
-            Refusal(
-                m.switch,
-                m.side,
-                index[m.switch],
-                residual_probe[m.switch],
-                m.owner,
-                m.text,
-                on_surface=m.on_surface,
-                holds=table[m.switch].holds,
-            )
-        )
+    refusals = _refusals(table, build, {s: place[f] for s, f in first.items()}, probes)
 
     # Event trigger probes (issue #2056): appended after slot and refusal
     # probes so scheduled time/clock event triggers can be probed in one batch

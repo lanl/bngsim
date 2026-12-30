@@ -608,13 +608,12 @@ class _Case:
 
 def held_marks(held: HeldModel, switch: int) -> set[int]:
     """The sides of a switch the table marks not finite past its surface, and
-    not refused on it: the sides the held copy reads at the surface."""
-    refused = {(m.switch, m.side) for m in held.table.marks if m.on_surface}
-    return {
-        m.side
-        for m in held.table.marks
-        if m.switch == switch and not m.on_surface and (m.switch, m.side) not in refused
-    }
+    not refused on it: the sides the held copy reads at the surface. One whose
+    marks on the surface are all in parts read by their limit is so read too."""
+    quiet = set(held.table.quiet)
+    refused = {(m.switch, m.side) for m in held.table.marks if m.on_surface} - quiet
+    past = {(m.switch, m.side) for m in held.table.marks if not m.on_surface} - refused
+    return {side for k, side in past | quiet if k == switch}
 
 
 def check_case(case, cache: Path) -> dict:

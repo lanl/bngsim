@@ -55,7 +55,9 @@ delay or priority, and an algebraic equation (#2032, #2033). Each entry is a
   alone or with time (``clock``, contract D7), or any other state (``state``);
 * whether a branch is not finite past its own surface, or not finite on the
   surface itself (contract D8: ``not_finite_past``, ``not_finite_on_surface``,
-  and the table's :class:`Mark` records, which say which operation it is);
+  and the table's :class:`Mark` records, which say which operation it is; its
+  ``quiet`` says which of the latter go to 0 or stay bounded as the surface
+  nears);
 * whether the condition, or anything feeding it, reads a delayed value
   (``delayed``), and whether the system reads the switch: a reaction's rate,
   functions and derived parameters followed, or an algebraic equation
@@ -125,6 +127,7 @@ from bngsim._expr_tree import (
     walk_shared,
     with_children,
 )
+from bngsim._surface_limits import Nearing, QuietParts, quiet_parts
 
 __all__ = [
     "KINDS",
@@ -504,6 +507,10 @@ class SwitchTable:
     marks: tuple[Mark, ...]
     unresolved: frozenset[str]
     atan2_cut: str | None = None
+    #: By ``(switch, side)``, the parts of the branch that hold what is marked
+    #: not finite on its surface, where each goes to 0 there or stays bounded
+    #: (:mod:`bngsim._surface_limits`).
+    quiet: Mapping[tuple[int, int], QuietParts] = field(default_factory=dict)
 
     def __len__(self) -> int:
         return len(self.switches)
@@ -3364,7 +3371,7 @@ def _read_switches(text: ModelText) -> SwitchTable:
     # A switch that reads only parameters has no crossing in a run, and no
     # branch of it is held past its surface.
     crossable = frozenset(k for k, r in enumerate(reads) if r.kind() != "parameter")
-    marks = _marks(
+    marks, quiet = _marks(
         sites, exprs, factor_node, kink_sites, if_sites, poly, g_of, model, crossable, reached
     )
 
@@ -3417,6 +3424,7 @@ def _read_switches(text: ModelText) -> SwitchTable:
         marks=tuple(marks),
         unresolved=frozenset(model.unresolved),
         atan2_cut=_atan2_cut(exprs, rhs, model),
+        quiet=quiet,
     )
 
 
@@ -4707,8 +4715,10 @@ def _edges_held(
 
 def _marks(
     sites, exprs, factor_node, kink_sites, if_sites, poly, g_of, model, crossable, reached
-) -> list[Mark]:
-    """Contract D8's marks. A branch is marked not finite past its surface
+) -> tuple[list[Mark], dict[tuple[int, int], QuietParts]]:
+    """Contract D8's marks, and the sides whose marks on the surface are all in
+    parts of the branch that go to 0 there or stay bounded
+    (:func:`bngsim._surface_limits.quiet_parts`). A branch is marked not finite past its surface
     where, held past it, it feeds a restricted operation an argument that is 0
     on the surface, read loosely (see :func:`_vanishes_on`): past it, the
     argument may be below 0. Where it is not (``sqrt(c - X)`` past ``X > c``),
@@ -4727,15 +4737,16 @@ def _marks(
     seen: set[tuple] = set()
     surfaces: dict[int, tuple | None] = {}
 
-    def mark(k: int, side: int, op: str, owner: str, node: Node, past: bool, on: bool) -> None:
+    def mark(k: int, side: int, op: str, owner: str, node: Node, past: bool, on: bool) -> bool:
         if k not in crossable or not (past or on):
-            return
+            return False
         text = to_exprtk(node)
         for flag, on_surface in ((past, False), (on, True)):
             key = (k, side, op, owner, text, on_surface)
             if flag and key not in seen:
                 seen.add(key)
                 marks.append(Mark(k, side, op, owner, text, on_surface))
+        return on
 
     def check(
         k: int,
@@ -4748,10 +4759,11 @@ def _marks(
         on,
         num=None,
         with_switched: bool = False,
-    ) -> None:
+    ) -> bool:
+        """Mark one operation, and whether it was marked on the surface."""
         # An argument 0 everywhere on this side has no surface of its own.
         if not w:
-            return
+            return False
         g = poly(sites[k].residual, True) if with_switched else g_of(k)
         past = past and _vanishes_on(w, g, model, "loose")
         # A division that reaches the branch only as a 0/0 needs its
@@ -4761,7 +4773,7 @@ def _marks(
         on = bool(on) and _vanishes_on(w, g, model, "any")
         if on and as_nan:
             on = num is not None and _vanishes_on(num, g, model, "all")
-        mark(k, side, op, owner, node, past, on)
+        return mark(k, side, op, owner, node, past, on)
 
     def numerator(node: Node, on, with_switched: bool) -> _Poly | None:
         """A division's numerator, where its mark on the surface rests on a
@@ -4858,6 +4870,7 @@ def _marks(
     # switched on the same surface), and mark the side whose argument is then
     # 0 on the surface.
     folds = reached.setdefault("folds", {})
+    loud: set[tuple[int, int]] = set()  # the sides marked in no quiet part
     for _, owner, tree in exprs:
         reaching: tuple[set[int], set[int]] | None = None
         for n in _walk(tree):
@@ -4882,28 +4895,70 @@ def _marks(
                         if surface(k) is None:
                             continue
                         for sub in put_sides(wp, f, k, side, value):
-                            check(k, side, op, owner, n, sub, past, on, num, with_switched=True)
+                            if check(
+                                k, side, op, owner, n, sub, past, on, num, with_switched=True
+                            ):
+                                loud.add((k, side))
 
     # (b) An `if`'s branch that holds a restricted operation, in it or in a
     # function it reads, whose argument is 0 on a surface of the `if`'s
     # condition. An argument free of what the condition reads is not.
+    quiet: dict[tuple[int, int], QuietParts] = {}
     for nid in if_sites:
         for k, side, branch in if_sides(nid):
             g = g_of(k)
             if not g:
                 continue
             support = model.poly_support(g)
+            hit: set[tuple[str, int]] = set()
             for op, w, past, on, owner, node in _ops_reached(
                 branch, sites[k].owner, model, reached
             ):
                 if not (past or on):
                     continue
                 wq = poly(w)
-                if _meets(model.poly_support(wq), support):
-                    check(k, side, op, owner, node, wq, past, on, numerator(node, on, False))
+                if _meets(model.poly_support(wq), support) and check(
+                    k, side, op, owner, node, wq, past, on, numerator(node, on, False)
+                ):
+                    hit.add((owner, id(node)))
+            if not hit or (k, side) in loud:
+                continue
+            parts = None
+            if sites[k].polarity != 0:
+                parts = _quiet_parts(branch, sites[k].owner, hit, g, side, model, reached)
+            if parts is None:
+                loud.add((k, side))
+                quiet.pop((k, side), None)
+            else:
+                quiet[(k, side)] = parts
     # The operations come from sets, so the order is fixed here.
     marks.sort(key=lambda m: (m.switch, m.side, m.op, m.owner, m.text, m.on_surface))
-    return marks
+    return marks, quiet
+
+
+def _quiet_parts(
+    branch: Node, owner: str, hit: set, g: _Poly, side: int, model: _Model, reached: dict
+) -> QuietParts | None:
+    """The quiet parts of an ``if``'s branch that hold the operations ``hit``,
+    by owner and node id, each marked on the surface ``g = 0`` of the branch's
+    ``side`` (:func:`bngsim._surface_limits.quiet_parts`)."""
+    near = Nearing(g if side == 0 else _poly_scale(g, -1.0), model)
+    if not near.leaves:
+        return None
+    by_node = reached["nodes"]
+
+    def marked(n: Node, own: str) -> bool | None:
+        if not any((e[4], id(e[5])) in hit for e in by_node[id(n)][1]):
+            return None
+        return (own, id(n)) in hit
+
+    def body(n: Node) -> tuple[Node, str] | None:
+        if not (_is_name(n) and model.has_body(n.name)):
+            return None
+        tree = model.body(n.name)
+        return None if tree is None else (tree, n.name)
+
+    return quiet_parts(branch, owner, marked, body, near)
 
 
 def _ops_reached(root: Node, owner: str, model: _Model, memo: dict) -> frozenset:

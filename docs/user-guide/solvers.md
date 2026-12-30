@@ -753,9 +753,11 @@ can name only the state.
 Fix it in the model: constrain the species, or write the law so it is defined
 where the solver looks. `ln(max(S, 1e-12))` equals `ln(S)` for every `S` above
 1e-12 and is the cheapest fix. A guard such as `if(S > 0, sqrt(S), 0)` works where
-the law has a value at `S = 0`. A logarithm has none there: `if(S > 0, S*ln(S), 0)`
-and `ln(abs(S))` are refused with the code `solver.branch_not_finite` when `S`
-reaches 0.
+the law tends to a number as `S` goes to 0. So does `if(S > 0, S*ln(K/S), 0)`, which
+goes to 0, and `if(N > 0, b*S*I/N, 0)` where `N` is a sum that `S` or `I` is part of.
+A law that grows without end there has no such number: `if(S > 0, ln(S), 0)`,
+`if(S > 0, k/S, 0)` and `ln(abs(S))` are refused with the code
+`solver.branch_not_finite` when `S` reaches 0.
 
 Before it gives up, a run whose right-hand side or Jacobian is not finite tries
 once more with concentrations below 0 read as 0. The solver's own error often

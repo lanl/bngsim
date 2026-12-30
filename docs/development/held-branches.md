@@ -121,12 +121,29 @@ edge of its domain there, which is its limit from the branch's own side. In a
 check of 4,000 states past the surface `a*X - b*Y = 0`, a third were refused
 without that guard and none with it.
 
+A branch marked not finite *on* its surface may still have a limit there.
+`bngsim._surface_limits` looks for it in the expression. In `if(N > 0, b*S*I/N, 0)`
+with N = S + I + R it bounds each quantity by powers of N: S and I are at most N,
+so the product is at most a constant times N, and goes to 0. The table's `quiet`
+lists, for each such side, the largest parts of the branch that go to 0 and, where
+one only stays bounded (`I/N`), the smallest part that does. The copy reads a part that
+goes to 0 as 0 on the surface and past it, and leaves a bounded one as written. Every
+marked operation of the side has to be in such a part. The species of the residual are
+read as amounts, not below 0, and the parameters that weigh them as above 0.
+
+Where all that a guard reads has died out, the state stays on the surface, and what is
+left of S and I is the solver's error, of either sign. `I/N` is then as large as
+rounding makes it. So the check that refuses a run at rest on a surface where a rate
+jumps (`RestOnSurface`, `src/held_roots.cpp`) reads the rates of either side with those
+species a millionth as large, and with the signs that put them on that side.
+`b*S*I/N` has no jump there, and `A/(A + B)` has one.
+
 Refused by name, a `SimulationError` with the code `solver.branch_not_finite`
 whose details name the switch, the side held, the expression and the
 operation:
 
-- a branch marked not finite on its surface (`log(X)` at X = 0, `x/abs(x)` at
-  x = 0), once the state is past the surface with that branch held, or on it
+- a branch marked not finite on its surface with no such limit (`log(X)` at X = 0,
+  `x/abs(x)` at x = 0), once the state is past the surface with that branch held, or on it
   where the right-hand side is not finite (on the surface, an arm no other
   switch reads there is not refused);
 - a branch read at its surface whose value is not finite there either: the
@@ -146,4 +163,5 @@ suite case with a spec (the model written by hand, its branch variables
 explicit), and `corpus.py` against the live model's right-hand side on every model of
 the corpora. `python/tests/test_held_branches.py` covers each construct at
 ties and NaN, the clamp, the projection and the refusals, and runs the oracle
-on five cases.
+on five cases. `python/tests/test_held_quiet_branches.py` covers the limits, against
+exact answers.
