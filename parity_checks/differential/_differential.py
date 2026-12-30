@@ -1028,10 +1028,14 @@ def _settled_run(base: Base):
 def _refused(e: Exception) -> bool:
     """steady_state() refusing a model by name: one with an event, one that reads
     the time, or one whose conservation law its right-hand side breaks (#710,
-    #758). Each says it is not supported for this model."""
+    #758), each of which says it is not supported for this model; or one the
+    held engine cannot carry on, by the refusal's code (``_held_check``):
+    BIOMD0000000336, whose ``I`` has no steady state and falls past -8e307."""
+    import _held_check as H
     import bngsim
 
-    return isinstance(e, bngsim.SimulationError) and "is not supported for this model" in str(e)
+    unsupported = "is not supported for this model" in str(e)
+    return H.refusal_code(e) is not None or (isinstance(e, bngsim.SimulationError) and unsupported)
 
 
 def _largest(x: np.ndarray, ref: np.ndarray, names, keep) -> str:

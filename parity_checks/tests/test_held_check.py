@@ -293,6 +293,11 @@ def test_columns_of_another_shape_differ_everywhere():
             "solver.branch_not_finite",
         ),
         (SimulationError("chatter", code="solver.chattering"), "unsupported", "solver.chattering"),
+        (
+            SimulationError("not settled", code="solver.branches_not_settled"),
+            "unsupported",
+            "solver.branches_not_settled",
+        ),
         (SimulationError("stalled", code="solver.stalled"), "exception", "solver.stalled"),
         (SimulationError("failed"), "exception", "run.failed"),
         (RuntimeError("a bug"), "exception", "RuntimeError"),
@@ -669,6 +674,67 @@ def test_a_held_sensitivity_run_that_fails_is_a_finding(pulse, runs):
     v = H.check_held_sens(pulse)
     assert (v.status, v.extra["code"]) == ("exception", "RuntimeError"), v.note
     assert v.extra["movers"] == ["on", "D"]
+
+
+def _sens(kw) -> bool:
+    return "sensitivity_params" in kw
+
+
+def test_columns_the_solver_gives_up_on_under_both_engines_are_a_skip(pulse, runs):
+    """BIOMD0000000451's columns are not finite at t = 0 on either engine."""
+    seen, fail = runs
+    fail[:] = [SimulationError("not finite", code="solver.failed"), lambda job, kw: _sens(kw)]
+    v = H.check_held_sens(pulse)
+    assert v.status == "skip", v.note
+    assert "neither engine runs these columns (held solver.failed, live solver.failed)" in v.note
+    assert v.extra["movers"] == ["on", "D"]
+    assert [kw.get("switches") for _, kw in seen if _sens(kw)] == [None, "live"]
+
+
+def test_columns_the_solver_gives_up_on_under_the_held_engine_alone_are_a_finding(pulse, runs):
+    _, fail = runs
+    fail[:] = [
+        SimulationError("not finite", code="solver.failed"),
+        lambda job, kw: _held_sens(kw),
+    ]
+    v = H.check_held_sens(pulse)
+    assert (v.status, v.extra["code"]) == ("exception", "solver.failed"), v.note
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("a bug"), SimulationError("lost carry", code="run.failed")]
+)
+def test_a_failure_that_is_not_the_solvers_is_a_finding_whatever_the_other_engine_does(
+    pulse, runs, error
+):
+    _, fail = runs
+    fail[:] = [error, lambda job, kw: _sens(kw)]
+    assert H.check_held_sens(pulse).status == "exception"
+
+
+@pytest.mark.parametrize(
+    ("live", "status"),
+    [
+        (RuntimeError("a bug"), "exception"),
+        (
+            SensitivityRefusedForParametersError("x", code="sens.refused_for_parameters"),
+            "exception",
+        ),
+        (SimulationTimeout("over", timeout=1.0, elapsed=2.0), "timeout"),
+    ],
+)
+def test_only_a_solver_that_gives_up_on_both_is_no_finding(pulse, monkeypatch, live, status):
+    real = D.run
+
+    def run(job, nudge=0.0, **kw):
+        if _held_sens(kw):
+            raise SimulationError("not finite", code="solver.failed")
+        if _sens(kw):
+            raise live
+        return real(job, nudge, **kw)
+
+    monkeypatch.setattr(D, "run", run)
+    assert H.check_held_sens(pulse).status == status
 
 
 # --------------------------------------------------------------------------- #

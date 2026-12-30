@@ -39,10 +39,13 @@ refusal is:
 * a :class:`bngsim.SimulationError` with one of the codes the contract names
   for a refusal of a run that cannot go on (:data:`REFUSAL_CODES`).
 
-Any other failure of the held engine's sensitivity run is EXCEPTION, a finding.
-Where the previous engine does not run what the held engine does, there is
-nothing to compare: SKIP, said why. A run past the model's cap is TIMEOUT, its
-own row only: the two checks run last, after ``stable``.
+Any other failure of the held engine's sensitivity run is EXCEPTION, a finding,
+unless the solver gives up on the previous engine too: then no engine has the
+columns (BIOMD0000000451's are not finite at t = 0), and the row is SKIP, as
+``sens_runs`` holds the failure. Where the previous engine does not run what
+the held engine does, there is nothing to compare: SKIP, said why. A run past
+the model's cap is TIMEOUT, its own row only: the two checks run last, after
+``stable``. ``_differential.check_steady`` reads the same refusals.
 
 Which columns
 -------------
@@ -88,12 +91,14 @@ from bngsim import _check
 #: The codes of a plain ``SimulationError`` the contract names as a refusal
 #: (``docs/development/integrator-contract.md``, Refusals): a branch not finite
 #: on its surface or at a crossing (D8), chattering (D6), two switches whose
-#: joint branch has more than one solution (D16), and a rate that reads the
-#: joint branch of two slides (D5).
+#: joint branch has more than one solution (D16), a rate that reads the joint
+#: branch of two slides (D5), and a steady state whose branches do not settle
+#: (D9).
 REFUSAL_CODES = frozenset(
     {
         "solver.branch_not_finite",
         "solver.branch_not_unique",
+        "solver.branches_not_settled",
         "solver.chattering",
         "solver.slide_not_unique",
     }
@@ -138,6 +143,27 @@ def live_failed(e: Exception, extra: dict | None = None, what: str = "this model
     code = getattr(e, "code", None) or type(e).__name__
     note = f"the previous engine does not run {what} ({code}): {D._first_line(e)}"
     return D.Verdict("skip", None, note, dict(extra or {}))
+
+
+def neither_ran(job: D.Job, params: list[str], e: Exception, extra: dict) -> D.Verdict | None:
+    """The row where the solver gave up on the held engine's columns (``e``)
+    and gives up on the previous engine's too: SKIP, since there is nothing to
+    compare. None where ``e`` is no failure of the solver, or that engine runs
+    the columns, or fails in another way."""
+    if D._timed_out(e) or refusal_code(e) is not None or not D._solver_failed(e):
+        return None
+    try:
+        D.run(job, switches="live", sensitivity_params=params)
+    except Exception as live:  # noqa: BLE001 - judged below
+        if D._timed_out(live):
+            return D._verdict_of(live)
+        if D._solver_failed(live):
+            note = (
+                f"neither engine runs these columns (held {e.code}, live {live.code}): "
+                f"{D._first_line(e)}"
+            )
+            return D.Verdict("skip", None, note, dict(extra))
+    return None
 
 
 def _same_bits(a, b) -> bool:
@@ -389,7 +415,7 @@ def check_held_sens(base: D.Base) -> D.Verdict:
     try:
         held = held_sens(base, params)
     except Exception as e:  # noqa: BLE001 - a refusal or a failure is the row
-        return held_failed(e, extra)
+        return neither_ran(job, params, e, extra) or held_failed(e, extra)
     try:
         live, _ = D.run(job, switches="live", sensitivity_params=params)
     except Exception as e:  # noqa: BLE001 - nothing to compare

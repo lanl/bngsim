@@ -190,7 +190,7 @@ REFUSED = {
     ("slide", "sens_runs"): "unsupported",
     ("slide", "held_sens_vs_live"): "unsupported",
     # and so is its rest by Newton's method, which solves on one side at a time (D9)
-    ("slide", "newton_vs_run"): "exception",
+    ("slide", "newton_vs_run"): "unsupported",
     # #710: steady_state() refuses a model with an event or one that reads the time
     **{
         (shape, check): "unsupported"
@@ -3040,6 +3040,28 @@ def test_an_initial_state_on_an_unstable_root_is_not_a_finding(monkeypatch):
     _plant(monkeypatch, state=lambda x: np.full_like(x, 0.3e-9))
     v = D.check_steady(base, "integration")
     assert v.status == "skip" and "the initial state is an unstable root" in v.note, v
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("solver.branch_not_finite", "unsupported"),
+        ("solver.branches_not_settled", "unsupported"),
+        ("solver.failed", "exception"),
+        (None, "exception"),
+    ],
+)
+def test_a_solve_the_engine_refuses_by_name_is_no_crash(monkeypatch, code, status):
+    """BIOMD0000000336's ``I`` has no steady state: it falls past -8e307, where
+    the engine refuses the solve by its code. Any other failure is a finding."""
+
+    def refuses(self, *a, **kw):
+        raise bngsim.SimulationError("The right-hand side is not finite", code=code)
+
+    base = D.Base(_STEADY["cubic"])
+    monkeypatch.setattr(bngsim.Simulator, "steady_state", refuses)
+    v = D.check_steady(base, "integration")
+    assert v.status == status and "is not finite" in v.note, v
 
 
 def test_a_run_to_equilibrium_that_fails_is_no_reference(monkeypatch):
