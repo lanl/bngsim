@@ -70,6 +70,18 @@ def _session(name: str, seed: int, *, xml: Path | None = None, before=None, afte
 RUNNERS = {"simulator": _simulator, "session": _session}
 
 
+def _refused_where_the_model_differs(runner: str, name: str, *, xml: Path | None = None) -> bool:
+    """A Simulator holds a model beside the XML, and its run is refused where
+    the two disagree on a parameter, before NFsim is loaded. A session holds the
+    XML alone and reads it as written. True where *runner* is the Simulator, and
+    the refusal was the one that names both numbers."""
+    if runner != "simulator":
+        return False
+    with pytest.raises(bngsim.SimulationError, match="in the XML.*in the model"):
+        _simulator(name, 1, xml=xml)
+    return True
+
+
 @pytest.mark.parametrize("runner", list(RUNNERS))
 @pytest.mark.parametrize("name", ["xml_digits", "xml_digits_compartment"])
 def test_a_rule_that_the_full_value_turns_on_fires(name, runner):
@@ -86,6 +98,8 @@ def test_a_parameter_bng2_reads_another_way_leaves_the_file_as_written(runner):
     and stays. What its full value is, where it has more digits than the file,
     is not known here, so no parameter of such a model is worked out: the
     file's ``third`` is 0.33333333 and the rule is off, as it was."""
+    if _refused_where_the_model_differs(runner, "xml_digits_two_ways"):
+        return
     assert RUNNERS[runner]("xml_digits_two_ways", 1) == N0
 
 
@@ -192,6 +206,8 @@ def test_a_kept_number_beside_full_ones_is_not_a_mix(runner):
     as 0.33333333, and ``a == b`` there. b's expression gives 7 here, so its
     full value is not known, and a full ``a`` beside the eight digits of ``b``
     would be the one pair that differs: the rule fired, and would not."""
+    if _refused_where_the_model_differs(runner, "xml_digits_mix"):
+        return
     counts = [RUNNERS[runner]("xml_digits_mix", seed) for seed in SEEDS]
     assert max(counts) < N0, "the rule never fired in some run"
     assert abs(_z(counts, 0.1)) < Z_MAX, np.mean(counts)
@@ -210,6 +226,8 @@ def test_a_short_kept_number_is_not_taken_for_exact(tmp_path, runner):
         text = text.replace(old, new)
     xml = tmp_path / "xml_digits_mix.xml"
     xml.write_text(text)
+    if _refused_where_the_model_differs(runner, "xml_digits_mix", xml=xml):
+        return
     assert RUNNERS[runner]("xml_digits_mix", 1, xml=xml) < N0
 
 

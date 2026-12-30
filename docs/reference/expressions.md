@@ -293,7 +293,9 @@ uses `!` or `~`, is refused by name. Rename the symbol.
 Watch for a zero that is not written `0`, such as `0.0`, `0e0` or `-0`. BNG2.pl,
 a Perl program, counts it as true, so it computes `!x` as 0 for a parameter
 written `x 0.0`, and that number is the `value=` in the XML. BNGsim computes 1.
-The same goes for `x && y`, `x || y` and `if(x, a, b)`. Write the zero as `0`.
+The same goes for `x && y`, `x || y` and `if(x, a, b)`. Write the zero as `0`. A
+`method="nf"` or `method="rm"` run is refused where the XML's number and the model's
+differ.
 
 BNG2.pl 2.9.4 and 2.9.5 also give `x && y` the value of `y`, not 1, when `x` is
 true. In 2.9.3, and in 2.9.6 and later, as in BNGsim, it is 1.
@@ -349,7 +351,9 @@ Under NFsim these stay on the XML's number:
   reading of it, and bngsim cannot work out its full value. With `a 1/3` and
   `b if(x,1/3,7)`, both are 0.33333333 in the file and `a == b` there; a full `a`
   beside that `b` would make it false. So NFsim reads the whole file as written,
-  when it is loaded with no parameter set.
+  when it is loaded with no parameter set. That is what an `NfsimSession` does. A
+  `Simulator` holds a model beside the XML and refuses the run where the two
+  disagree on a parameter (see [Network-free simulation](../user-guide/network-free.md)).
 - Every parameter of an XML with an expression bngsim cannot compile.
 
 A compartment's size is a number of its own in the XML, and NFsim reads it as

@@ -219,12 +219,28 @@ A change that reaches a derived parameter RuleMonkey cannot evaluate, such as
 In a function, an energy pattern or a `value=`, `1D3` is refused when the XML is
 read, with a `ModelError`.
 
-BNG2.pl counts a zero written `0.0` as true in a parameter, and RuleMonkey follows it.
-A model read from the `.net` does not. With `x 0.0` and `c 5`, `if(x,c,7)` is 5 in the
-XML and 7 in the model. After `model.set_param("c", 4)` RuleMonkey has 4 and the model
-still 7, so a `method="rm"` run is refused with a `SimulationError` that names the
-parameter and both numbers. Write the zero as `0`. See
-[where BNG2.pl and BNGsim differ](../reference/expressions.md#logical-operators).
+A network-free run starts from the numbers in the XML, and `method="ode"` and
+`method="ssa"` from the model's. Where the two hold a parameter at different values, to
+the eight digits of the XML, a `method="nf"` or `method="rm"` run is refused with a
+`SimulationError` that names the parameter and both numbers. The usual causes:
+
+- **BNG2.pl counts a zero written `0.0` as true in a parameter, and a model read from
+  the `.net` does not.** With `x 0.0` and `c 5`, `if(x,c,7)` is 5 in the XML and 7 in the
+  model. Write the zero as `0`. See
+  [where BNG2.pl and BNGsim differ](../reference/expressions.md#logical-operators).
+- **The two files were not written from one model**, or one was edited since. Write both
+  again.
+- **A parameter cancels to 0, up to rounding.** `a^3-b*b*b` with `a` and `b` equal can be
+  1e-14 in one program and 0 in the other. Say what it is, as below.
+
+Or say what the parameter is: `model.set_param("p", 5)` takes the XML's number, and
+`model.set_param("p", 7, force_override=True)` keeps the model's. Every method then runs
+on it. The second works for a parameter whose expression reads another, as `if(x,c,7)`
+does. NFsim takes neither for a compartment model. Sessions have no model beside the XML
+and run on the XML's numbers.
+
+After `model.set_param("c", 4)` RuleMonkey, which works parameters out as BNG2.pl does,
+has 4 for `if(x,c,7)`, so the `"rm"` run is refused still. NFsim takes the model's 7.
 
 Both engines run on the parameters in full, as the network does, where the XML has
 eight digits. See

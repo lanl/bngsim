@@ -1030,6 +1030,14 @@ def _holds_loaded_libraries() -> bool:
     return os.name != "nt"
 
 
+# A whole condition that compares the clock with a number: `(time()>=172800.0)`.
+_NUMBER = r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
+_CLOCK_AGAINST_NUMBER = re.compile(
+    rf"\(?\s*(?:time\s*\(\s*\)\s*(?:>=|<=|>|<)\s*{_NUMBER}"
+    rf"|{_NUMBER}\s*(?:>=|<=|>|<)\s*time\s*\(\s*\))\s*\)?"
+)
+
+
 class Simulator:
     """Unified simulation interface for ODE, SSA, PSA, and network-free methods.
 
@@ -1395,7 +1403,7 @@ class Simulator:
         "_requested_method",
         "_sim",
         "_rm_clock_offset",
-        "_xml_param_names",
+        "_xml_params",
         "_xml_compartments",
         "_xml_seed_species",
         "_xml_stop_names",
@@ -1630,9 +1638,9 @@ class Simulator:
         self._xml_path = xml_path
         self._xml_record: dict[str, Any] | None = None
         self._rm_clock_offset = False
-        # nf/rm: the ids of the XML's <Parameter> elements, None when the XML
+        # nf/rm: the XML's <Parameter> elements, id -> value=, None when the XML
         # cannot be read (issue #1360).
-        self._xml_param_names: frozenset[str] | None = frozenset()
+        self._xml_params: dict[str, float | None] | None = {}
         # The compartments of an NFsim model's XML (a parameter write is refused).
         self._xml_compartments: list[str] | None = []
         # nf/rm: the XML's seed species, BNGL name -> <Species id=>, None when
@@ -1811,7 +1819,7 @@ class Simulator:
                 refuse_time_dependent_rate_laws,
                 set_nfsim_traversal_limit,
             )
-            from bngsim._network_free_params import xml_parameter_names, xml_seed_species
+            from bngsim._network_free_params import xml_parameters, xml_seed_species
 
             refuse_time_dependent_rate_laws(xml_path, "nfsim")
             refuse_nfsim_rate_laws(xml_path)
@@ -1824,7 +1832,7 @@ class Simulator:
             self._sim = NfsimSimulator(xml_path)
             # The parameters the backend has, which each run hands it the model's
             # values of where the model has changed them (issue #1360).
-            self._xml_param_names = xml_parameter_names(xml_path)
+            self._xml_params = xml_parameters(xml_path)
             self._xml_seed_species = xml_seed_species(xml_path)
             self._xml_stop_names = _xml_stop_names(xml_path)
             if gml is not None:
@@ -1867,7 +1875,7 @@ class Simulator:
                 refuse_rulemonkey_filtered_rates,
                 rulemonkey_clock,
             )
-            from bngsim._network_free_params import xml_parameter_names, xml_seed_species
+            from bngsim._network_free_params import xml_parameters, xml_seed_species
             from bngsim._rulemonkey_session import (
                 load_rulemonkey,
                 refuse_rulemonkey_mixed_scope,
@@ -1899,7 +1907,7 @@ class Simulator:
             else:
                 self._sim = load_rulemonkey(RuleMonkeySimulator, xml_path)
             refuse_rulemonkey_mixed_scope(self._sim)
-            self._xml_param_names = xml_parameter_names(xml_path)
+            self._xml_params = xml_parameters(xml_path)
             self._xml_seed_species = xml_seed_species(xml_path)
             self._xml_stop_names = _xml_stop_names(xml_path)
             warn_rulemonkey_diagnostics(self._sim, stacklevel=2)
@@ -3780,6 +3788,8 @@ class Simulator:
         """
         times: list[float] = []
         pc_names: list[str] = []
+        pc_triggers: list[int] = []
+        trigger_stops: list[float] = []
         reads_clock = getattr(model, "_ssa_reads_clock", None)
         if reads_clock is None:
             reads_clock = bool(getattr(model._core, "ssa_reads_clock", True))
@@ -3796,6 +3806,7 @@ class Simulator:
                 )
 
                 over_budget: list = []
+                resolved = False
                 try:
                     crossings, periodic, _ = crossings_with_periodic(
                         model._core,
@@ -3807,10 +3818,15 @@ class Simulator:
                         ssa=True,
                     )
                     times = [float(stop.time) for stop in merge_crossing_stops(crossings)]
+                    # Unfolded, for the triggers the engine reads ahead: two
+                    # changes a few doubles apart are one breakpoint, the later,
+                    # and a trigger true only between them reads false there.
+                    trigger_stops = sorted({float(stop.time) for stop in crossings})
                     # ...and the crossings of a sinusoid or a polynomial in time,
                     # whose window a step can otherwise lie across unseen.
                     if periodic:
                         times = sorted(set(times) | {float(stop.time) for stop in periodic})
+                    resolved = True
                 except (TriggerEqualityNeverHolds, StopsMoveWithAnEvent) as e:
                     raise SimulationError(str(e)) from None
                 except Exception as e:  # pragma: no cover - defensive
@@ -3851,9 +3867,93 @@ class Simulator:
                     )
                 if times:
                     pc_names = Simulator._ssa_piecewise_constant(model, t_start, t_end, conditions)
+                if resolved:
+                    pc_triggers = Simulator._ssa_piecewise_constant_triggers(
+                        model, t_start, t_end, conditions
+                    )
         for sim in sims:
             sim.set_breakpoints(times)
             sim.set_piecewise_constant_functions(pc_names)
+            sim.set_piecewise_constant_triggers(pc_triggers, trigger_stops if pc_triggers else [])
+
+    @staticmethod
+    def _ssa_piecewise_constant_triggers(model, t_start, t_end, conditions) -> list[int]:
+        """The events whose trigger text reads the clock only inside comparisons
+        of the clock with a threshold that reads none (the conditions
+        :func:`bngsim._switch_sensitivity.piecewise_constant_time_functions`
+        takes as resolved), or not at all. The engine, which also follows what
+        the trigger reads through the model's definitions, reads such a trigger
+        ahead of its loop and not before every firing. Best-effort: on any
+        failure none is, which keeps every trigger read before every firing.
+
+        This is the triggers' form, and the engine does not take the crossing
+        times from it: it finds each change with its own evaluator. So the
+        answer is made once for the model's conditions and kept, clones
+        included; a run in many legs, or a batch's rows, does not make it
+        again."""
+        from bngsim._switch_sensitivity import (
+            _ANY_CLOCK,
+            _remove_whole_atoms,
+            _spell_mod,
+            piecewise_constant_time_functions,
+        )
+
+        try:
+            kept = getattr(model, "_ssa_trigger_form", None)
+            key = tuple(conditions)
+            # Read once: another thread's clone may replace the entry, never
+            # change it.
+            last = kept[0] if kept is not None else None
+            if last is not None and last[0] == key:
+                return list(last[1])
+            sources = [_spell_mod(src) for src in model._core.event_trigger_sources()]
+            clock_triggers = [
+                (str(i), src) for i, src in enumerate(sources) if _ANY_CLOCK.search(src)
+            ]
+            held = set(range(len(sources))) - {int(name) for name, _ in clock_triggers}
+            # The clock against a number (`time() >= 172800`) is of that form
+            # as it stands: a dosing schedule of a hundred of them is not
+            # placed one by one, nor each looked for in every other.
+            rest = [
+                (n, src) for n, src in clock_triggers if not _CLOCK_AGAINST_NUMBER.fullmatch(src)
+            ]
+            held.update(int(n) for n, _ in clock_triggers)
+            held.difference_update(int(n) for n, _ in rest)
+            # Only the conditions a trigger is written with: a model's rate laws
+            # may carry many more.
+            mine = [c for c in key if any(c in src for _, src in rest)]
+            plain = sorted((c for c in mine if _CLOCK_AGAINST_NUMBER.fullmatch(c)), key=len)[::-1]
+            if plain:
+                still = []
+                for name, src in rest:
+                    left = src
+                    for c in plain:
+                        left = _remove_whole_atoms(left, c)
+                    if _ANY_CLOCK.search(left):
+                        still.append((name, src))
+                    else:
+                        held.add(int(name))
+                rest = still
+                mine = [c for c in mine if any(c in src for _, src in rest)]
+            if mine:
+                held.update(
+                    int(name)
+                    for name in piecewise_constant_time_functions(
+                        model._core, float(t_start), float(t_end), mine, rest
+                    )
+                )
+            out = sorted(held)
+            if kept is not None:
+                kept[0] = (key, tuple(out))
+            return out
+        except Exception as e:  # pragma: no cover - defensive
+            logger.debug("Piecewise-constant trigger classification unavailable (%s)", e)
+            # Kept too: a classifier that raises is not asked again on every leg.
+            holder = getattr(model, "_ssa_trigger_form", None)
+            if holder is not None:
+                with contextlib.suppress(Exception):
+                    holder[0] = (tuple(conditions), ())
+            return []
 
     @staticmethod
     def _ssa_piecewise_constant(model, t_start, t_end, conditions) -> list[str]:
@@ -7665,7 +7765,7 @@ class Simulator:
 
             refuse_nfsim_compartment_param_writes(
                 self._xml_compartments,
-                parameter_overrides(self._model, self._xml_param_names),
+                parameter_overrides(self._model, self._xml_params),
             )
 
         # Issue #1701 — the start. start="initial" resets the model here, after
@@ -7885,6 +7985,7 @@ class Simulator:
                 from bngsim._network_free_params import (
                     parameter_overrides,
                     past_the_xmls_digits,
+                    refuse_parameters_apart,
                     refuse_parameters_read_two_ways,
                     rulemonkey_loaded,
                     species_amounts,
@@ -7896,9 +7997,15 @@ class Simulator:
                 # as the XML has it again (issue #1360). Before the clock's
                 # offset, which the clear would drop.
                 self._sim.clear_param_overrides()
-                overrides = parameter_overrides(self._model, self._xml_param_names)
+                overrides = parameter_overrides(self._model, self._xml_params)
+                apart = refuse_parameters_apart(
+                    self._model,
+                    self._xml_params,
+                    overrides,
+                    settable=not self._xml_compartments,
+                )
                 if self._method == "rulemonkey" and overrides:
-                    loaded = rulemonkey_loaded(self._sim, self._model, self._xml_param_names)
+                    loaded = rulemonkey_loaded(self._sim, self._model, self._xml_params)
                     overrides = past_the_xmls_digits(overrides, loaded, self._model._loaded_params)
                     # As one change. RuleMonkey refuses a parameter that
                     # evaluates to NaN, and one at a time a valid point can
@@ -7927,9 +8034,11 @@ class Simulator:
                         {name: value for name, value in overrides.items() if name not in later}
                     )
                     self._sim.set_params(later)
-                    refuse_parameters_read_two_ways(self._sim, self._model, overrides, loaded)
+                    refuse_parameters_read_two_ways(
+                        self._sim, self._model, overrides, loaded, apart
+                    )
                 else:
-                    for name, value in overrides.items():
+                    for name, value in (overrides | apart).items():
                         self._sim.set_param(name, value)
                 # And its seed amounts, the same way (issue #1373). These outrank
                 # a parameter override the species' concentration= reads, as

@@ -492,7 +492,14 @@ class NetworkModel {
 
     // Does event `event_idx0`'s trigger read the clock, through the same walk?
     // A trigger that does not can change only when the state does.
-    bool event_trigger_reads_time(int event_idx0) const;
+    //
+    // `pc_functions` as for reaction_rate_reads_time. `own_text_held`: the
+    // trigger's own text reads the clock only inside conditions whose crossings
+    // are the run's breakpoints (the caller resolved them), so its own clock
+    // reads are not counted either; a table on the clock, a running derivative
+    // and what its definitions read still are.
+    bool event_trigger_reads_time(int event_idx0, const std::vector<char> *pc_functions = nullptr,
+                                  bool own_text_held = false) const;
 
     // Does any reaction's rate read the clock (issue #961)? The same walk as
     // reaction_rate_reads_time, without a rate accessor, which reads the running
@@ -1465,7 +1472,8 @@ class NetworkModel {
         std::set<int> species;
     };
     RateDeps rate_dependencies_(std::vector<int> params, const std::vector<std::string> &texts,
-                                const std::vector<char> *pc_functions = nullptr) const;
+                                const std::vector<char> *pc_functions = nullptr,
+                                bool texts_clock = true) const;
     RateDeps reaction_rate_dependencies_(int rxn_idx0,
                                          const std::vector<char> *pc_functions = nullptr) const;
     // One probe of the right-hand side into the rateOf buffer:

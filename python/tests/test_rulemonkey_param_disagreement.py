@@ -9,9 +9,10 @@ such a parameter. 3.16.0 works it out as BNG2.pl does. The numbers here are
 BNG2.pl's own, from ``setParameter`` and ``writeXML``.
 
 run_network and bngsim's ``Model``, which read the ``.net``, count ``0.0`` as
-false: ``p`` is 7 for them, whatever ``c`` is. So after ``set_param("c", 4)`` on a
-model, ``method="rm"`` would run on 4 and ``method="ode"`` on 7. Such a run is
-refused.
+false: ``p`` is 7 for them, whatever ``c`` is. A run is refused where the two hold a
+parameter apart, from the start (test_network_free_model_parameters.py) or, here,
+after a change: with ``set_param("c", 4)`` on a model, ``method="rm"`` would run on 4
+and ``method="ode"`` on 7.
 """
 
 from __future__ import annotations
@@ -108,8 +109,15 @@ def test_a_session_reads_and_as_the_bng2_that_wrote_the_xml(change, moved):
         assert _values(session) == pytest.approx(loaded | change | moved)
 
 
-def _model(change: dict[str, float]) -> bngsim.Model:
+#: The parameters the XML and the model have two numbers for, with the model's.
+APART = {"p": 7, "via": 7, "not_x": 11, "off": 5}
+
+
+def _model(change: dict[str, float], *, unsaid: tuple[str, ...] = ()) -> bngsim.Model:
+    """The model changed, and told what each of ``APART`` is but the *unsaid*."""
     model = bngsim.Model.from_net(str(NET))
+    for name in APART.keys() - unsaid - change.keys():
+        model.set_param(name, APART[name], force_override=True)
     model.set_params(change)
     return model
 
@@ -143,33 +151,33 @@ def _refused(name: str, text: str, ours: str, theirs: str) -> str:
 def test_a_run_is_refused_where_the_model_holds_another_number(xml, change, refused):
     """``method="ode"`` runs on the model's. On 3.15.1 the second and the third
     ran, with no error, on the model's number too, which is not BNG2.pl's."""
+    model = _model(change, unsaid=("p",) if "c" in change else ())
+    if xml == XML_295:
+        model.set_param("and_c", 1, force_override=True)
     with pytest.raises(SimulationError, match=refused):
-        _rm(_model(change), xml)
+        _rm(model, xml)
 
 
 def test_a_refused_run_leaves_the_simulator_usable():
     """Saying what the parameter is gets past it: BNG2.pl's number, or the
     model's own, which takes ``force_override`` since the model holds it."""
-    model = _model({})
+    model = _model({}, unsaid=("p",))
     sim = bngsim.Simulator(model, method="rm", xml_path=str(XML))
 
     def run() -> bngsim.Result:
         model.reset()
         return sim.run(t_span=(0, 5), n_points=6, seed=1)
 
-    loaded = run()
-    model.set_param("c", 4)
-    with pytest.raises(SimulationError, match="parameter 'p'"):
-        run()
-    model.set_params({"p": 4, "via": 4})
+    for change in ({}, {"c": 4}):
+        model.set_params(change)
+        with pytest.raises(SimulationError, match="parameter 'p'"):
+            run()
+    model.set_param("p", 4)
     assert _first_row(run())["f_p"] == 4
-    model = _model({"c": 4})
-    for name in ("p", "via"):
-        model.set_param(name, 7, force_override=True)
-    assert _first_row(_rm(model))["f_p"] == 7
-    model = _model({"c": 4})
+    model.set_param("p", 7, force_override=True)
+    assert _first_row(run())["f_p"] == 7
     model.set_param("c", 5)
-    np.testing.assert_array_equal(_rm(model).observables, loaded.observables)
+    np.testing.assert_array_equal(run().observables, _rm(_model({})).observables)
 
 
 @pytest.mark.parametrize(
@@ -200,8 +208,6 @@ def test_a_function_reads_the_models_number(change):
     ode = bngsim.Simulator(model.clone(), method="ode").run(t_span=(0, 1), n_points=2)
     want = _first_row(ode)
     got = _first_row(_rm(model))
-    if model.get_param("p") == 7:
-        got.pop("f_p"), want.pop("f_p")  # BNG2.pl's 5, which no change has reached
     # 1e-9: such a value is handed over one step of a double off, times 1e9 here.
     assert got == pytest.approx(want, rel=1e-9)
 
@@ -234,6 +240,8 @@ def test_a_parameter_read_two_ways_set_to_the_xmls_number(
             text = text.replace(old, new)
         (tmp_path / f"m{source.suffix}").write_text(text)
     model = bngsim.Model.from_net(str(tmp_path / "m.net"))
+    for name in ("p", "via", "not_x"):
+        model.set_param(name, APART[name], force_override=True)
     assert model.get_param("off") != change
     model.set_param("off", change)
     ode = bngsim.Simulator(model.clone(), method="ode").run(t_span=(0, 1), n_points=2)
