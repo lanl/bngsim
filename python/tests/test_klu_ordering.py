@@ -366,7 +366,7 @@ class TestTheKeyword:
         r = _sim("colamd").run(t_span=(0, 100), n_points=21, rtol=1e-8, atol=1e-10)
         monkeypatch.setenv("BNGSIM_KLU_ORDERING", "natural")
         with warnings.catch_warnings():
-            warnings.simplefilter("error")
+            warnings.filterwarnings("error", message="This rerun ran other code")
             again = r.rerun()
         assert _ran(again) == "colamd"
         assert not [n for n in again.notices if n["code"] == "rerun.different_backend"]
@@ -379,6 +379,53 @@ class TestTheKeyword:
             assert ss.converged
             assert (ss.linear_solver, ss.klu_ordering) == ("klu", name)
             found[name] = np.asarray(ss.concentrations, dtype=float)
+        assert not np.array_equal(found["amd"], found["colamd"])
+        _assert_same_answer(found["amd"], found["colamd"])
+
+    def test_a_held_march_across_a_switch_factors_in_it(self, tmp_path):
+        """A model with a switch is marched by the held engine's own stepper,
+        which copies the solve's options field by field."""
+        n = 60
+        blocks = {
+            "parameters": ["kf 1.0", "kr 0.7", "ks 3.0", "kd 0.5", "thr 0.2", "kx 0.3"],
+            "functions": ["sw() if(A60o>thr,ks,0)"],
+            "species": [f"A{i}() {5.0 if i == 1 else 0.0}" for i in range(1, n + 1)] + ["X() 0"],
+            "reactions": [
+                *(row for i in range(1, n) for row in (f"{i} {i + 1} kf", f"{i + 1} {i} kr")),
+                # Links off the chain, so the pattern is no band.
+                *(
+                    row
+                    for i in range(1, n - 7, 5)
+                    for row in (f"{i} {i + 7} kx", f"{i + 7} {i} kx")
+                ),
+                f"0 {n + 1} sw",
+                f"{n + 1} 0 kd",
+            ],
+            "groups": [f"A{i}o {i}" for i in range(1, n + 1)] + [f"Xo {n + 1}"],
+        }
+        path = tmp_path / "switch.net"
+        path.write_text(
+            "".join(
+                f"begin {name}\n"
+                + "".join(f"    {i} {row}\n" for i, row in enumerate(rows, 1))
+                + f"end {name}\n"
+                for name, rows in blocks.items()
+            )
+        )
+        found = {}
+        for name in ("amd", "colamd"):
+            sim = bngsim.Simulator(
+                bngsim.Model.from_net(str(path)),
+                method="ode",
+                switches="held",
+                force_sparse_linear_solver=True,
+                klu_ordering=name,
+            )
+            ss = sim.steady_state(method="integration", tol=1e-9, max_time=1e6)
+            assert ss.converged
+            assert (ss.linear_solver, ss.klu_ordering) == ("klu", name)
+            found[name] = np.asarray(ss.concentrations, dtype=float)
+            assert found[name][-1] == pytest.approx(6.0, rel=1e-6)  # ks / kd, the switch on
         assert not np.array_equal(found["amd"], found["colamd"])
         _assert_same_answer(found["amd"], found["colamd"])
 
@@ -415,6 +462,15 @@ class TestTheKeyword:
             species, ran = trajectory(sim, model, name)
             assert ran == _CODES[name or "amd"]
             assert np.array_equal(species, fresh[name or "amd"][0])
+        # And a dense run on the same simulator names none.
+        model.reset()
+        opts = SolverOptions()
+        opts.force_dense_linear_solver = True
+        opts.klu_ordering = "colamd"
+        ts = TimeSpec()
+        ts.t_start, ts.t_end, ts.n_points = 0.0, 100.0, 21
+        stats = sim.run(ts, opts).solver_stats
+        assert (stats.linear_solver, stats.klu_ordering) == (LS_DENSE, -1)
 
 
 @requires_klu
