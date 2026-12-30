@@ -473,6 +473,18 @@ in about as many steps. `BNGSIM_KLU_ORDERING` picks another ordering: `colamd`,
 making the `Simulator`. It applies to `run()` and `steady_state()` alike, and it
 changes the cost, not the answer.
 
+`Simulator(model, method="ode", klu_ordering="colamd")` picks the ordering for
+that Simulator alone, whatever the variable says, so two Simulators in one
+process can factor one model in two orderings and be timed in turn. It takes
+the same three names; `None`, the default, leaves the choice to the variable.
+`result.record["backend"]["klu_ordering"]` and `ss.klu_ordering` name the
+ordering that ran (`None` and `""` where the solver was not KLU), and
+`result.solver_stats["klu_ordering"]` has it as a number: 0 AMD, 1 COLAMD,
+2 natural, -1 where the solver was not KLU.
+`"klu_ordering" in inspect.signature(bngsim.Simulator).parameters` and
+`bngsim.capabilities()["features"]["klu_ordering"]` say whether a build takes
+it.
+
 **`BNGSIM_LAPACK_DENSE=1`** turns on the BLAS solver for other dense models of
 256 species or more. It starts on the built-in factor and switches to BLAS after
 five factorizations, so a short run pays nothing extra. The count runs per

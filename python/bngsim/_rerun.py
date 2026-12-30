@@ -392,6 +392,12 @@ def _simulator_options(
         solver = backend.get("linear_solver_requested")
         opts["force_dense_linear_solver"] = solver == "dense"
         opts["force_sparse_linear_solver"] = solver == "sparse"
+        # The ordering the run's KLU factored in (issue #2306), so the run made
+        # again is that run where BNGSIM_KLU_ORDERING says otherwise now; the
+        # one the Simulator asked for where the run was not on KLU.
+        ordering = backend.get("klu_ordering") or backend.get("klu_ordering_requested")
+        if ordering:
+            opts["klu_ordering"] = ordering
     if method == "ode" and same:
         # The engine that made the run (issue #2052). A record that names none
         # is of a run made before there were two.

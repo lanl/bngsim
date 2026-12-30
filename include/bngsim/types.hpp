@@ -1461,6 +1461,12 @@ struct SteadyStateOptions {
     bool force_dense_linear_solver = false;
     bool force_sparse_linear_solver = false;
 
+    // The ordering KLU factors the Newton matrix in, for this solve alone (issue
+    // #2306): "amd", "colamd" or "natural", in any case. Empty leaves it to
+    // BNGSIM_KLU_ORDERING, and to AMD where that is unset (klu_ordering.hpp).
+    // Read only where the solver is KLU; any other name is an error there.
+    std::string klu_ordering;
+
     // Code-generated RHS shared library path. Honored by every steady-state
     // path — the CVODE march, the KINSOL polish, the residual check, and the
     // sensitivity assembly — exactly as SolverOptions::codegen_so_path is by the
@@ -1644,6 +1650,9 @@ struct SteadyStateResult {
     // describes the MARCH; the KINSOL polish and the sensitivity solve factor a
     // reduced matrix and are always dense.
     std::string linear_solver;
+    // klu_ordering: the ordering that march's KLU factored in, "amd", "colamd"
+    // or "natural" (issue #2306); empty where linear_solver is not "klu".
+    std::string klu_ordering;
     // jacobian_source: how J in dY_ss/dp = -J⁻¹·(∂f/∂p) was built —
     // "codegen" (compiled analytical), "analytical" (interpreted analytical),
     // "automatic-differentiation" (exact, by dual numbers through the
@@ -2193,6 +2202,12 @@ struct SolverOptions {
     // it together with force_dense_linear_solver is an error, not a precedence
     // question; CvodeSimulator::run() rejects the pair.
     bool force_sparse_linear_solver = false;
+
+    // The ordering KLU factors the Newton matrix in, for this run alone (issue
+    // #2306): "amd", "colamd" or "natural", in any case. Empty leaves it to
+    // BNGSIM_KLU_ORDERING, and to AMD where that is unset (klu_ordering.hpp).
+    // Read only where the solver is KLU; any other name is an error there.
+    std::string klu_ordering;
 
     // This run continues the trajectory the previous run on the same simulator
     // left off (Simulator.run_until, and so ReactionKernel.advance), rather than

@@ -644,7 +644,9 @@ This table covers one file. On the ODE path, others read more:
   KLU solver is made, in the run, the look inside a step and the steady-state
   march. Unset, AMD; `colamd` takes SUNDIALS' default, the one bngsim used before
   #2176. `test_klu_ordering.py` sets it. A user picks an ordering with it, so by
-  the rule above it becomes a typed option, public.
+  the rule above it has a typed option, public: `Simulator(klu_ordering=)`
+  (`SolverOptions::klu_ordering`, issue #2306), which the variable stands in for
+  where it is left out. The look inside a step orders as its run's solver did.
 - `src/model.cpp` and `src/model_dual.cpp` read `BNGSIM_JAC_DEBUG`,
   `BNGSIM_JAC_NO_SELFCHECK`, `BNGSIM_NO_DUAL_NUMBERS` and the test-only
   `BNGSIM_DUAL_LEADING_TERMS` (issue #2279, set by

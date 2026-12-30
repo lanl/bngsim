@@ -1529,6 +1529,9 @@ struct CvodeSimulator::Impl {
     // (a LinearSolverKind). Both run() and run_warm() call setup just before
     // integrating, so this is fresh when the solver stats are recorded.
     int linear_solver_used = LINEAR_SOLVER_DENSE;
+    // The ordering the run's KLU solver was made with, as SUNDIALS' code; -1
+    // where the solver is not KLU (issue #2306). Set where linear_solver_used is.
+    int klu_ordering_used = -1;
 
     // ─── Counters of the run's closed segments (issue #182) ─────────────────
     // Every CVodeGetNum* counter restarts at 0 on a (re-)initialization, and
@@ -1742,6 +1745,10 @@ struct CvodeSimulator::Impl {
         bool force_sparse = false;
         bool use_sparse = false;
         int linear_solver = LINEAR_SOLVER_DENSE;
+        // The ordering asked for, as given (issue #2306): a kept KLU solver
+        // keeps the symbolic analysis its ordering made, so a run that asks for
+        // another builds its own.
+        std::string klu_ordering;
     };
     std::unique_ptr<WarmCache> warm;
 

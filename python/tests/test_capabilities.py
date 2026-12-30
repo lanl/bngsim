@@ -43,6 +43,7 @@ EXPECTED_FEATURE_KEYS = frozenset(
         "codegen",
         "output_sensitivities",
         "effective_ic_sensitivity",
+        "klu_ordering",
         # Behaviour keys (#431).
         "event_sensitivities",
         "cross_compartment_sensitivities",

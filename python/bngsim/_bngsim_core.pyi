@@ -1799,6 +1799,7 @@ class SolverOptions:
     force_dense_linear_solver: bool
     force_sparse_linear_solver: bool
     jacobian: str
+    klu_ordering: str
     quiet_solver_errors: bool
     record_functions: bool
     record_observables: bool
@@ -1948,6 +1949,7 @@ class SolverOptions:
     def timeout_seconds(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
 class SolverStats:
+    klu_ordering: int
     steady_state_reached: bool
     def __init__(self) -> None:
         ...
@@ -2174,6 +2176,7 @@ class SteadyStateOptions:
     force_dense_linear_solver: bool
     force_sparse_linear_solver: bool
     jacobian: str
+    klu_ordering: str
     method: str
     newton_burst: bool
     def __init__(self) -> None:
@@ -2284,6 +2287,9 @@ class SteadyStateResultCore:
         ...
     @property
     def integrator_failed(self) -> bool:
+        ...
+    @property
+    def klu_ordering(self) -> str:
         ...
     @property
     def linear_solver(self) -> str:

@@ -1868,7 +1868,8 @@ class LiveStepper final : public SteadyStepper {
             if (!LS_) {
                 throw std::runtime_error("SUNLinSol_KLU failed (steady_state)");
             }
-            set_klu_ordering(LS_); // AMD, not SUNDIALS' COLAMD (issue #2176)
+            // AMD, not SUNDIALS' COLAMD (issue #2176), or the solve's own (#2306).
+            set_klu_ordering(LS_, opts.klu_ordering);
             CVodeSetLinearSolver(cvode_mem_, LS_, A_);
 
             if (!analytical) {
@@ -9071,6 +9072,13 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     // same reason as above — though a retry cannot change this one, since only
     // jacobian="jax" moves the routing and the retry sets "fd".
     result.linear_solver = ss_linear_solver_name(model, rhs, *effective, ns);
+#ifdef BNGSIM_HAS_KLU
+    // The ordering that march's KLU factored in (issue #2306), by the rule the
+    // marcher set it with.
+    if (result.linear_solver == "klu") {
+        result.klu_ordering = klu_ordering_name(klu_ordering(effective->klu_ordering));
+    }
+#endif
     // The state the march ran away from (issue #2207), to tell whether the
     // solve still returns it after the polish below.
     const std::vector<double> ran_from =

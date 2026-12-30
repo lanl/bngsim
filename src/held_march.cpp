@@ -340,7 +340,7 @@ CvodeSimulator::Impl::HeldMarchEngine::settings(const SteadyStateOptions &opts, 
         settings_->atol_vec == opts.atol_vec &&
         settings_->atol_track_decades == opts.atol_track_decades &&
         settings_->max_steps == opts.max_steps && settings_->jacobian == jacobian &&
-        settings_->quiet_solver_errors == quiet)
+        settings_->klu_ordering == opts.klu_ordering && settings_->quiet_solver_errors == quiet)
         return settings_;
     auto run = std::make_shared<SolverOptions>();
     run->rtol = opts.rtol;
@@ -351,6 +351,7 @@ CvodeSimulator::Impl::HeldMarchEngine::settings(const SteadyStateOptions &opts, 
     run->jacobian = jacobian;
     run->force_dense_linear_solver = opts.force_dense_linear_solver;
     run->force_sparse_linear_solver = opts.force_sparse_linear_solver;
+    run->klu_ordering = opts.klu_ordering;
     run->codegen_so_path = opts.codegen_so_path;
     run->codegen_c_source = opts.codegen_c_source;
     run->quiet_solver_errors = quiet;

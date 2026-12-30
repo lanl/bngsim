@@ -613,6 +613,30 @@ _UNAVAILABLE_NF_METHODS: dict[str, str] = _unavailable_nf_methods
 # sensitivity auto-codegen path here share one source of truth.
 
 
+#: The orderings ``Simulator(klu_ordering=)`` takes, as ``BNGSIM_KLU_ORDERING``
+#: does (``include/bngsim/klu_ordering.hpp``), each at SUNDIALS' code for it,
+#: which is what ``solver_stats["klu_ordering"]`` holds.
+KLU_ORDERINGS = ("amd", "colamd", "natural")
+
+
+def _klu_ordering_name(value: object) -> str:
+    """``Simulator(klu_ordering=)`` as the core's options take it: the name in
+    lower case, or ``""`` for ``None``, which leaves the ordering to
+    ``BNGSIM_KLU_ORDERING`` (issue #2306). Any other value is refused here, with
+    the names the variable takes, and not at the first run on KLU."""
+    if value is None:
+        return ""
+    name = value.lower() if isinstance(value, str) else None
+    if name not in KLU_ORDERINGS:
+        raise UsageError(
+            f"klu_ordering={value!r}: expected 'amd', 'colamd' or 'natural', or None for "
+            "the ordering BNGSIM_KLU_ORDERING names (AMD where it is unset).",
+            code="usage.invalid_argument",
+            details={"arguments": ["klu_ordering"], "accepted": list(KLU_ORDERINGS)},
+        )
+    return name
+
+
 def _ssa_flag_on(name: str) -> bool:
     """Whether the SSA selector's environment flag *name* is on, read as the C++
     selector's ``on()`` reads it: set, non-empty and not starting with ``0``.
@@ -1315,6 +1339,24 @@ class Simulator:
         the analytical Jacobian and raises with ``jacobian="fd"``. f(y) ≡ 0
         makes such a model a steady state that solves immediately, as it did
         before #128.
+    klu_ordering : {"amd", "colamd", "natural"}, optional
+        Only used for ``method="ode"``, and only where the linear solver is KLU.
+        The ordering KLU factors the Newton matrix in, for this Simulator alone
+        (issue #2306): ``"amd"``, ``"colamd"`` (SUNDIALS' own default) or
+        ``"natural"`` (none), in any case. Default ``None``: the ordering
+        ``BNGSIM_KLU_ORDERING`` names, and AMD where that is unset. A name given
+        here is used whatever the variable says, so two Simulators in one
+        process can factor one model in two orderings; any other name raises
+        :class:`ValueError`. The ordering changes the factor, so a run's cost
+        and its last bits, and not its answer. A run on a dense solver does not
+        read it.
+
+        It reaches :meth:`run`, :meth:`run_batch` and the march of
+        :meth:`steady_state`. The ordering that ran is
+        ``result.record["backend"]["klu_ordering"]`` (``None`` where the solver
+        was not KLU) and :attr:`SteadyStateResult.klu_ordering` (``""`` there);
+        ``result.solver_stats["klu_ordering"]`` has it as a number, 0 for AMD,
+        1 for COLAMD and 2 for natural, and -1 where the solver was not KLU.
     switches : {"held", "live"}, optional
         The engine an ODE run is made on. Leave it out for the default, the
         held engine (issue #2060). For each switch of the model (an ``if()`` or
@@ -1460,6 +1502,8 @@ class Simulator:
         "_force_dense_linear_solver",
         # ...and the mirror flag, forcing KLU past the size/density gates (GH #29)
         "_force_sparse_linear_solver",
+        # The ordering KLU factors in, "" for the process's (issue #2306)
+        "_klu_ordering",
         # Code-generated RHS support
         "_codegen",
         "_codegen_so_path",
@@ -1536,6 +1580,7 @@ class Simulator:
         jacobian: str = "auto",
         force_dense_linear_solver: bool = False,
         force_sparse_linear_solver: bool = False,
+        klu_ordering: str | None = None,
         codegen: bool | None = None,
         net_path: str = "",
         sensitivity_params: list[str] | None = None,
@@ -1938,6 +1983,7 @@ class Simulator:
             )
         self._force_dense_linear_solver = bool(force_dense_linear_solver)
         self._force_sparse_linear_solver = bool(force_sparse_linear_solver)
+        self._klu_ordering = _klu_ordering_name(klu_ordering)
         self._jax_jac_evaluator = None
 
         # Registered stop conditions.
@@ -4781,6 +4827,7 @@ class Simulator:
                     jacobian=self._jacobian,
                     force_dense_linear_solver=self._force_dense_linear_solver,
                     force_sparse_linear_solver=self._force_sparse_linear_solver,
+                    klu_ordering=self._klu_ordering or None,
                     codegen=self._codegen,
                     sensitivity_params=list(self._sensitivity_params) or None,
                     sensitivity_ic=list(self._sensitivity_ic) or None,
@@ -5308,6 +5355,12 @@ class Simulator:
                 if ode
                 else None
             ),
+            klu_ordering=(
+                dict(enumerate(KLU_ORDERINGS)).get(result._solver_stats.get("klu_ordering", -1))
+                if ode
+                else None
+            ),
+            klu_ordering_requested=(self._klu_ordering or None) if ode else None,
             sensitivity_rhs=(
                 ("analytic" if self._codegen_provides_sens_rhs() else "difference_quotient")
                 if ode and sens
@@ -7756,6 +7809,7 @@ class Simulator:
                 opts.jacobian = self._jacobian
                 opts.force_dense_linear_solver = self._force_dense_linear_solver
                 opts.force_sparse_linear_solver = self._force_sparse_linear_solver
+                opts.klu_ordering = self._klu_ordering
                 opts.continues_trajectory = self._continues_trajectory
                 # Issue #2164: the rows' observables and functions, where the
                 # result keeps them or what is done with it after the run
@@ -10359,6 +10413,7 @@ class Simulator:
                 # rule picked (#1313).
                 opts.force_dense_linear_solver = self._force_dense_linear_solver
                 opts.force_sparse_linear_solver = self._force_sparse_linear_solver
+                opts.klu_ordering = self._klu_ordering
                 opts.timeout_seconds = timeout_seconds
                 opts.steady_state = steady_state
                 opts.steady_state_tol = steady_state_tol
@@ -11369,6 +11424,7 @@ class Simulator:
         atol_spec.apply_to(opts)
         opts.max_steps = max_steps
         opts.jacobian = self._jacobian
+        opts.klu_ordering = self._klu_ordering
         if self._codegen_so_path:
             opts.codegen_so_path = self._codegen_so_path
         if self._codegen_c_source:
@@ -12020,6 +12076,7 @@ class Simulator:
         # built with force_sparse_linear_solver=True still factored densely here.
         opts.force_dense_linear_solver = self._force_dense_linear_solver
         opts.force_sparse_linear_solver = self._force_sparse_linear_solver
+        opts.klu_ordering = self._klu_ordering
         if self._codegen_so_path:
             opts.codegen_so_path = self._codegen_so_path
             opts.codegen_library = self._steady_state_library()
@@ -13617,6 +13674,7 @@ class Simulator:
             # Issue #128 — same dense/sparse routing as steady_state().
             opts.force_dense_linear_solver = self._force_dense_linear_solver
             opts.force_sparse_linear_solver = self._force_sparse_linear_solver
+            opts.klu_ordering = self._klu_ordering
             if self._codegen_so_path:
                 opts.codegen_so_path = self._codegen_so_path
                 opts.codegen_library = library
@@ -16670,6 +16728,11 @@ class SteadyStateResult:
         corpus models, for the same answer. The KINSOL polish and the
         ``dY_ss/dp`` solve factor a *reduced* matrix and are always dense; this
         field does not describe them.
+    klu_ordering : str
+        The ordering that march's KLU factored in (issue #2306): ``"amd"``,
+        ``"colamd"`` or ``"natural"``, as the Simulator's ``klu_ordering=`` or
+        ``BNGSIM_KLU_ORDERING`` gave it. ``""`` where ``linear_solver`` is not
+        ``"klu"``.
     sens_jacobian_source, sens_dfdp_source : str
         How each factor of ``dY_ss/dp = -J⁻¹·(∂f/∂p)`` was built.
         ``sens_jacobian_source`` is ``"codegen"`` (compiled analytical Jacobian),
@@ -16914,6 +16977,7 @@ class SteadyStateResult:
         "solver_jacobian_retried",
         "atol_retried",
         "linear_solver",
+        "klu_ordering",
         "sens_jacobian_source",
         "sens_dfdp_source",
         "sens_output_source",
@@ -17027,6 +17091,8 @@ class SteadyStateResult:
         # Issue #128 — which direct linear solver the march factored with. An
         # older core had no sparse route at all, hence the default.
         self.linear_solver = getattr(core, "linear_solver", "dense")
+        # Issue #2306: the ordering that march's KLU factored in, "" otherwise.
+        self.klu_ordering = getattr(core, "klu_ordering", "")
         self.sens_jacobian_source = getattr(core, "sens_jacobian_source", "")
         self.sens_dfdp_source = getattr(core, "sens_dfdp_source", "")
         # Issues #75, #1002 — how much of d(func)/dp the compiled chain rule

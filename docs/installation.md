@@ -366,7 +366,7 @@ tool needs to report differently:
 Stable feature keys: `nfsim`, `rulemonkey`, `klu`, `lapack_dense`, `mir`,
 `libsbml`, `antimony`, `vivarium`, `pysb`, `bngl`, `sbml_import`,
 `sbml_ssa`, `sbml_psa`, `antimony_import`, `codegen`, `output_sensitivities`,
-`effective_ic_sensitivity`, `event_sensitivities`,
+`effective_ic_sensitivity`, `klu_ordering`, `event_sensitivities`,
 `cross_compartment_sensitivities`, `per_species_atol`, `tracking_atol`.
 
 **Behavior keys** — the last four answer a different question from the rest:

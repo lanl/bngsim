@@ -1429,6 +1429,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("roundoff_first_row", &bngsim::SolverStats::roundoff_first_row)
         .def_readwrite("roundoff_spacing", &bngsim::SolverStats::roundoff_spacing)
         .def_readwrite("linear_solver", &bngsim::SolverStats::linear_solver)
+        .def_readwrite("klu_ordering", &bngsim::SolverStats::klu_ordering)
         .def_readwrite("n_dense_blas_factorizations",
                        &bngsim::SolverStats::n_dense_blas_factorizations)
         .def_readwrite("steady_state_reached", &bngsim::SolverStats::steady_state_reached)
@@ -1459,6 +1460,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
             d["roundoff_first_row"] = s.roundoff_first_row;
             d["roundoff_spacing"] = s.roundoff_spacing;
             d["linear_solver"] = s.linear_solver;
+            d["klu_ordering"] = s.klu_ordering;
             d["steady_state_reached"] = s.steady_state_reached;
             d["steady_state_residual"] = s.steady_state_residual;
             return d;
@@ -1538,6 +1540,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
                        &bngsim::SolverOptions::force_dense_linear_solver)
         .def_readwrite("force_sparse_linear_solver",
                        &bngsim::SolverOptions::force_sparse_linear_solver)
+        .def_readwrite("klu_ordering", &bngsim::SolverOptions::klu_ordering)
         .def_readwrite("continues_trajectory", &bngsim::SolverOptions::continues_trajectory)
         .def_readwrite("quiet_solver_errors", &bngsim::SolverOptions::quiet_solver_errors)
         .def_readwrite("record_observables", &bngsim::SolverOptions::record_observables)
@@ -4440,6 +4443,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
                        &bngsim::SteadyStateOptions::force_dense_linear_solver)
         .def_readwrite("force_sparse_linear_solver",
                        &bngsim::SteadyStateOptions::force_sparse_linear_solver)
+        .def_readwrite("klu_ordering", &bngsim::SteadyStateOptions::klu_ordering)
         .def_readwrite("codegen_so_path", &bngsim::SteadyStateOptions::codegen_so_path)
         // Issue #2225 — the library at codegen_so_path, kept loaded by the caller.
         // std::optional, so the generated stub says it may be None, as it may.
@@ -4533,6 +4537,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         // matrix; the only outward sign of the routing, which changes the cost
         // and not the answer.
         .def_readonly("linear_solver", &bngsim::SteadyStateResult::linear_solver)
+        .def_readonly("klu_ordering", &bngsim::SteadyStateResult::klu_ordering)
         .def_readonly("sens_jacobian_source", &bngsim::SteadyStateResult::sens_jacobian_source)
         .def_readonly("sens_dfdp_source", &bngsim::SteadyStateResult::sens_dfdp_source)
         // Issues #75, #1002 — "codegen" / "partial" / "none": how much of the
