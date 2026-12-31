@@ -296,3 +296,111 @@ def test_a_clamp_under_a_power_takes_the_steps_of_the_law_without_it(tmp_path, l
     assert run.solver_stats["n_steps"] <= 1.5 * plain.solver_stats["n_steps"]
     exact = 2 * (10**2.5 - 6**2.5)
     assert np.asarray(run.species)[-1, 1] == pytest.approx(exact, rel=1e-10)
+
+
+# d(body)/dA at K = 2, for a function of the state that no rate law calls (issue #1744).
+OUTPUTS = {
+    "hypot(Atot,K)": lambda a: a / math.hypot(a, 2.0),
+    "cot(Atot/K)": lambda a: -0.5 / math.sin(a / 2) ** 2,
+    "sec(Atot/K/5)": lambda a: 0.1 * math.tan(a / 10) / math.cos(a / 10),
+    "csc(Atot/K)": lambda a: -0.5 * math.cos(a / 2) / math.sin(a / 2) ** 2,
+}
+
+
+@pytest.mark.parametrize("body", sorted(OUTPUTS))
+def test_an_output_that_calls_one_has_its_sensitivity(tmp_path, body):
+    net = tmp_path / "m.net"
+    net.write_text(
+        "begin parameters\n 1 s 1.5\n 2 k 0.3\n 3 K 2.0\nend parameters\n"
+        "begin species\n 1 A() 1.0\nend species\n"
+        "begin reactions\n 1 0 1 s\n 2 1 0 k\nend reactions\n"
+        "begin groups\n 1 Atot 1\nend groups\n"
+        f"begin functions\n 1 out() {body}\nend functions\n"
+    )
+    sim = bngsim.Simulator(bngsim.Model.from_net(net), method="ode", sensitivity_params=["k"])
+    result = sim.run(sample_times=[0.0, 1.0, 2.0], rtol=1e-10, atol=1e-12)
+    slope = result.output_sensitivities("expression:out")[-1, 0, 0]
+    expected = OUTPUTS[body](result.species[-1, 0]) * result.sensitivities[-1, 0, 0]
+    assert slope == pytest.approx(expected, rel=1e-12)
+
+
+# ─── hypot at its corner, where nothing moves off it ─────────────────────────
+
+AT_REST = """begin parameters
+    1 ks 0
+    2 kd 0.5
+    3 a 0
+    4 b 0
+    5 kr {kr}
+end parameters
+begin functions
+    1 amp() hypot(Xobs,Xobs)
+    2 rate() {law}
+end functions
+begin species
+    1 X() 0
+    2 P() 0
+end species
+begin reactions
+    1 0 1 ks
+    2 1 0 kd
+    3 0 2 rate
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+
+
+def _at_rest(tmp_path, params, kr="1", law="kr"):
+    net = tmp_path / "m.net"
+    net.write_text(AT_REST.format(kr=kr, law=law))
+    sim = bngsim.Simulator(bngsim.Model.from_net(net), method="ode", sensitivity_params=params)
+    return sim.run(sample_times=[0.0, 2.0, 4.0], rtol=1e-9, atol=1e-12)
+
+
+def test_an_output_on_the_corner_of_hypot_reports_no_slope(tmp_path):
+    """0 is the slope of neither side, and an optimizer stops on it."""
+    result = _at_rest(tmp_path, ["ks"])
+    assert np.isnan(result.output_sensitivities("expression:amp")[1:, 0, 0]).all()
+
+
+@pytest.mark.parametrize("params", [["a"], ["b"]])
+@pytest.mark.parametrize("written", [{"kr": "1+hypot(a,b)"}, {"law": "1+hypot(a,b)"}])
+def test_a_parameter_on_the_corner_of_hypot_is_refused(tmp_path, params, written):
+    with pytest.raises(bngsim.SensitivityUnsupportedError, match="hypot"):
+        _at_rest(tmp_path, params, **written)
+
+
+def test_a_law_that_is_smooth_through_the_corner_is_not_refused(tmp_path):
+    result = _at_rest(tmp_path, ["a"], law="1+hypot(a^2,a^2)+3*a")
+    assert result.sensitivities[-1, 1, 0] == pytest.approx(12.0, rel=1e-8)
+
+
+# ─── What the event reads through a volume ───────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("value", "slope"),
+    [("A", 0.0), ("R", 0.0), ("A*B", None)],
+)
+def test_a_value_that_reads_an_amount_moves_with_the_volume(value, slope):
+    """An amount is a concentration times a volume that the value does not name."""
+    text = (
+        "compartment V = 2, W = 5; substanceOnly species A in V; species B in V, X in W;"
+        "A = 2.5; B = 1; X = 1; R := 3*A; J1: A -> ; 0.1*A;"
+        f"E1: at (time >= 1.37): X = {value}"
+    )
+
+    def run(volume, **kw):
+        model = bngsim.Model.from_antimony_string(text)
+        model.set_param("V", volume)
+        sim = bngsim.Simulator(model, method="ode", **kw)
+        return sim.run(sample_times=[0.0, 1.5, 3.0], rtol=1e-11, atol=1e-13)
+
+    result = run(2.0, sensitivity_params=["V"])
+    x = list(result.species_names).index("X")
+    if slope is None:
+        h = 1e-4
+        slope = (run(2.0 + h).species[-1, x] - run(2.0 - h).species[-1, x]) / (2 * h)
+    assert result.sensitivities[-1, x, 0] == pytest.approx(slope, abs=1e-6)

@@ -1462,11 +1462,12 @@ class NetworkModel {
     struct DualShadow;
     DualShadow *dual_shadow_();
     // `dt` moves the time, and with `names_move` a species an expression names
-    // moves as `dconc` says.
+    // moves as `dconc` says. `reads`, where given, is what the caller reads
+    // next: no other observable or function is evaluated.
     template <class Lane>
     bool dual_evaluate_(Lane &lane, double t, const double *conc, const double *dconc,
                         int seed_param, bool functions_only, bool with_deferred, double dt = 0.0,
-                        bool names_move = false);
+                        bool names_move = false, const ReadPlan *reads = nullptr);
     bool dual_evaluate_seeded_(DualShadow &shadow, DualContext &ctx, double t, const double *conc,
                                const double *dconc, int seed_param, bool functions_only,
                                bool with_deferred);

@@ -93,6 +93,8 @@ struct NetworkModel::DualShadow : DualLane<Dual> {
     std::unique_ptr<DualLane<LeadDual>> lead;
     bool lead_tried = false;
     long long lead_evaluations = 0;
+    // The state's direction, for dual_expression_derivative: zero between calls.
+    std::vector<double> direction;
     // For tests: BNGSIM_DUAL_LEADING_TERMS=always, read when this is built,
     // runs every evaluation along a direction on LeadDuals, with none on Duals
     // first. Its answers are the two lanes' to the bit, which is what the two
@@ -270,10 +272,12 @@ template <class D> std::string dual_build_lane(NetworkModel::Impl &impl, DualLan
 // (compute_species_factor_ode).
 template <class Lane>
 void dual_sum_observables(const NetworkModel::Impl &impl, Lane &s, const double *conc,
-                          const double *dconc) {
+                          const double *dconc, const std::vector<int> *only = nullptr) {
     using D = std::decay_t<decltype(s.time)>;
     const int ns = static_cast<int>(impl.species.size());
-    for (std::size_t j = 0; j < impl.observables.size(); ++j) {
+    const std::size_t count = only != nullptr ? only->size() : impl.observables.size();
+    for (std::size_t k = 0; k < count; ++k) {
+        const std::size_t j = only != nullptr ? static_cast<std::size_t>((*only)[k]) : k;
         double total = 0.0;
         double total_d = 0.0;
         for (const auto &entry : impl.observables[j].entries) {
@@ -390,7 +394,7 @@ bool NetworkModel::dual_moving_(DualShadow &s) {
 template <class Lane>
 bool NetworkModel::dual_evaluate_(Lane &s, double t, const double *conc, const double *dconc,
                                   int seed_param, bool functions_only, bool with_deferred,
-                                  double dt, bool names_move) {
+                                  double dt, bool names_move, const ReadPlan *reads) {
     if (!s.eval) {
         return false;
     }
@@ -399,9 +403,18 @@ bool NetworkModel::dual_evaluate_(Lane &s, double t, const double *conc, const d
     const int ns = n_species();
     const int np = static_cast<int>(impl.parameters.size());
 
-    for (int i = 0; i < np; ++i) {
+    const bool all = reads == nullptr || reads->full;
+    const auto set_param = [&](int i) {
         s.params[static_cast<std::size_t>(i)] = D::input(
             impl.parameters[static_cast<std::size_t>(i)].value, i == seed_param ? 1.0 : 0.0);
+    };
+    // Where a parameter moves, any may move with it.
+    if (all || seed_param >= 0) {
+        for (int i = 0; i < np; ++i) {
+            set_param(i);
+        }
+    } else {
+        std::for_each(reads->parameters.begin(), reads->parameters.end(), set_param);
     }
     // A parameter derived from the one that moves moves with it, in the order
     // refresh_derived_params() takes, the moving one held against its own
@@ -418,20 +431,31 @@ bool NetworkModel::dual_evaluate_(Lane &s, double t, const double *conc, const d
     // A species name an expression reads is the Species slot the interpreter
     // binds, which compute_derivs does not move: a constant here as there. An
     // event reads it after the state is written into it (`names_move`).
-    for (int i = 0; i < ns; ++i) {
+    const auto set_species = [&](int i) {
         s.species[static_cast<std::size_t>(i)] =
             names_move ? D::input(conc[i], dconc != nullptr ? dconc[i] : 0.0)
                        : D(impl.species[static_cast<std::size_t>(i)].concentration);
+    };
+    if (all) {
+        for (int i = 0; i < ns; ++i) {
+            set_species(i);
+        }
+    } else {
+        std::for_each(reads->species.begin(), reads->species.end(), set_species);
     }
     s.time = dt != 0.0 ? D::input(t, dt) : D(t);
 
     const bool evaluate_functions_here = impl.has_functions || functions_only;
     std::fill(s.funcs.begin(), s.funcs.end(), D(std::numeric_limits<double>::quiet_NaN()));
     if (evaluate_functions_here) {
-        dual_sum_observables(impl, s, conc, dconc);
+        dual_sum_observables(impl, s, conc, dconc, all ? nullptr : &reads->observables);
         // evaluate_functions: one function a group, as dual_shadow_ checked.
         const auto &bindings = impl.shared->var_param_bindings;
         for (const auto &[func_idx, param_idx] : bindings) {
+            if (!all && std::find(reads->functions.begin(), reads->functions.end(), func_idx) ==
+                            reads->functions.end()) {
+                continue;
+            }
             const auto &fn = impl.functions[static_cast<std::size_t>(func_idx)];
             const int id = s.function_ids[static_cast<std::size_t>(func_idx)];
             if (fn.evaluator_id < 0 || id < 0 || (fn.deferred && !with_deferred)) {
@@ -1012,11 +1036,13 @@ bool NetworkModel::dual_expression_derivative(int expr_id, double t, const doubl
     if (!s->eval || expr_id < 0) {
         return false;
     }
-    const auto ns = static_cast<std::size_t>(n_species());
-    std::vector<double> dconc(ns, 0.0);
+    // Zero but for the species that moves, which is put back below.
+    std::vector<double> &dconc = s->direction;
+    dconc.resize(static_cast<std::size_t>(n_species()), 0.0);
     if (along == DualDirection::Species) {
         dconc.at(static_cast<std::size_t>(idx0)) = 1.0;
     }
+    const ReadPlan &reads = kept_read_plan({expr_id});
     const int seed_param = along == DualDirection::Parameter ? idx0 : -1;
     const double dt = along == DualDirection::Time ? 1.0 : 0.0;
 
@@ -1032,11 +1058,11 @@ bool NetworkModel::dual_expression_derivative(int expr_id, double t, const doubl
             }
         }
         if (it->second < 0 || !dual_evaluate_(lane, t, conc, dconc.data(), seed_param, true, true,
-                                              dt, /*names_move=*/true)) {
+                                              dt, /*names_move=*/true, &reads)) {
             return false;
         }
         for (const auto &sp : impl_->species) {
-            if (sp.volume_param_idx0 >= 0 &&
+            if (seed_param >= 0 && sp.volume_param_idx0 >= 0 &&
                 lane.params[static_cast<std::size_t>(sp.volume_param_idx0)].d != 0.0) {
                 return false;
             }
@@ -1062,6 +1088,9 @@ bool NetworkModel::dual_expression_derivative(int expr_id, double t, const doubl
         }
         return true;
     });
+    if (along == DualDirection::Species) {
+        dconc[static_cast<std::size_t>(idx0)] = 0.0;
+    }
     if (!ok || tied || !std::isfinite(out.v) || !std::isfinite(out.d)) {
         return false;
     }

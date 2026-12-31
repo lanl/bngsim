@@ -43,6 +43,9 @@ from typing import Any
 
 # sympy's names for the calls a description prints, back as a law writes them.
 _AS_WRITTEN = {"Abs": "abs", "Min": "min", "Max": "max", "clampval": "clamp"}
+# Bends where both of its arguments are 0. Not in _BEND_CALL, which the search for
+# crossings reads: a run passes that point in no direction it could look for.
+_HYPOT = re.compile(r"\bhypot\s*\(")
 _SYMPY_CALL = re.compile(r"\b(Abs|Min|Max|clampval)\(")
 
 
@@ -200,7 +203,8 @@ def _law_symbols(law) -> frozenset:
 def _bend_points(expr, sp) -> list[tuple[str, Any, Any, list[Any]]]:
     """``(construct, at, node, sides)`` for each bend of *expr*: ``at`` is the
     quantity that is 0 on it, and ``sides`` what *node* is on either side of it,
-    to be put in for *node* to read the law there: ``±u`` for ``abs(u)``, the
+    to be put in for *node* to read the law there: ``±u`` for ``abs(u)``, ``±u``
+    and ``±v`` for ``hypot(u, v)``, the
     two values of ``clamp`` at an edge, and true and false for a comparison of
     an ``if()`` condition. A ``min`` / ``max`` has no ``at``: its ``sides`` are
     its arguments, of which the tied ones are the caller's to find."""
@@ -214,6 +218,10 @@ def _bend_points(expr, sp) -> list[tuple[str, Any, Any, list[Any]]]:
         if isinstance(node, sp.Abs):
             u = node.args[0]
             found.append((f"abs({u})", u, node, [u, -u]))
+        elif type(node).__name__ == "hypot":
+            # A cone: at its tip the slope is one arm's size along that arm.
+            u, v = node.args
+            found.append((f"hypot({u}, {v})", node, node, [u, -u, v, -v]))
         elif isinstance(node, (sp.Max, sp.Min)):
             found.append(
                 (f"{type(node).__name__.lower()}{node.args}", None, node, list(node.args))
@@ -302,7 +310,9 @@ class _Reading:
         }
 
         def has_bend(text: str) -> bool:
-            return bool(_BEND_CALL.search(text) or has_condition_construct(text))
+            return bool(
+                _BEND_CALL.search(text) or _HYPOT.search(text) or has_condition_construct(text)
+            )
 
         # A rate law with no bend and no condition has nothing to sit on, and is not parsed.
         texts, roots = _rate_law_texts(names, reactions, functions, species, ic_refs)

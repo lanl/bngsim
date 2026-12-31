@@ -336,6 +336,18 @@ def _guarded_hypot(sp):
     return type("hypot", (hypot,), {"fdiff": _fdiff})
 
 
+def without_hypot_guard(expr):
+    """*expr* with :func:`_guarded_hypot`'s calls as sympy's own, whose partial at
+    the origin is not a number. The guard is for a rate law, where a run passes
+    the origin in an instant; an output there has no derivative to report, and
+    neither has a derived parameter, which holds still."""
+    from sympy.codegen.cfunctions import hypot
+
+    return expr.replace(
+        lambda e: isinstance(e, hypot) and type(e) is not hypot, lambda e: hypot(*e.args)
+    )
+
+
 def exprtk_closed_form_bindings(sp) -> dict:
     """``{name: callable}`` for the ExprTk calls sympy has under another name or
     not at all, each written out as ExprTk defines it (third_party/exprtk), for a
@@ -3259,6 +3271,7 @@ def differentiate_expression_output_partials(
     sym_expr = parse_to_sympy(body, symbols=_OutputSymbols(), closed_forms=True)
     if sym_expr is None:
         return None, "could not parse expression for differentiation"
+    sym_expr = without_hypot_guard(sym_expr)
 
     # Keyword-named params get a safe alias in _exprtk_to_sympy; round-trip it
     # here so the sympy symbol name resolves back to the right kind / C ref.

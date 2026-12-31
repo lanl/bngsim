@@ -3063,6 +3063,7 @@ def _prepare_derived_expr(
     import sympy as sp
 
     from bngsim._expr_sympy import to_sympy
+    from bngsim._jacobian import without_hypot_guard
 
     read, reason = _read_derived_expr(expr, primary_names, derived_names, allow_no_reference)
     if read is None:
@@ -3071,7 +3072,7 @@ def _prepare_derived_expr(
 
     sym_map: dict[str, sp.Symbol] = {sym_name_of[p]: sp.Symbol(sym_name_of[p]) for p in referenced}
     try:
-        sym_expr = to_sympy(tree, derived=True, symbol_alias=sym_name_of)
+        sym_expr = without_hypot_guard(to_sympy(tree, derived=True, symbol_alias=sym_name_of))
     except Exception as exc:
         return None, f"{type(exc).__name__}: {exc}"
 

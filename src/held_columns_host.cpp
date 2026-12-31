@@ -650,6 +650,8 @@ class CvodeSimulator::Impl::HeldColumnsHost::FireDerivative {
     Difference in_species(const Value &v, int j, bool check);
     Difference in_parameter(const Value &v, int idx);
     Difference in_time(const Value &v);
+    // The parameters `expr` reads through the volume of a species given as an amount.
+    void add_volumes(int expr, std::unordered_set<int> &parameters) const;
 
     void refuse_a_second_resize(std::size_t a, const std::vector<char> &assigned_before);
     [[noreturn]] void refuse_not_smooth(const Value &v, const std::string &in);
@@ -753,9 +755,10 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::difference(
     return {finite_or_zero(d), smooth};
 }
 
-// The model stands at the read state. The dual evaluation has to give the value that the run
-// assigned, and a derivative as near the difference as the test for smoothness asks of the
-// value: where it does not, it left out something that the difference saw, which then stands.
+// The parameters stand at the run's own values, and the state is read from x_. The dual evaluation
+// has to give the value that the run assigned, and a derivative as near the difference as the test
+// for smoothness asks of the value: where it does not, it left out something that the difference
+// saw, which then stands.
 CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
 CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::exact(const Value &v, Difference d,
                                                              NetworkModel::DualDirection along,
@@ -786,7 +789,6 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_species(const Value &v
     const double h = difference_step(was, kAssignedDifferenceStep);
     const Difference d = difference(v, value_at, h, std::fabs(was), check, /*widen=*/true);
     xj = was;
-    sync(t_);
     return exact(v, d, NetworkModel::DualDirection::Species, j, h);
 }
 
@@ -817,6 +819,38 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_time(const Value &v) {
     return exact(v, d, NetworkModel::DualDirection::Time, 0, h);
 }
 
+// The state is a concentration, and an observable of a species given as an amount is that
+// times the compartment's volume, which the expression does not name: `X = A` read dX/dV as
+// d[A]/dV alone.
+void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::add_volumes(
+    int expr, std::unordered_set<int> &parameters) const {
+    const NetworkModel::ReadPlan &reads = model_.kept_read_plan({expr});
+    const auto &species = model_.species();
+    const auto add = [&](const Observable &observable) {
+        for (const auto &entry : observable.entries) {
+            const auto j = static_cast<std::size_t>(entry.species_index - 1);
+            if (entry.species_index < 1 || j >= species.size() || !species[j].amount_valued)
+                continue;
+            const int volume = species[j].volume_param_idx0;
+            if (volume < 0 || !parameters.insert(volume).second)
+                continue;
+            const Parameter &p = model_.parameters()[static_cast<std::size_t>(volume)];
+            if (p.is_expression && p.evaluator_id >= 0) {
+                std::vector<int> behind;
+                model_.expression_support(p.evaluator_id, nullptr, &behind);
+                parameters.insert(behind.begin(), behind.end());
+            }
+        }
+    };
+    if (reads.full) {
+        for (const Observable &observable : model_.observables())
+            add(observable);
+    } else {
+        for (const int j : reads.observables)
+            add(model_.observables()[static_cast<std::size_t>(j)]);
+    }
+}
+
 void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::add_row(
     std::size_t r, std::size_t a, const std::vector<char> &assigned_before,
     const std::vector<char> &species_moves, bool any_tau_moves, crossing::Fire &out) {
@@ -826,7 +860,8 @@ void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::add_row(
 
     std::vector<int> reads, reads_parameters;
     model_.expression_support(expr, &reads, &reads_parameters);
-    const std::unordered_set<int> has_parameter(reads_parameters.begin(), reads_parameters.end());
+    std::unordered_set<int> has_parameter(reads_parameters.begin(), reads_parameters.end());
+    add_volumes(expr, has_parameter);
     Value v{k, expr, model_.evaluator().evaluate(expr), 0.0};
     v.reach = std::fabs(v.here);
     for (int j : reads)
