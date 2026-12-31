@@ -462,15 +462,15 @@ _PARKED_EXACT: dict = {}
 
 
 def _parked_twin_error(
-    data_dir, tmp_path, kind, jacobian, rtol, n_points, n_idle, switches="live"
+    data_dir, tmp_path, kind, jacobian, rtol, n_points, n_idle, switches="live", t_end=150.0
 ):
     """The largest |x − exact| / max|exact| over the observables of `kind`'s
     run, against its exact twin at rtol 1e-12 on the same grid; None where the
     run is refused as resting on its step (issue #1548), and the error's text
     where it fails otherwise."""
     text, exact_text = _ltype_variant((data_dir / _LTYPE).read_text(), kind)
-    window = dict(t_span=(0.0, 150.0), n_points=n_points)
-    key = (kind, n_points)
+    window = dict(t_span=(0.0, t_end), n_points=n_points)
+    key = (kind, n_points, t_end)
     if key not in _PARKED_EXACT:
         exact_model = _write(tmp_path, exact_text, f"{kind}_exact.net")
         _PARKED_EXACT[key] = np.asarray(
@@ -505,8 +505,8 @@ def test_a_parked_twin_is_refused_or_right_at_every_tolerance(
     tolerance and grid here, but for 12 runs of ``moving`` (whose threshold
     only touches Voltage), and those are within 1e-5 of the exact twin. These
     pass on main since #1548; they pin the matrix the issue measured, to
-    t = 150. A run of ``moving`` that ends near t = 25 to 60 can still return
-    the far branch with no error, which keeps #1451 open.
+    t = 150. Here a run of ``moving`` that ends near t = 25 to 60 can still
+    return the far branch with no error; the held engine refuses it.
 
     ``damped`` may instead fail CVODE's own test, which is loud: whether it
     does moves with the tolerance's last digits (none of these cells does on
@@ -539,20 +539,35 @@ def test_a_parked_twin_beside_idle_species_is_refused_or_right(
 
 @pytest.mark.parametrize("rtol", [3e-6, 1e-7, 1e-8, 1e-10])
 @pytest.mark.parametrize("n_points", [2, 11, 301])
-@pytest.mark.parametrize("kind", ["fixture", "split", "ramp", "latch", "damped"])
+@pytest.mark.parametrize("kind", ["fixture", "split", "ramp", "latch", "damped", "moving"])
 @pytest.mark.parametrize("jacobian", ["auto", "fd"])
 def test_a_parked_twin_is_refused_or_right_on_the_held_engine(
     data_dir, tmp_path, kind, jacobian, rtol, n_points
 ):
     """Issue #1451 on the held engine (``switches="held"``): ``latch`` and
     ``damped``, whose far branch carries Voltage on past the step, came out up
-    to 86% off with no error on 24 of their 48 cells. ``moving`` is left
-    out: its threshold passes 1e-11 from Voltage and the run's own error is
-    larger than that, so the held engine still locates two crossings the exact
-    trajectory does not make."""
+    to 86% off with no error on 24 of their 48 cells. So did ``moving``, whose
+    threshold passes 1e-11 from Voltage: the run's own error is larger than that,
+    and the threshold's speed there was taken to say that Voltage crosses it."""
     err = _parked_twin_error(data_dir, tmp_path, kind, jacobian, rtol, n_points, 0, "held")
     assert not isinstance(err, str), err
     assert err is None or err <= 1e-5, err
+
+
+@pytest.mark.parametrize("rtol", [1e-6, 1e-7, 3e-8, 1e-8, 1e-9, 1e-10])
+@pytest.mark.parametrize("t_end", [21.0, 25.0, 27.0, 30.0, 36.0, 60.0, 90.0])
+@pytest.mark.parametrize("jacobian", ["auto", "fd"])
+def test_a_short_run_of_the_moving_twin_is_refused_or_right(
+    data_dir, tmp_path, jacobian, t_end, rtol
+):
+    """Issue #1451: ``moving`` on a short window. At 1,120 settings of the end, the
+    grid, the Jacobian and the tolerance, 684 runs came out up to 80% off with no error."""
+    for n_points in (2, 5):
+        err = _parked_twin_error(
+            data_dir, tmp_path, "moving", jacobian, rtol, n_points, 0, "held", t_end
+        )
+        assert not isinstance(err, str), err
+        assert err is None or err <= 1e-5, err
 
 
 @pytest.mark.parametrize("n_points", [2, 16])
