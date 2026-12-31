@@ -54,21 +54,23 @@ void CvodeSimulator::Impl::HeldColumnsHost::restore_nominal() {
         impl_.model.set_branch_values(branches_);
 }
 
+std::string
+CvodeSimulator::Impl::HeldColumnsHost::listed(const std::vector<int> &which) const {
+    std::string out;
+    for (std::size_t k = 0; k < which.size(); ++k) {
+        if (k > 0)
+            out += k + 1 == which.size() ? " and " : ", ";
+        out += names_[static_cast<std::size_t>(which[k])];
+    }
+    return out;
+}
+
 // Contract D12 (a): the narrowest class, so that the other columns may run without these
 // (compute_all_sensitivities retries one at a time).
 void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns(double t,
                                                            const std::vector<int> &at_a_tie,
                                                            const std::vector<int> &no_tau,
                                                            const held::Crossers &there) {
-    auto listed = [this](const std::vector<int> &which) {
-        std::string out;
-        for (std::size_t k = 0; k < which.size(); ++k) {
-            if (k > 0)
-                out += k + 1 == which.size() ? " and " : ", ";
-            out += names_[static_cast<std::size_t>(which[k])];
-        }
-        return out;
-    };
     std::ostringstream msg;
     msg << std::setprecision(17) << "Forward sensitivity is refused at t = " << t
         << " for the column" << (at_a_tie.size() + no_tau.size() > 1 ? "s" : "") << " of ";
@@ -94,6 +96,32 @@ void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns(double t,
         msg << std::exchange(join, "; ") << "branch slot " << slot;
     msg << ". The other columns may be run without "
         << (at_a_tie.size() + no_tau.size() > 1 ? "these" : "this one") << ".";
+    throw SensitivityRefusedForParameters(msg.str());
+}
+
+void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns_off_corners(double t, const double *x,
+                                                                       const double *s) {
+    if (!corners_.any())
+        return;
+    restore_nominal();
+    std::vector<HypotCorners::Column> columns;
+    for (int c = 0; c < sens_.n_total; ++c)
+        columns.push_back({s + static_cast<std::size_t>(c) * static_cast<std::size_t>(n_),
+                           c < sens_.n_p ? sens_.param_indices[static_cast<std::size_t>(c)] : -1});
+    const HypotCorners::Found found = corners_.of_a_run(t, x, columns, solver_.tol.rtol);
+    impl_.sync_model_at(t, x, n_);
+    if (found.columns.empty())
+        return;
+    const bool several = found.columns.size() > 1;
+    std::ostringstream msg;
+    msg << std::setprecision(17) << "Forward sensitivity is refused at t = " << t
+        << " for the column" << (several ? "s" : "") << " of " << listed(found.columns)
+        << ": the state rests on the corner of " << corners_.name(found)
+        << ", and a change of " << listed(found.columns)
+        << " moves u or v. The slope of hypot there for an increase is the opposite of the one "
+           "for a decrease, so the solution has no derivative with respect to "
+        << (several ? "them" : "it") << ". The other columns may be run without "
+        << (several ? "these" : "this one") << ".";
     throw SensitivityRefusedForParameters(msg.str());
 }
 

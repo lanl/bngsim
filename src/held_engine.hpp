@@ -186,6 +186,11 @@ class ColumnsHost {
     // another for it decreasing, and carry the first from there on (contract D20).
     virtual void note_one_sided(double t, const std::vector<int> &columns) = 0;
 
+    // Refuses the columns `s` that take the state `x` off a corner of the right-hand side that
+    // has no switch, on which it has rested up to `t` (contract G9, D12): hypot(u, v) where u
+    // and v are both 0 (issue #2538).
+    virtual void refuse_columns_off_corners(double t, const double *x, const double *s) = 0;
+
     // ── Rooted surfaces (issue #2055) ───────────────────────────────────────
 
     // Evaluates ∂g/∂p of rooted surface `r` at (t, x; b) into `gp` (length nc;

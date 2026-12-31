@@ -1,0 +1,312 @@
+"""A state that rests on the corner of ``hypot(u, v)``, which is where u = v = 0.
+
+Issue #2538. hypot has no derivative there: moved by ε along a direction that
+moves u or v, it is |ε| times a length. Its partials read 0 at the corner, so that
+a run can start on it and leave. A state that stays took that 0 for its whole run:
+with X = Y = 0 at rest and P made at the rate ``hypot(X, Y)``, dP/dks came back 0,
+where the one-sided value is what ``abs(X)`` gives. The steady state did the same.
+
+A column that takes the state off the corner is refused by name. Every other one is
+returned, and the expected values are closed forms.
+"""
+
+from __future__ import annotations
+
+import math
+
+import bngsim
+import numpy as np
+import pytest
+from bngsim._bngsim_core import ModelBuilder
+
+NET = """begin parameters
+    1 ks {ks}
+    2 kd 0.5
+    3 ky 0
+    4 kc 1
+    5 x0 {x0}
+end parameters
+begin functions
+    1 rate() {law}
+    2 feed() {feed}
+end functions
+begin species
+    1 X() x0
+    2 Y() 0
+    3 P() 0
+end species
+begin reactions
+    1 0 1 feed
+    2 1 0 kd
+    3 0 2 ky
+    4 2 0 kd
+    5 0 3 rate
+    6 3 0 kd
+end reactions
+begin groups
+    1 Xo 1
+    2 Yo 2
+end groups
+"""
+HYPOT = "hypot(Xo,Yo)"
+Refused = bngsim.SensitivityRefusedForParametersError
+
+
+def _model(tmp_path, law=HYPOT, ks=0, x0=0, feed="ks"):
+    net = tmp_path / "m.net"
+    net.write_text(NET.format(law=law, ks=ks, x0=x0, feed=feed))
+    return bngsim.Model.from_net(net)
+
+
+def _sim(model, params, **kwargs):
+    return bngsim.Simulator(model, method="ode", sensitivity_params=params, **kwargs)
+
+
+def _slope_of_p(model, params, times=(0, 2, 4), **kwargs):
+    run = _sim(model, params, **kwargs).run(sample_times=list(times), rtol=1e-10, atol=1e-13)
+    return np.asarray(run.sensitivities)[:, 2, :]
+
+
+def _made(t):
+    """P(t) for P' = X - P/2 where X' = 1 - X/2 and both start at 0: dP/dks of ``abs(X)``."""
+    return 4 * (1 - math.exp(-t / 2)) - 2 * t * math.exp(-t / 2)
+
+
+# ─── A run ───────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("params", [["ks"], ["ky"], ["kd", "ks"], ["ks", "ky"]])
+def test_a_column_that_leaves_the_corner_is_refused_by_name(tmp_path, params):
+    with pytest.raises(Refused, match=r"hypot\(u, v\) in function 'rate'") as refused:
+        _slope_of_p(_model(tmp_path), params)
+    said = str(refused.value)
+    assert "t = 2 " in said
+    for name in ("ks", "ky", "kd"):
+        assert (name in said) == (name in params and name != "kd")
+
+
+def test_the_columns_that_stay_on_the_corner_are_returned(tmp_path):
+    """X and Y are 0 whatever their decay is."""
+    assert (_slope_of_p(_model(tmp_path), ["kd", "kc"]) == 0).all()
+
+
+def test_a_corner_off_zero(tmp_path):
+    """X rests at ks/kd = 2, and Y at 0."""
+    model = _model(tmp_path, "hypot(Xo-2,Yo)", ks=1, x0=2)
+    with pytest.raises(Refused, match="hypot"):
+        _slope_of_p(model, ["ks"])
+    # kc is read by nothing, and ky*0 moves Y alone.
+    assert (_slope_of_p(model, ["kc"]) == 0).all()
+
+
+def test_a_corner_that_moves_with_the_state(tmp_path):
+    """X rests at x0 = ks/kd, where u = X - ks/kd: ks moves the two terms of u apart, for X
+    starts where it did, and x0 moves X alone."""
+    model = _model(tmp_path, "hypot(Xo-ks/kd,Yo)", ks=1, x0=2)
+    for name in ("ks", "x0"):
+        with pytest.raises(Refused, match="hypot"):
+            _slope_of_p(model, [name])
+
+
+def test_a_column_that_moves_the_state_and_the_corner_alike_is_returned(tmp_path):
+    """X stays at x0, which nothing moves it from, and u = X - x0 is 0 at every x0."""
+    model = _model(tmp_path, "3*x0+hypot(Xo-x0,Yo)", x0=0.7, feed="kd*x0")
+    want = 6 * (1 - math.exp(-2))
+    assert _slope_of_p(model, ["x0"])[-1, 0] == pytest.approx(want, rel=1e-9)
+
+
+def test_an_initial_condition_that_leaves_the_corner_is_refused(tmp_path):
+    with pytest.raises(Refused, match="hypot"):
+        _slope_of_p(_model(tmp_path), [], sensitivity_ic=["X()"])
+    run = _sim(_model(tmp_path), [], sensitivity_ic=["P()"]).run(t_span=(0, 4), n_points=3)
+    assert np.asarray(run.sensitivities_ic)[-1, 2, 0] == pytest.approx(math.exp(-2), rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    "law",
+    [
+        "hypot(Xo,Yo)^2",  # smooth through the corner
+        "ky*hypot(Xo,Yo)",  # times 0
+        "max(hypot(Xo,Yo),1)",  # hypot is not the one taken
+        "hypot(Xo^2,Yo)",  # u moves at second order, v not at all
+    ],
+)
+def test_a_law_with_no_corner_there_is_not_refused(tmp_path, law):
+    assert np.abs(_slope_of_p(_model(tmp_path, law), ["ks"])).max() < 1e-12
+
+
+def test_a_run_that_starts_on_the_corner_and_leaves_is_not_refused(tmp_path):
+    slope = _slope_of_p(_model(tmp_path, ks=1), ["ks"])
+    assert slope[:, 0] == pytest.approx([_made(0), _made(2), _made(4)], rel=1e-8)
+
+
+def test_a_rest_that_ends_before_the_first_row_is_seen(tmp_path):
+    """X and Y rest until 1.5, and no row is on the corner but the start."""
+    model = _model(tmp_path, feed="ks+kc*if(time()>1.5,1,0)")
+    with pytest.raises(Refused, match=r"t = 1\.5 .*column of ks:.*hypot"):
+        _slope_of_p(model, ["ks", "kc"])
+    slope = _slope_of_p(model, ["kc"])
+    assert slope[:, 0] == pytest.approx([0, _made(0.5), _made(2.5)], rel=1e-8)
+
+
+def test_a_state_that_passes_the_corner_is_not_refused(tmp_path):
+    """u = t - 2 is 0 at the row at 2, for no time: √((t-2)² + X²) is |t-2| to first order."""
+    slope = _slope_of_p(_model(tmp_path, "hypot(time()-2,Xo)"), ["ks"])
+    assert np.abs(slope).max() < 1e-6
+
+
+def test_a_state_that_settles_beside_the_corner_keeps_its_side(tmp_path):
+    """X rises to 2 and is below it at every time, so dP/dks goes to -1/kd²."""
+    slope = _slope_of_p(_model(tmp_path, "hypot(Xo-2,Yo)", ks=1), ["ks"], [0, 50, 100])
+    assert slope[1:, 0] == pytest.approx([-4, -4], rel=1e-7)
+
+
+def _with_event(starts_at, sets_to):
+    """P' = hypot(X, 0) - P/2 where X' = ks - X/2 with ks = 0, and X := `sets_to` at t = 2."""
+    b = ModelBuilder()
+    for name, value in (("ks", 0.0), ("kd", 0.5), ("to", sets_to)):
+        b.add_parameter(name, value)
+    x, p = b.add_species("X", starts_at), b.add_species("P", 0.0)
+    b.add_observable("Xo", [(x, 1.0)])
+    b.add_function("rate", "hypot(Xo,0)")
+    b.add_reaction([], [x], "elementary", "ks")
+    b.add_reaction([x], [], "elementary", "kd")
+    b.add_reaction([], [p], "functional", "rate")
+    b.add_reaction([p], [], "elementary", "kd")
+    b.add_event("reset", "time() >= 2", [(x, "to")])
+    return bngsim.Model(_core=b.build())
+
+
+def _p_after_event(params, starts_at, sets_to, times):
+    sim = _sim(_with_event(starts_at, sets_to), params)
+    run = sim.run(sample_times=times, rtol=1e-10, atol=1e-13)
+    return np.asarray(run.sensitivities)[-1, 1, :]
+
+
+def _two_copies(share, between=0):
+    """X' = ks Z² - X/2 and W' = `share` ks V - W/2 at ks = 0, where V is Z² by an equation of
+    its own. X and W are 0, and their columns in ks are apart by 1 - `share` and by what the
+    solver's error is in Z² and V. P is made at the rate hypot(X - W, 0). `between` species
+    that nothing moves stand between X and W."""
+    b = ModelBuilder()
+    for name, value in (("ks", 0.0), ("kd", 0.5), ("share", share)):
+        b.add_parameter(name, value)
+    at = {"P": b.add_species("P", 0.0), "X": b.add_species("X", 0.0)}
+    for k in range(between):
+        b.add_species(f"S{k}", 1.0)
+    for name, value in (("W", 0.0), ("Z", 0.1), ("V", 0.01)):
+        at[name] = b.add_species(name, value)
+    for name, species in at.items():
+        b.add_observable(name + "o", [(species, 1.0)])
+    makes = {
+        "X": "ks*Zo^2",
+        "W": "share*ks*Vo",
+        "Z": "Zo*(1-Zo)",
+        "V": "2*Vo*(1-Zo)",
+        "P": "hypot(Xo-Wo,0)",
+    }
+    for name, law in makes.items():
+        b.add_function("make" + name, law)
+        b.add_reaction([], [at[name]], "functional", "make" + name)
+    for name in ("X", "W", "P"):
+        b.add_reaction([at[name]], [], "elementary", "kd")
+    return bngsim.Model(_core=b.build())
+
+
+@pytest.mark.parametrize("between", [0, 11, 28, 69, 168])
+@pytest.mark.parametrize("rtol", [1e-3, 1e-4, 1e-6, 1e-8, 1e-10, 1e-12])
+def test_columns_that_are_apart_by_the_solvers_error_are_not_told_apart(rtol, between):
+    """The error adds up to 65 tolerances here, and hypot(X - W, 0) is 0 at every ks. The
+    numbers of species are those at which X and W weigh most alike in one sum of terms."""
+    run = _sim(_two_copies(1.0, between), ["ks"]).run(
+        t_span=(0, 20), n_points=101, rtol=rtol, atol=rtol * 1e-3
+    )
+    columns = np.asarray(run.sensitivities)[:, :, 0]
+    assert (columns[:, 0] == 0).all()
+    x, w = columns[1:, 1], columns[1:, 2 + between]
+    assert x.min() > 0
+    assert np.abs(x - w).max() > 0  # there is an error to tell
+
+
+def test_columns_that_are_a_hundredth_apart_are_told_apart():
+    with pytest.raises(Refused, match="hypot"):
+        _sim(_two_copies(0.99), ["ks"]).run(t_span=(0, 20), n_points=101, rtol=1e-8, atol=1e-11)
+
+
+def test_a_state_an_event_puts_on_the_corner_is_seen():
+    """X is 0 from t = 2 on, where ks moves it and kd does not. P(2) = 2e^{-1}, so
+    P(4) = 2e^{-2} and dP/dkd is that of kd's decay of P and of X before the event."""
+    for params in (["ks"], ["to"]):
+        with pytest.raises(Refused, match=r"at t = 4 .*hypot"):
+            _p_after_event(params, 1.0, 0.0, [0, 4])
+    # P = 2 e^{-4 kd} at t = 4, for X and P decay at the one rate.
+    want = -8 * math.exp(-2)
+    assert _p_after_event(["kd"], 1.0, 0.0, [0, 4]) == pytest.approx([want], rel=1e-8)
+
+
+def test_an_event_that_takes_the_state_off_the_corner_ends_a_rest():
+    """The rest is over before the first row after the start, and the event is what sees it."""
+    with pytest.raises(Refused, match=r"at t = 2 .*column of ks:.*hypot"):
+        _p_after_event(["to", "ks"], 0.0, 1.0, [0, 4])
+    # P(4) = to · 2 e^{-1} from the event on.
+    want = 2 * math.exp(-1)
+    assert _p_after_event(["to"], 0.0, 1.0, [0, 4]) == pytest.approx([want], rel=1e-8)
+
+
+# ─── A steady state ──────────────────────────────────────────────────────────
+
+
+def _steady(model, params, method="newton"):
+    result = bngsim.Simulator(model, method="ode").steady_state(
+        sensitivity_params=params, method=method
+    )
+    return np.asarray(result.sensitivity)[2]
+
+
+@pytest.mark.parametrize("method", ["newton", "integration"])
+@pytest.mark.parametrize(
+    ("law", "ks", "x0"), [(HYPOT, 0, 0), (HYPOT, 0, 1), ("hypot(Xo-0.6,Yo)", 0.3, 0)]
+)
+def test_a_steady_state_on_the_corner_is_refused(tmp_path, method, law, ks, x0):
+    with pytest.raises(Refused, match=r"hypot\(u, v\) in function 'rate'.* ks moves u or v"):
+        _steady(_model(tmp_path, law, ks=ks, x0=x0), ["kc", "ks"], method)
+
+
+def test_a_steady_state_on_the_corner_keeps_its_other_columns(tmp_path):
+    assert (_steady(_model(tmp_path), ["kd", "kc"]) == 0).all()
+    assert (_steady(_model(tmp_path, "hypot(Xo,Yo)^2"), ["ks"]) == 0).all()
+    # Written as where X rests, the corner moves with it.
+    model = _model(tmp_path, "hypot(Xo-ks/kd,Yo)", ks=0.3)
+    assert np.abs(_steady(model, ["ks"])).max() < 1e-12
+
+
+def test_a_steady_state_off_the_corner_is_not_refused(tmp_path):
+    assert _steady(_model(tmp_path, ks=0.3), ["ks"]) == pytest.approx([4], rel=1e-9)
+
+
+def test_a_steady_state_on_the_corner_with_a_conserved_total(tmp_path):
+    net = tmp_path / "m.net"
+    net.write_text(
+        "begin parameters\n 1 kf 1\n 2 kr 1\n 3 kd 0.5\nend parameters\n"
+        "begin functions\n 1 rate() hypot(Ao-Bo,0)\nend functions\n"
+        "begin species\n 1 A() 1\n 2 B() 0\n 3 P() 0\nend species\n"
+        "begin reactions\n 1 1 2 kf\n 2 2 1 kr\n 3 0 3 rate\n 4 3 0 kd\nend reactions\n"
+        "begin groups\n 1 Ao 1\n 2 Bo 2\nend groups\n"
+    )
+    model = bngsim.Model.from_net(net)
+    with pytest.raises(Refused, match=r"hypot\(u, v\) in function 'rate'.* kf moves u or v"):
+        _steady(model, ["kf"])
+
+
+# ─── A model whose exact derivatives cannot be read ──────────────────────────
+
+
+def test_a_law_that_cannot_be_asked_is_refused(tmp_path, monkeypatch):
+    """Whether the state is on the corner is read off dual numbers, so without them nothing
+    says that it is not."""
+    monkeypatch.setenv("BNGSIM_NO_DUAL_NUMBERS", "1")
+    with pytest.raises(bngsim.SensitivityUnsupportedError, match="cannot tell whether .* rests"):
+        _slope_of_p(_model(tmp_path, ks=1), ["ks"])
+    # A law that calls no hypot is not asked.
+    slope = _slope_of_p(_model(tmp_path, "sqrt(1+Xo^2+Yo^2)"), ["ks"])
+    assert np.isfinite(slope).all()

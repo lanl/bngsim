@@ -21,8 +21,9 @@ namespace bngsim {
 
 struct SteadyStateOptions;
 
-// What ends a solve on the held engine: a refusal by name of a run it took (contract D6). Not a
-// std::exception, which the solver takes for an attempt that failed, and goes on from.
+// What ends a solve: a refusal by name of a run the held engine took (contract D6), or of a
+// derivative the steady state has not. Not a std::exception, which the solver takes for an attempt
+// that failed, and goes on from. find_steady_state() throws `why`.
 struct RunRefused {
     std::exception_ptr why;
 };
