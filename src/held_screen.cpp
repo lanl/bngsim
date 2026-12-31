@@ -219,6 +219,7 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, double t_from, double t,
     };
     const double least =
         std::max(root_tol, 4.0 * std::numeric_limits<double>::epsilon() * std::fabs(t));
+    bool all_rounding = false;
     for (double before = 8.0 * least; t - 2.0 * before >= t_from; before *= 4.0) {
         const double size = size_at(t - before);
         if (!std::isfinite(size))
@@ -226,23 +227,71 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, double t_from, double t,
         if (size >= HeldRootRuntime::kAtAPole)
             return true;
         const double rounding = rounding_of(j, t - before);
-        if (size == 0.0 || size <= 8.0 * rounding)
+        if (size == 0.0 || size <= 8.0 * rounding) {
+            all_rounding = true;
             continue;
+        }
         const double size_before = size_at(t - 2.0 * before);
-        return std::isfinite(size_before) && size > 0.9 * size_before;
+        if (!std::isfinite(size_before))
+            return false;
+        // Not far above rounding, the solver's error can take a state that settles back and forth.
+        return size > 0.9 * size_before || (size <= kNearRounding * rounding && leaps_beside(j, t));
     }
     // The run started on the pole, or too near it to read the way there.
-    return size_at(t_from) >= HeldRootRuntime::kAtAPole;
+    if (size_at(t_from) >= HeldRootRuntime::kAtAPole)
+        return true;
+    return all_rounding && leaps_beside(j, t);
+}
+
+bool CvodeSimulator::Impl::HeldStepScreen::near_rounding(int j, double t) {
+    if (!eval_at(t))
+        return false;
+    const double size = std::fabs(g_tmp_[static_cast<std::size_t>(j)]);
+    return size > 0.0 && size <= kNearRounding * rounding_of(j, t);
+}
+
+// A state that settles at `m` is within a few doubles of it for steps on end, and what `1/(Y - m)`
+// reads on them is rounding. So the state is moved off the surface instead, by more than rounding
+// and well within the tolerances: twice as far from a zero the function is twice as large.
+bool CvodeSimulator::Impl::HeldStepScreen::leaps_beside(int j, double t) {
+    int surface = -1, boundary = 0;
+    roots_.decode_cvode_slot(j, surface, boundary);
+    const double *at = state_at(t);
+    if (surface < 0 || at == nullptr)
+        return false;
+    const std::vector<double> x(at, at + n_);
+    if (sens_ != nullptr)
+        impl_.restore_nominal_params(*sens_);
+    std::vector<int> species;
+    std::vector<double> gx;
+    double gt = 0.0;
+    held_eval_root_grad(impl_.model, &roots_, surface, t, x.data(), species, gx, gt);
+    const held::Tolerances tol = solver_.tolerances();
+    const auto size_off = [&](double times) {
+        std::vector<double> off = x;
+        for (std::size_t k = 0; k < species.size(); ++k) {
+            const auto i = static_cast<std::size_t>(species[k]);
+            const double by =
+                std::max(std::ldexp(std::fabs(x[i]), -44), std::ldexp(tol.at(i, x[i]), -10));
+            off[i] += (gx[k] < 0.0 ? -times : times) * by;
+        }
+        eval(t, off.data(), g_tmp_);
+        return std::fabs(g_tmp_[static_cast<std::size_t>(j)]);
+    };
+    const double size = size_off(1.0);
+    return size >= HeldRootRuntime::kAtAPole || (size > 0.0 && size > 0.9 * size_off(2.0));
 }
 
 void CvodeSimulator::Impl::HeldStepScreen::mark_leaps(std::vector<RootHit> &hits, double t_from,
                                                       double t, double root_tol) {
     for (RootHit &hit : hits) {
-        if (hit.surface < 0 || hit.parked_exit || hit.grazing_near_miss ||
-            roots_.slid_along(hit.surface))
+        if (hit.surface < 0 || hit.grazing_near_miss || roots_.slid_along(hit.surface))
             continue;
         const auto &entry = roots_.roots[static_cast<std::size_t>(hit.surface)];
-        hit.leaps = leaps(entry.cvode_offset + (hit.boundary > 0 ? 1 : 0), t_from, t, root_tol);
+        const int j = entry.cvode_offset + (hit.boundary > 0 ? 1 : 0);
+        // One that rounding had over the surface at the start has no way there to read.
+        hit.leaps = hit.parked_exit ? near_rounding(j, t) && leaps_beside(j, t)
+                                    : leaps(j, t_from, t, root_tol);
     }
 }
 

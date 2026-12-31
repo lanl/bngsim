@@ -146,6 +146,11 @@ class CvodeSimulator::Impl::HeldStepScreen {
     bool on_it_from(double t_a, double t_b, int j, double g);
     // Whether function `j` changes sign at `t` without coming down to zero before it.
     bool leaps(int j, double t_from, double t, double root_tol);
+    // The same, read off the surface at `t`, where the way to it is all rounding.
+    bool leaps_beside(int j, double t);
+    // Whether function `j` is off zero at `t` by not much more than its rounding.
+    static constexpr double kNearRounding = 1024.0;
+    bool near_rounding(int j, double t);
     // How far from zero function `j` is there at the most, at `t` on the last step (0: any
     // distance tells).
     double rounding_of(int j, double t);

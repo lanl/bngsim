@@ -1207,6 +1207,8 @@ the guard against crossings that never end refuses it. A run with sensitivity
 columns is refused at a leap that a rate law reads. So is any run whose state only
 settles at the pole, as Y at `m` in `1/(Y - m) < 0`: rounding takes it over, and the
 flow, which is what is asked, does not (`RestOnSurface::rests_at_a_leap`).
+Within rounding of the pole the way there is all noise, and the residual is read with
+the state moved off the surface instead (`HeldStepScreen::leaps_beside`).
 
 A residual that is infinite reads as 1e150 with the same sign, so a step or a row that
 ends on the pole itself does not stop the search.

@@ -229,6 +229,32 @@ def test_a_state_that_settles_at_the_pole_is_refused(holds, t_end, n_points):
         _z("m - Y", holds, t_end, n_points, rtol=1e-10, atol=1e-12)
 
 
+_FED = """model fed; species A, Y, Z; A = 3; Y = 0; Z = 0; m = 3; k = {k};
+J1: A -> Y; k*A; J2: -> Z; piecewise(1, {holds}, 2); end"""
+
+_RELAXING = """model relaxing; species Y, Z; Y = 0; Z = 0; m = 3; k = {k};
+J1: -> Y; k*(m - Y); J2: -> Z; piecewise(1, {holds}, 2); end"""
+
+
+@pytest.mark.parametrize("t_end", [500, 5000])
+@pytest.mark.parametrize("k", [1, 30])
+@pytest.mark.parametrize(
+    "holds",
+    ["1/(Y - m) < 0.5", "Y/(m - Y) >= 0", "arctan(1/(m - Y)) > 0", "tan(pi*Y/(2*m)) > 0"],
+)
+@pytest.mark.parametrize("text", [_FED, _RELAXING], ids=["fed", "relaxing"])
+def test_a_flow_that_dies_away_does_not_take_the_state_over(text, holds, k, t_end):
+    # At these tolerances its speed times the time left is above them, and what it covers is not.
+    model = bngsim.Model.from_antimony_string(text.format(k=k, holds=holds))
+    sim = bngsim.Simulator(model, method="ode", switches="held")
+    try:
+        got = sim.run(t_span=(0, t_end), n_points=2, rtol=1e-12, atol=1e-14)
+    except bngsim.SimulationError as refused:
+        assert "come to rest on the surface" in str(refused)
+    else:
+        assert got.species[-1, list(got.species_names).index("Z")] == pytest.approx(t_end)
+
+
 @pytest.mark.parametrize("holds", ["1/(Y - m) < 0", "1/(m - Y) > 0", "arctan(1/(Y - m)) < 0"])
 @pytest.mark.parametrize("beyond", ["0.001", "5"])
 def test_a_state_that_goes_over_the_pole_has_an_answer(holds, beyond):

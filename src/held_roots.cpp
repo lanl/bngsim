@@ -772,8 +772,9 @@ class RestOnSurface {
                     held_state_tol_g(tol_, x_, sp_, gx_);
             return band_ > 0.0 && std::isfinite(band_) && std::isfinite(speed_of(f_own_, gt_));
         };
+        const auto residual = [&](const std::vector<double> &f) { return speed_of(f, gt_); };
         if (along(x_))
-            return std::fabs(speed_of(f_own_, gt_)) * horizon_ > band_;
+            return goes_on(residual, band_);
         const std::vector<int> read = sp_;
         for (const double way : {1.0, -1.0}) {
             std::vector<double> x(x_, x_ + n_);
@@ -782,12 +783,30 @@ class RestOnSurface {
                 x[j] += way * std::ldexp(tol_.at(j, x_[j]), -10) / static_cast<double>(k + 1);
             }
             if (along(x.data()))
-                return std::fabs(speed_of(f_own_, gt_)) * horizon_ > band_;
+                return goes_on(residual, band_);
         }
         return std::any_of(read.begin(), read.end(), [&](int i) {
             const auto j = static_cast<std::size_t>(i);
-            return std::fabs(f_own_[j]) * horizon_ > held::kHeldRestBand * tol_.at(j, x_[j]);
+            return goes_on([j](const std::vector<double> &f) { return f[j]; },
+                           held::kHeldRestBand * tol_.at(j, x_[j]));
         });
+    }
+
+    // Whether the flow the run came on takes what `speed` is the speed of further than `band`
+    // before the run ends. A flow that dies away covers much less than its speed times the time
+    // left: `Y' = m - Y` at 1e-12 from `m` goes 1e-12 further, however long the run. So the flow is
+    // read again a band further on, where it has to go the same way still.
+    template <class Speed> bool goes_on(const Speed &speed, double band) {
+        const double now = speed(f_own_);
+        if (!(std::fabs(now) * horizon_ > band))
+            return false;
+        const double dt = band / std::fabs(now);
+        std::vector<double> x(x_, x_ + n_);
+        for (std::size_t i = 0; i < n_; ++i)
+            x[i] += dt * f_own_[i];
+        std::vector<double> f(n_);
+        derivs(std::min(t_ + dt, t_end_), x.data(), f.data());
+        return speed(f) * now > 0.0; // NaN is not
     }
 
     void derivs(double t, const double *x, double *f) {
