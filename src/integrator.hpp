@@ -68,6 +68,7 @@ struct RootHit {
     bool parked_exit = false; // true when a parked root strictly left g == 0
     bool grazing_near_miss =
         false;          // true when a jump root grazed within tolerance without crossing
+    bool leaps = false; // true when the residual changes sign with no zero, at a pole or a jump
     int event_idx = -1; // index into NetworkModel::events() (-1 for switch surface root)
 };
 

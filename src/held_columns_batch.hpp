@@ -46,6 +46,8 @@ class ColumnsBatch {
     // fast each surface hit is crossed.
     void arrive();
     void find_crossing_speeds();
+    // Refuses the run where a rate reads a surface crossed at a pole or a jump of its residual.
+    void refuse_a_leap(int surface) const;
     void flip_scheduled(); // G7 step 2, with settle()
     void settle();
     // Two surfaces classified together (G9) whose crossings a column moves apart: which is crossed

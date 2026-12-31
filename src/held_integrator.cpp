@@ -925,8 +925,9 @@ CvodeSimulator::Impl::CvodesIntegrator::root_at(double t, std::vector<RootHit> h
     Root root;
     root.t = t;
     root.root_tol = root_tol;
+    root.x.assign(x, x + n_); // before the screen reads another state into `x`
+    screen_->mark_leaps(hits, std::max(t_scanned_, t_restart_), t, root_tol);
     root.hits = std::move(hits);
-    root.x.assign(x, x + n_);
     if (columns_)
         columns_->read_on_step(t, root.x.data(), root.s);
     return root;
