@@ -542,6 +542,171 @@ struct DependencyGraph {
     }
 };
 
+// ─── Mass-action rate table ──────────────────────────────────────────────────
+//
+// The propensity of a plain mass-action reaction is a rate constant, its
+// reactants' counts and a volume, multiplied together. compute_rxn_rate
+// (model.cpp) finds them through the reaction's record, over 300 bytes with its
+// lists on the heap, and through the records of its parameters and species. On
+// a network of 3,680 reactions, where a firing moves 57 propensities, reading
+// those was most of the run. The discrete loop reads them from here instead,
+// 32 bytes a reaction.
+//
+// The arithmetic is compute_rxn_rate's, in its order: the species factor is
+// multiplied out first, the rate by it, then by the volume. So a rate taken from
+// the table is the same double, and a run is the same run.
+//
+// A reaction is held only where nothing but a species count can move its rate
+// during a run. Any other reaction, and a held one whose rate is negative or not
+// a number at some state, is left to set_propensity.
+class RateTable {
+  public:
+    // Lay the table out for the model as it stands. `left_out`: reactions whose
+    // rate is held between breakpoints, which the loop re-reads itself. The
+    // state the rates are read from has one slot past the species, holding 1:
+    // what a row with fewer than two reactants reads for the missing ones.
+    void build(const NetworkModel &model, const std::vector<char> &left_out);
+
+    // How many reactions the table holds.
+    int size() const { return n_held_; }
+
+    bool holds(int r) const { return rows_[static_cast<std::size_t>(r)].first != NOT_HELD; }
+
+    // Whether a parameter the rows were made from has another value now.
+    bool stale(const std::vector<Parameter> &params) const {
+        for (const auto &[k, value] : made_from_)
+            if (!(params[static_cast<std::size_t>(k)].value == value))
+                return true;
+        return false;
+    }
+
+    // Reaction r's propensity at state x, or a NaN where the table does not hold
+    // it.
+    double rate(int r, const double *x) const {
+        const Row &w = rows_[static_cast<std::size_t>(r)];
+        if (w.first >= 0)
+            return w.k * (x[w.first] * (x[w.second] - w.offset)) * w.volume;
+        return w.first == WIDE ? wide_rate(w, x) : std::numeric_limits<double>::quiet_NaN();
+    }
+
+    // A propensity the loop can take as it is: not negative (such a reaction
+    // fires in reverse) and a number.
+    static bool plain(double a) { return a >= 0.0 && a <= std::numeric_limits<double>::max(); }
+
+    // Set the propensities of the reactions [q, last) from state x, in order, up
+    // to the first that is not plain, and return where that is. In order: a node
+    // of the sum tree is added up starting from the child set last, so another
+    // order would round it differently. Out of line, so that the loop is compiled
+    // as the few instructions it is and not as part of run_internal.
+    BNGSIM_SSA_OUT_OF_LINE const int *refresh(const int *q, const int *last, const double *x,
+                                              int *dir, SumTree &tree) const {
+        for (; q != last; ++q) {
+            const double a = rate(*q, x);
+            if (!plain(a))
+                break;
+            dir[*q] = 1;
+            tree.set(*q, a);
+        }
+        return q;
+    }
+
+  private:
+    // Two reactant slots: k * (x[first] * (x[second] - offset)) * volume.
+    // `offset` is 1/V where both are one species, the count its second molecule
+    // is drawn from being one less. Three or more reactants, or a species read as
+    // an amount in a volume other than 1, have a list of slots of their own:
+    // `first` is WIDE and `second` says which.
+    struct Row {
+        double k = 0.0; // the rate constant times the statistical factor
+        double volume = 1.0;
+        double offset = 0.0;
+        std::int32_t first = NOT_HELD;
+        std::int32_t second = 0;
+    };
+    struct Slot {
+        int species;
+        double offset; // j/V for the j-th molecule of the species
+        double scale;  // V where the species is read as an amount
+    };
+    static constexpr std::int32_t WIDE = -1;
+    static constexpr std::int32_t NOT_HELD = -2;
+
+    BNGSIM_SSA_OUT_OF_LINE double wide_rate(const Row &w, const double *x) const {
+        double factor = 1.0;
+        const auto i = static_cast<std::size_t>(w.second);
+        for (std::size_t j = wide_start_[i]; j < wide_start_[i + 1]; ++j)
+            factor *= (x[wide_[j].species] - wide_[j].offset) * wide_[j].scale;
+        return w.k * factor * w.volume;
+    }
+
+    std::vector<Row> rows_;
+    std::vector<Slot> wide_;
+    std::vector<std::size_t> wide_start_;
+    std::vector<std::pair<int, double>> made_from_; // (parameter, its value)
+    int n_held_ = 0;
+};
+
+void RateTable::build(const NetworkModel &model, const std::vector<char> &left_out) {
+    const auto &reactions = model.reactions();
+    const auto &params = model.parameters();
+    const auto &species = model.species();
+    const auto &reads = model.reaction_rate_reads();
+    const int np = static_cast<int>(params.size());
+    const int one = static_cast<int>(species.size()); // the slot that holds 1
+    rows_.assign(reactions.size(), Row{});
+    wide_.clear();
+    wide_start_.assign(1, 0);
+    made_from_.clear();
+    n_held_ = 0;
+    std::vector<char> seen(params.size(), 0);
+    const auto made_from = [&](int k) {
+        if (k < 0 || k >= np || seen[static_cast<std::size_t>(k)])
+            return;
+        seen[static_cast<std::size_t>(k)] = 1;
+        made_from_.emplace_back(k, params[static_cast<std::size_t>(k)].value);
+    };
+    for (std::size_t r = 0; r < reactions.size(); ++r) {
+        const Reaction &rxn = reactions[r];
+        const int k = rxn.rate_param_idx0;
+        if (rxn.rate_law_type != RateLawType::Elementary || !rxn.apply_species_factor ||
+            rxn.is_rate_rule_ode || rxn.ode_only || rxn.ssa_live_volume_idx0 >= 0 ||
+            !rxn.ssa_live_volume_terms.empty() || !rxn.ssa_falling_factorial.empty() ||
+            reads[r].reads_functions || left_out[r] || k < 0 || k >= np)
+            continue;
+        Row &w = rows_[r];
+        w.k = params[static_cast<std::size_t>(k)].value * rxn.stat_factor;
+        const int v = rxn.ssa_volume_param_idx0;
+        w.volume =
+            v >= 0 && v < np ? params[static_cast<std::size_t>(v)].value : rxn.ssa_volume_factor;
+        made_from(k);
+        made_from(v);
+        ++n_held_;
+        // The slots in the order compute_rxn_rate multiplies them.
+        const std::size_t from = wide_.size();
+        bool scaled = false;
+        for (const auto &[si, count] : rxn.reactant_multiplicities) {
+            const Species &sp = species[static_cast<std::size_t>(si)];
+            const double scale = sp.amount_valued ? sp.volume_factor : 1.0;
+            scaled = scaled || scale != 1.0;
+            for (int j = 0; j < count; ++j)
+                wide_.push_back(
+                    {si, j == 0 ? 0.0 : static_cast<double>(j) / sp.volume_factor, scale});
+            made_from(sp.volume_param_idx0);
+        }
+        const std::size_t n = wide_.size() - from;
+        if (scaled || n > 2) {
+            w.first = WIDE;
+            w.second = static_cast<std::int32_t>(wide_start_.size() - 1);
+            wide_start_.push_back(wide_.size());
+            continue;
+        }
+        w.first = n > 0 ? wide_[from].species : one;
+        w.second = n > 1 ? wide_[from + 1].species : one;
+        w.offset = n > 1 ? wide_[from + 1].offset : 0.0;
+        wide_.resize(from);
+    }
+}
+
 // ─── SsaSimulator::Impl ─────────────────────────────────────────────────────
 
 // "R<index> (A + B -> C)": the label a reaction is reported under — the .net's
@@ -742,6 +907,9 @@ struct SsaSimulator::Impl {
     // What the last run made of them (SsaSimulator::held_triggers).
     std::vector<int> held_triggers;
     long held_reads = 0;
+    // How many reactions the last run took from its rate table
+    // (SsaSimulator::rate_table_size).
+    int rate_table_size = 0;
 
     // GH #616 — record per-reaction firing counts and propensity integrals at
     // every output time (set_record_reaction_stats). The labels the result
@@ -825,6 +993,7 @@ void SsaSimulator::set_piecewise_constant_triggers(const std::vector<int> &event
 
 std::vector<int> SsaSimulator::held_triggers() const { return impl_->held_triggers; }
 long SsaSimulator::held_trigger_reads() const { return impl_->held_reads; }
+int SsaSimulator::rate_table_size() const { return impl_->rate_table_size; }
 
 void SsaSimulator::set_breakpoints(const std::vector<double> &times) {
     auto &bp = impl_->breakpoints;
@@ -1229,7 +1398,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
 
     long n_rounded = 0;
     int first_rounded = -1;
-    std::vector<double> conc(ns);
+    // conc has one slot more, which holds 1: what the rate table reads where a
+    // reaction has fewer than two reactants (RateTable).
+    std::vector<double> conc(static_cast<std::size_t>(ns) + 1, 1.0);
     std::vector<double> counts(ns);
     for (int i = 0; i < ns; ++i) {
         const auto &sp = model.species()[i];
@@ -1256,7 +1427,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     }
 
     // Propensity arrays
-    std::vector<double> propensities(nr, 0.0);    // unscaled propensities (magnitudes)
+    // Unscaled propensities (magnitudes). Not kept for a reaction the rate table
+    // holds, whose propensity is in the selection structure alone.
+    std::vector<double> propensities(nr, 0.0);
     std::vector<double> scaling_factors(nr, 1.0); // λ_r per reaction (PSA)
 
     // GH #15 — PSA partial-scaling diagnostics (accumulators; only used when
@@ -1858,6 +2031,39 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         model.evaluate_functions(now);
     };
 
+    // The plain mass-action rates laid out flat, for the discrete loop (see
+    // RateTable). Built below, once the loop and the held rates are chosen.
+    RateTable rate_table;
+    bool use_rate_table = false;
+    impl_->rate_table_size = 0;
+    // Laid out again where a parameter it was made from has moved.
+    auto reread_rate_table = [&]() {
+        if (use_rate_table && rate_table.stale(model.parameters()))
+            rate_table.build(model, is_pc);
+    };
+    // Set the propensities of `rxns`, in order: from the table up to the first
+    // that is not there or not plain, that one by set_propensity, and on.
+    auto set_from_table = [&](FlatLists::View rxns) {
+        const int *q = rxns.first;
+        while (q != rxns.last) {
+            if (rate_table.holds(*q)) {
+                if (use_flat_select) {
+                    const double a = rate_table.rate(*q, conc.data());
+                    if (RateTable::plain(a)) {
+                        rxn_dir[*q] = 1;
+                        flat_eff[*q++] = a;
+                        continue;
+                    }
+                } else {
+                    q = rate_table.refresh(q, rxns.last, conc.data(), rxn_dir.data(), ftree);
+                    if (q == rxns.last)
+                        break;
+                }
+            }
+            set_propensity(*q++);
+        }
+    };
+
     // Helper: recompute ALL propensities + sum-tree entries. Called after
     // an event fires (assignments can touch any species, so the dep-graph
     // narrow-update is unsafe).
@@ -1865,8 +2071,16 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         if (prop_jit_active || prop_rxn_fn)
             refresh_param_vals();   // an event may have mutated a rate parameter
         refresh_jit_propensities(); // GH #149: refill a_jit[] from current conc[]
-        for (int r = 0; r < nr; ++r)
-            set_propensity(r);
+        reread_rate_table();
+        for (int r = 0; r < nr; ++r) {
+            const double a = use_rate_table ? rate_table.rate(r, conc.data()) : -1.0;
+            if (RateTable::plain(a)) {
+                rxn_dir[r] = 1;
+                sel_set(r, a);
+            } else {
+                set_propensity(r);
+            }
+        }
         reread_held_rates(pc_rxns);
     };
 
@@ -2818,7 +3032,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         impl_->agreed_lib_path.clear();
         // The volume factors are the snapshot's, after the parameters.
         const double *volume = param_vals.data() + model.parameters().size();
-        std::vector<double> probe(conc.size());
+        std::vector<double> probe(static_cast<std::size_t>(ns));
         for (int si = 0; si < ns; ++si) {
             probe[si] = static_cast<double>(2 + (7 * si) % 11) / volume[si];
             sp_vec_ref[si].concentration = probe[si];
@@ -2861,6 +3075,22 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         !use_flat_select) {
         use_flat_select = true;
         flat_eff.assign(static_cast<std::size_t>(nr), 0.0);
+    }
+    // The table serves the discrete loop alone. The others compute more with a
+    // propensity than its value: the continuous loop integrates some, PSA scales
+    // each, reaction statistics bank each, and the events-free loop of a small
+    // model has a compiled vector of its own. It comes before a compiled rate of
+    // the same reaction, whose arithmetic is the same and which costs a call.
+    // BNGSIM_SSA_NO_RATE_TABLE=1 keeps every reaction on set_propensity, for
+    // comparison: the same seed gives the same run bit for bit.
+    {
+        const char *f = std::getenv("BNGSIM_SSA_NO_RATE_TABLE");
+        const bool off = f && f[0] != '\0' && f[0] != '0';
+        if (!off && !use_psa && !rec_stats && !cont_mode && !prop_jit_active && !ssa_fast_loop) {
+            rate_table.build(model, is_pc);
+            use_rate_table = rate_table.size() > 0;
+            impl_->rate_table_size = rate_table.size();
+        }
     }
 
     // ─── Initial propensity computation (all reactions) ──────────────────────
@@ -2909,6 +3139,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             stop_met = true;
             n_out = next_output;
         }
+        // It may have set a parameter. A compiled rate keeps the run's start
+        // value, and so does the table beside it.
+        if (!prop_rxn_fn)
+            reread_rate_table();
     };
     ask_stop();
 
@@ -3350,8 +3584,12 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         refresh_jit_propensities();
 
         const auto affected = dep_graph.affected_reactions(selected);
-        for (int r : affected)
-            set_propensity(r);
+        if (use_rate_table) {
+            set_from_table(affected);
+        } else {
+            for (int r : affected)
+                set_propensity(r);
+        }
         reread_held_rates(affected);
     };
 
