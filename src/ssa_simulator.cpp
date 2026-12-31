@@ -732,6 +732,12 @@ class FiringChanges {
         const int ns = static_cast<int>(species.size());
         start_.assign(1, 0);
         items_.clear();
+        can_move_.clear();
+        for (int si = 0; si < ns; ++si) {
+            const Species &sp = species[static_cast<std::size_t>(si)];
+            if (sp.volume_param_idx0 >= 0 && !sp.fixed)
+                can_move_.emplace_back(si, sp.volume_factor);
+        }
         for (const Reaction &rxn : model.reactions()) {
             const std::size_t from = items_.size();
             const auto add = [&](int si, int taken, int given) {
@@ -754,10 +760,12 @@ class FiringChanges {
         }
     }
 
-    // Whether a species' volume has another value now.
+    // Whether a species' volume has another value now. Asked at every row of a
+    // run with a stop condition, so it reads only the volumes that a parameter
+    // sets, the only ones that can have moved, and each once.
     bool stale(const std::vector<Species> &species) const {
-        return std::any_of(items_.begin(), items_.end(), [&](const Change &c) {
-            return c.volume != species[static_cast<std::size_t>(c.species)].volume_factor;
+        return std::any_of(can_move_.begin(), can_move_.end(), [&](const auto &was) {
+            return was.second != species[static_cast<std::size_t>(was.first)].volume_factor;
         });
     }
 
@@ -769,6 +777,7 @@ class FiringChanges {
   private:
     std::vector<std::size_t> start_{0};
     std::vector<Change> items_;
+    std::vector<std::pair<int, double>> can_move_; // (species, its volume)
 };
 
 // ─── SsaSimulator::Impl ─────────────────────────────────────────────────────
