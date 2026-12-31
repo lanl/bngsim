@@ -143,6 +143,8 @@ class Loop {
     // What `work` refuses the run for at `t` is refused as chattering instead where a switch's
     // crossings close in on it (contract D6).
     template <class Work> void unless_closing_in(double t, Work work);
+    // Of the state the run comes to `t` with, before anything there changes it.
+    void refuse_columns_off_corners(double t);
     // A delayed event's, or where the events are to be read once more.
     double next_event_time() const;
 
@@ -228,6 +230,7 @@ class Loop {
         std::vector<double> before;
     } last_jump;
     double t_prev_row;
+    double t_arrived; // the last time refuse_columns_off_corners() was asked at, or the start
     // In a run with columns, for the order checks on an instant close after (D15), the latest last:
     // the scheduled instants that flipped a slot the right-hand side reads, the crossings, and the
     // instants events fired at.

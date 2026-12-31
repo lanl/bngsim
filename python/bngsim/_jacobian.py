@@ -323,9 +323,11 @@ def _guarded_hypot(sp):
     ``hypot`` has a corner there, as ``abs`` has at 0, and its partial written out
     is 0/0: a run that starts at ``X = Y = 0`` would stop at its first step on a
     value that is not a number, where a difference across the origin gives 0
-    (issue #2081). 0 is what ``abs`` reads at its corner too. A state that is not
-    a number still gives one. Named ``hypot``, so that the printers write the
-    engine's own."""
+    (issue #2081). 0 is what ``abs`` reads at its corner too. It is right for a run
+    that leaves the origin at once. The columns of one that rests there are refused
+    where the parameter moves ``x`` or ``y`` (issue #2538, src/held_hypot_corner.hpp). A
+    state that is not a number still gives one. Named ``hypot``, so that the
+    printers write the engine's own."""
     from sympy.codegen.cfunctions import hypot
     from sympy.core.function import ArgumentIndexError
 

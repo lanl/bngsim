@@ -1422,6 +1422,45 @@ rtol 1e-6 and -1.99 at 1e-12, and from X(0) = 0 between -2.00 and -1.87. The pre
 returns 0. Where the threshold is written as the resting state (`X - a/b`), a column moves
 both together and has one value, and that is the one returned (#2059).
 
+## A state at rest on the corner of `hypot`
+
+`hypot(u, v)` has a corner where u and v are both 0, and no switch there: the engine has
+no branch to hold and no root to find. Moved by ε along a direction that moves u or v, it is
+|ε| times a length, so the slope for an increase is the opposite of that for a decrease.
+The partials bngsim writes for it read 0 there (`_guarded_hypot`), so that a run can start
+on the corner and leave. That is of no matter to a run that is on it for an instant. In one
+that stays, a column that moves u or v was 0 for the whole rest, with no warning: at
+X = Y = 0, where P is made at the rate `hypot(X, Y)`, dP/dks came back 0, and 4 and -4
+are its two sides (#2538).
+
+Such a column is refused by name (G9, D12), and the others are returned
+(`src/held_hypot_corner.cpp`). The state is asked at each row, and at each instant before anything
+there changes it (`Loop::refuse_columns_off_corners`). That is enough, for between two of them
+nothing takes a state that rests off the corner. It is on the corner where the partials read
+0, and that is also where u and v are too small for their squares: a species that runs out gets
+to 1e-170 in a long run. A column is refused where all of these hold:
+
+- the flow moves neither u nor v, so that the state is not just passing;
+- the column moves one of them, by more than its own error (`kColumnStill`): in
+  `hypot(X - ks/kd, Y)` with X at rest, ks moves both terms of u alike;
+- the rates' slopes on the two sides differ, from each other or from what the partials give,
+  by what adds up to more than the column's tolerance over the run. They do not differ in
+  `hypot(X, Y)^2`, nor where the call is multiplied by 0. All the calls that the column moves
+  take a side at once, and one that reads another, as in `hypot(hypot(X, Y), Z)`, is seen to
+  move once the other has its side (`HypotCorners::moved`).
+
+The calls are found with dual numbers, which give u, v and their slopes at each one
+(`DualHypots`). For a model that has none the run cannot tell, and a run with sensitivities is
+refused where a function calls hypot.
+
+A state that settles a rounding beside the corner is on one side of it, and keeps its side's
+columns, which are right. A steady state is asked the same (`ss_refuse_off_a_corner`), and is on
+the corner where u and v are 0 to rounding, as it is on a switch's surface. The rates of species
+that `mask=` leaves out are not compared. A steady state's columns come from a linear solve, which
+can leave 1e-17 where a parameter does not move X, as where X is made at A - B and the parameter
+moves both alike. No size tells that from a true slope in X's units, so the steady state is
+refused, though 0 is right. The previous engine does not ask in a run, and still returns 0.
+
 ## The integrator interface
 
 The loop reaches the solver through `bngsim::Integrator` (`src/integrator.hpp`)
@@ -1665,6 +1704,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_events.hpp` | the event runtime: triggers, delays, priorities and firing |
 | `src/held_host.hpp`, `held_host.cpp` | the model behind `held::run`'s questions, and how a row is recorded |
 | `src/held_columns_host.hpp`, `held_columns_host.cpp` | the questions only a run with sensitivity columns is asked |
+| `src/held_hypot_corner.hpp`, `held_hypot_corner.cpp` | which columns take a state that rests on the corner of `hypot` off it; the steady-state solver asks too |
 | `src/value_difference.hpp`, `value_difference.cpp` | the checks on the differenced derivative of what an event assigns, which the previous engine makes too |
 | `src/smooth_term.hpp`, `smooth_term.cpp` | where a smooth function of the time stands still and then moves, for the stops at smooth pulses |
 | `src/held_run_parts.hpp`, `held_run.cpp` | what `held::run` is given for a run, put together, and a run over it |

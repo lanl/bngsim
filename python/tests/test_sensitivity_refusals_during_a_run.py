@@ -132,6 +132,7 @@ TYPED = {
     "delayed event sensitivities are not": "#2056, held delayed event (#146)",
     "after an earlier same-instant held event": "#2056, held resize composition (#936)",
     "It slides along the surface, on neither": "#2057, held slide (#926)",
+    "cannot tell whether the state rests there": "#2538, hypot in a model with no dual numbers",
 }
 
 
@@ -392,7 +393,8 @@ UNTYPED = {"' was found triggered at t=": "GH #205/#910, a fire found and not lo
 # restart too close before such an edge, which the previous engine refuses too.
 # 34 with #2056's: an event's assigned value not smooth where it is read on the
 # held engine (#915).
-REFUSED_FOR_PARAMETERS = 34
+# 35 with #2538's: a column that takes a resting state off the corner of hypot.
+REFUSED_FOR_PARAMETERS = 35
 
 _KEPT = re.compile(r"(\w+) = msg\.str\(\);")
 

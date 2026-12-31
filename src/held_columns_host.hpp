@@ -8,6 +8,7 @@
 #include "bngsim/held.hpp"
 #include "cvode_impl.hpp"
 #include "held_engine.hpp"
+#include "held_hypot_corner.hpp"
 #include "held_roots.hpp"
 #include "held_screen.hpp"
 #include "held_turn_search.hpp"
@@ -40,7 +41,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
                     const std::vector<double> &branches, std::vector<std::string> names,
                     HeldRootRuntime *roots)
         : impl_(impl), solver_(solver), sens_(sens), plan_(plan), branches_(branches),
-          names_(std::move(names)), roots_(roots), n_(impl.model.n_species()) {}
+          names_(std::move(names)), roots_(roots), n_(impl.model.n_species()),
+          corners_(impl.model) {}
 
     const std::vector<std::string> &names() const { return names_; }
 
@@ -48,6 +50,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     // the branch slots at what they hold now.
     void restore_nominal();
 
+    // The names of the columns `which`, for a message.
+    std::string listed(const std::vector<int> &which) const;
     [[noreturn]] void refuse_columns(double t, const std::vector<int> &at_a_tie,
                                      const std::vector<int> &no_tau,
                                      const held::Crossers &there) override;
@@ -55,6 +59,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
         one_sided_.push_back({t, columns, std::vector<int>(columns.size(), 1)});
     }
     const std::vector<Result::OneSidedSwitch> &one_sided() const { return one_sided_; }
+    void refuse_columns_off_corners(double t, double ran, const double *x,
+                                    const double *s) override;
 
     // ── Rooted surfaces ─────────────────────────────────────────────────────
 
@@ -145,6 +151,7 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     const std::vector<std::string> names_;
     HeldRootRuntime *roots_;
     int n_;
+    HypotCorners corners_;
     std::vector<Result::OneSidedSwitch> one_sided_; // in the order of their times
     std::optional<bool> events_move_triggers_;      // once asked
     std::map<int, Flags> flags_;                    // of the events asked of

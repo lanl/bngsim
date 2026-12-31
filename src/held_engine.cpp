@@ -72,7 +72,7 @@ Loop::Loop(Integrator &integ, Host &host, const HeldPlan &plan, const std::vecto
       as_written(integ, host, plan, sched, t0), guard(integ, host, plan, t_span),
       f(static_cast<std::size_t>(n)),
       fs(static_cast<std::size_t>(n) * static_cast<std::size_t>(nc)), began_at(t0),
-      start_jumps(plan.start_jumps), before_last_jump(before_jump), t_prev_row(t0) {}
+      start_jumps(plan.start_jumps), before_last_jump(before_jump), t_prev_row(t0), t_arrived(t0) {}
 
 RunEnd Loop::run() {
     start();
@@ -89,12 +89,23 @@ RunEnd Loop::run() {
             go_by_stops(tout);
         at.row = static_cast<int>(i);
         at.t = ended_at.value_or(tout);
+        refuse_columns_off_corners(at.t);
         as_written.row(at.row, at.t);
         done = (ends != nullptr && ends->on_row(at.row, at.t)) || ended_at;
     }
     if (nc > 0)
         say_last_jump(at);
     return at;
+}
+
+// The run stays on a corner from one instant to the next, or to the row it ends on, for off it the
+// flow would have to begin with no cause (see held_hypot_corner.hpp). So the state it comes to each
+// of them with tells of the stretch before.
+void Loop::refuse_columns_off_corners(double t) {
+    if (nc == 0 || host.one_instant(t_arrived, t))
+        return;
+    t_arrived = t;
+    host.columns().refuse_columns_off_corners(t, t - t0, integ.state(), integ.sensitivities());
 }
 
 void Loop::note_jump(double t, bool alone, const std::vector<double> &before) {
@@ -290,6 +301,7 @@ void Loop::apply_at(double t, const Stop *stop, const std::vector<RootHit> &hits
     if (!host.one_instant(began_at, t))
         began_at = t;
     unless_closing_in(t, [&] {
+        refuse_columns_off_corners(t);
         if (nc > 0)
             ColumnsBatch(*this, t, stop, hits, root_tol, sched.peek()).apply();
         else

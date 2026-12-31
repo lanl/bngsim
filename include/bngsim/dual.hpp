@@ -123,9 +123,35 @@ struct DualBranch {
     double taken = 0.0;
 };
 
+// The calls of hypot(u, v) that the model's functions make, in the order they make
+// them, which is one order for every direction at one state. hypot has a corner where
+// u and v are both 0: along a direction that moves either, it is |ε|·√(u'² + v'²), with
+// one slope for ε > 0 and the other sign's for ε < 0 (issue #2538).
+struct DualHypots {
+    struct Call {
+        double u = 0.0, du = 0.0;
+        double v = 0.0, dv = 0.0;
+        int function = -1; // whose text makes the call
+    };
+    std::vector<Call> calls;
+    // Which calls, by their place above, take the slope of one side: 1 for ε > 0,
+    // -1 for ε < 0, 0 for as the values decide it. One past its end is 0.
+    std::vector<int> side;
+    int function = -1; // the one evaluated now, -1 outside of them
+
+    // Keeps a call, and gives back its side.
+    int note(const Call &call) {
+        const std::size_t k = calls.size();
+        calls.push_back(call);
+        return k < side.size() ? side[k] : 0;
+    }
+};
+
 struct DualContext {
     DualTie tie = DualTie::Value;
     bool tied = false; // a tie was met since this was last cleared
+    // Where set, the calls of hypot are kept in it, and take the sides it gives.
+    DualHypots *hypots = nullptr;
     // Where set, each branch taken is appended, in the order the laws take
     // them: two states whose records differ are on different branches of some
     // law (NetworkModel::dual_branches).
@@ -962,7 +988,13 @@ inline BasicDual<Lead> atan2(const BasicDual<Lead> &y, const BasicDual<Lead> &x)
 
 template <bool Lead>
 inline BasicDual<Lead> hypot(const BasicDual<Lead> &a, const BasicDual<Lead> &b) {
-    return sqrt(a * a + b * b);
+    const BasicDual<Lead> r = sqrt((a * a) + (b * b));
+    DualHypots *kept = dual_context().hypots;
+    if (kept == nullptr || kept->function < 0) {
+        return r;
+    }
+    const int side = kept->note({a.v, a.d, b.v, b.d, kept->function});
+    return side == 0 ? r : BasicDual<Lead>(r.v, side * std::hypot(a.d, b.d));
 }
 
 } // namespace dualmath

@@ -139,7 +139,7 @@ inline BasicDual<L> roundn_impl(const BasicDual<L> v0, const BasicDual<L> v1, du
 }
 template <bool L>
 inline BasicDual<L> hypot_impl(const BasicDual<L> v0, const BasicDual<L> v1, dual_type_tag) {
-    return bngsim::dualmath::sqrt((v0 * v0) + (v1 * v1));
+    return bngsim::dualmath::hypot(v0, v1);
 }
 template <bool L>
 inline BasicDual<L> atan2_impl(const BasicDual<L> v0, const BasicDual<L> v1, dual_type_tag) {

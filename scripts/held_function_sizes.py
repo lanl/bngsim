@@ -95,6 +95,8 @@ HELD_FILES: tuple[str, ...] = (
     "src/held_replay.hpp",
     "src/held_host.cpp",
     "src/held_host.hpp",
+    "src/held_hypot_corner.cpp",
+    "src/held_hypot_corner.hpp",
     "src/held_integrator.cpp",
     "src/held_integrator.hpp",
     "src/held_loop.hpp",
