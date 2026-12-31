@@ -456,6 +456,26 @@ def _sized():
     return bngsim.Model(_core=b.build())
 
 
+def test_a_volume_set_between_runs_is_read_by_a_firing():
+    """What a firing changes is laid out once for a simulator. A size set after
+    its first run gives the run of a simulator that never saw the old one."""
+
+    def run(sim):
+        return sim.run(t_span=(0.0, 20.0), n_points=81, seed=3, output_step_interval=1)
+
+    used, fresh = _sized(), _sized()
+    sim = bngsim.Simulator(used, method="ssa", codegen=False)
+    first = run(sim)
+    for model in (used, fresh):
+        model.reset()
+        model.set_param("V", 3.7)
+    got, want = run(sim), run(bngsim.Simulator(fresh, method="ssa", codegen=False))
+    _assert_same(got, want)
+    assert not np.array_equal(np.asarray(first.species), np.asarray(got.species))
+    counts = np.asarray(got.species) * 3.7
+    np.testing.assert_allclose(counts, np.round(counts), atol=1e-9)
+
+
 @pytest.mark.parametrize("change", [("k2", 0.3), ("V", 3.7)])
 def test_what_a_stop_callback_sets_is_read_from_there_on(change, monkeypatch):
     def run(on, change):
@@ -481,6 +501,50 @@ def test_what_a_stop_callback_sets_is_read_from_there_on(change, monkeypatch):
     # A firing divides its count by the size as it stands.
     counts = got[-1] * (3.7 if change[0] == "V" else 2.0)
     np.testing.assert_allclose(counts, np.round(counts), atol=1e-9)
+
+
+def test_a_large_network_beside_a_compiled_library_reads_what_a_callback_sets(monkeypatch):
+    """Above 2,000 reactions the library holds the rates that read functions
+    alone, so a mass-action rate constant set part way is read from there on."""
+    rng = random.Random(1)
+    b = ModelBuilder()
+    for j in range(4):
+        b.add_parameter(f"k{j}", 0.002 * (j + 1))
+    s = [b.add_species(f"X{i}", 20.0) for i in range(40)]
+    b.add_observable("O", [(s[0], 1.0), (s[1], 1.0)])
+    b.add_function("f", "k1/(1+O/25)")
+    for r in range(2001):
+        left, right = rng.sample(s, 1), rng.sample(s, 1)
+        if r % 500 == 7:
+            b.add_reaction(left, right, "functional", "f")
+        else:
+            b.add_reaction(left, right, "elementary", f"k{r % 4}")
+    model = bngsim.Model(_core=b.build())
+
+    def run(on, change):
+        _use_table(monkeypatch, on)
+        model.reset()
+        model.set_param("k3", 0.008)
+        sim = bngsim.Simulator(model, method="ssa")
+        # Loads the library, where there is a compiler.
+        sim.run(t_span=(0.0, 0.01), n_points=2, seed=1)
+        model.reset()
+
+        def stop(row, t, species, observables, at_root):
+            if change and row == 5:
+                model._core.set_param("k3", 0.5)
+            return False
+
+        times = TimeSpec()
+        times.t_start, times.t_end, times.n_points = 0.0, 0.5, 21
+        result = sim._sim.run(times, 3, 0.0, stop)
+        assert sim._sim.rate_table_size() == (1997 if on else 0)
+        return np.asarray(result.species_data).reshape(21, 40)
+
+    got, want, untouched = run(True, True), run(False, True), run(True, False)
+    np.testing.assert_array_equal(got, want)
+    np.testing.assert_array_equal(got[:6], untouched[:6])
+    assert not np.array_equal(got[6:], untouched[6:])
 
 
 def test_threads_give_the_old_trajectories(monkeypatch):

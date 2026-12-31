@@ -727,9 +727,26 @@ class FiringChanges {
         const Change *end() const { return last; }
     };
 
+    // Lay the list out for the model, where it is not laid out for it already:
+    // a network's reactions and fixed species do not change, so between runs
+    // only a species' volume can.
+    void refresh(const NetworkModel &model) {
+        if (n_species_ != model.n_species() ||
+            start_.size() != static_cast<std::size_t>(model.n_reactions()) + 1 ||
+            stale(model.species()))
+            build(model);
+    }
+
+    View operator[](int r) const {
+        const auto k = static_cast<std::size_t>(r);
+        return {items_.data() + start_[k], items_.data() + start_[k + 1]};
+    }
+
+  private:
     void build(const NetworkModel &model) {
         const auto &species = model.species();
         const int ns = static_cast<int>(species.size());
+        n_species_ = -1; // until it is whole
         start_.assign(1, 0);
         items_.clear();
         can_move_.clear();
@@ -758,6 +775,7 @@ class FiringChanges {
                 add(pi - 1, 0, 1);
             start_.push_back(items_.size());
         }
+        n_species_ = ns;
     }
 
     // Whether a species' volume has another value now. Asked at every row of a
@@ -769,12 +787,7 @@ class FiringChanges {
         });
     }
 
-    View operator[](int r) const {
-        const auto k = static_cast<std::size_t>(r);
-        return {items_.data() + start_[k], items_.data() + start_[k + 1]};
-    }
-
-  private:
+    int n_species_ = -1; // of the model it is laid out for
     std::vector<std::size_t> start_{0};
     std::vector<Change> items_;
     std::vector<std::pair<int, double>> can_move_; // (species, its volume)
@@ -980,6 +993,10 @@ struct SsaSimulator::Impl {
     // What the last run made of them (SsaSimulator::held_triggers).
     std::vector<int> held_triggers;
     long held_reads = 0;
+    // What each reaction's firing changes, kept across runs for the reason the
+    // dependency graph is.
+    FiringChanges firing_changes;
+
     // How many reactions the last run took from its rate table
     // (SsaSimulator::rate_table_size).
     int rate_table_size = 0;
@@ -1577,8 +1594,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // zero is the firing's net effect, judged after both sides: a reactant that
     // is also a product (`3A -> A + B`) dips through zero between them without
     // going there, and was reported as a crossing.
-    FiringChanges firing_changes;
-    firing_changes.build(model);
+    FiringChanges &firing_changes = impl_->firing_changes;
+    firing_changes.refresh(model);
     auto fire_reaction = [&](int r, double rstep) {
         for (const auto &c : firing_changes[r]) {
             double n = counts[c.species];
@@ -2100,6 +2117,12 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // RateTable). Built below, once the loop and the held rates are chosen.
     RateTable rate_table;
     bool use_rate_table = false;
+    // Whether a compiled library serves the table's reactions too. Its rates
+    // read the parameters as they stood when the run began or an event last
+    // fired, so the table's then do as well, whatever a stop callback sets. A
+    // library serves every plain mass-action reaction or, on a large network,
+    // none.
+    bool table_keeps_start = false;
     impl_->rate_table_size = 0;
     // Laid out again where a parameter it was made from has moved.
     auto reread_rate_table = [&]() {
@@ -3155,6 +3178,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             rate_table.build(model, is_pc);
             use_rate_table = rate_table.size() > 0;
             impl_->rate_table_size = rate_table.size();
+            for (int r = 0; prop_rxn_fn && r < nr && !table_keeps_start; ++r)
+                table_keeps_start = rate_table.holds(r) && rxn_served[r];
         }
     }
 
@@ -3204,12 +3229,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             stop_met = true;
             n_out = next_output;
         }
-        // It may have set a parameter. A compiled rate keeps the run's start
-        // value, and so does the table beside it.
-        if (!prop_rxn_fn)
+        // It may have set a parameter.
+        if (!table_keeps_start)
             reread_rate_table();
-        if (firing_changes.stale(species_list))
-            firing_changes.build(model);
+        firing_changes.refresh(model);
     };
     ask_stop();
 
