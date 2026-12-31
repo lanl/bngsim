@@ -52,7 +52,7 @@ void ColumnsBatch::apply() {
         return;
     }
     if (!scheduled && crossed)
-        host.check_rest(at.t, loop.t_prev_row, loop.t_last, integ.state(), true);
+        host.check_rest(at.t, loop.t_prev_row, loop.t_last, integ.state(), true, switch_hits);
     flip_scheduled();
     settle();
     check_coupled_crossings();

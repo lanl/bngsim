@@ -495,7 +495,8 @@ bool held_side_is_settled(int side, double speed_own, double speed_far, double s
                           double horizon);
 void held_check_rest(const HeldSolver &solver, const HeldRootRuntime *roots,
                      std::vector<double> &branches, std::vector<char> &rest_arrived, double t,
-                     double t_prev, double t_end, const double *x, bool from_root);
+                     double t_prev, double t_end, const double *x, bool from_root,
+                     const std::vector<RootHit> &hits);
 [[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots);
 // "branch slot 1, branch slot 4": the switches a refusal names, which Python then names as written.
 std::string held_slots_text(const std::vector<int> &slots);

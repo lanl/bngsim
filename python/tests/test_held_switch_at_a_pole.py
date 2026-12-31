@@ -198,3 +198,40 @@ def test_columns_before_the_pole_are_right(tmp_path):
     model = _model(tmp_path, "if(tan(Yobs/5+0.3)>0,c,2*c)")
     got = _run(model, t_end=6.0, sensitivity_params=["c"])
     np.testing.assert_allclose(np.ravel(got.sensitivities[-1])[0], 6.0, rtol=1e-8)
+
+
+_TWO = """model two; species Y, Z; Y = 0; Z = 0; m = 3;
+J1: -> Y; {rate}; J2: -> Z; piecewise(1, {holds}, 2); end"""
+
+
+def _z(rate, holds, t_end, n_points=2, **kwargs):
+    model = bngsim.Model.from_antimony_string(_TWO.format(rate=rate, holds=holds))
+    sim = bngsim.Simulator(model, method="ode", switches="held")
+    got = sim.run(t_span=(0, t_end), n_points=n_points, **kwargs)
+    return got.species[-1, list(got.species_names).index("Z")]
+
+
+@pytest.mark.parametrize("n_points", [2, 51])
+@pytest.mark.parametrize("t_end", [50, 500])
+@pytest.mark.parametrize(
+    "holds",
+    [
+        "1/(Y - m) < 0.5",
+        "0 > 1/(m*(Y - m))",
+        "1/(m - Y) > 0",
+        "Y/(m - Y) >= 0",
+        "arctan(1/(Y - m)) < 0",
+    ],
+)
+def test_a_state_that_settles_at_the_pole_is_refused(holds, t_end, n_points):
+    # Y nears m and never gets there, so Z is t_end. Rounding takes Y across.
+    with pytest.raises(bngsim.SimulationError, match="come to rest on the surface"):
+        _z("m - Y", holds, t_end, n_points, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("holds", ["1/(Y - m) < 0", "1/(m - Y) > 0", "arctan(1/(Y - m)) < 0"])
+@pytest.mark.parametrize("beyond", ["0.001", "5"])
+def test_a_state_that_goes_over_the_pole_has_an_answer(holds, beyond):
+    # Y comes at speed 1, and past m it creeps or runs.
+    got = _z(f"piecewise(1, {holds}, {beyond})", holds, 20, rtol=1e-10, atol=1e-12)
+    assert got == pytest.approx(3 + 2 * 17, abs=1e-7)

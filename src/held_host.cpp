@@ -127,11 +127,13 @@ double CvodeSimulator::Impl::HeldHost::root_tolerance(int r, const double *x,
 }
 
 void CvodeSimulator::Impl::HeldHost::check_rest(double t, double t_prev, double t_end,
-                                                const double *x, bool from_root) {
+                                                const double *x, bool from_root,
+                                                const std::vector<RootHit> &hits) {
     if (takes_rest_)
         return;
     restore_nominal();
-    held_check_rest(solver_, roots_, branches_, rest_arrived_, t, t_prev, t_end, x, from_root);
+    held_check_rest(solver_, roots_, branches_, rest_arrived_, t, t_prev, t_end, x, from_root,
+                    hits);
 }
 
 bool CvodeSimulator::Impl::HeldHost::same_surface(double t, const double *x, int r, int other,

@@ -123,7 +123,10 @@ class SlotsHost : public Host {
                                           const HeldClocks *) override {
         not_asked();
     }
-    void check_rest(double, double, double, const double *, bool) override { not_asked(); }
+    void check_rest(double, double, double, const double *, bool,
+                    const std::vector<RootHit> &) override {
+        not_asked();
+    }
     [[noreturn]] void refuse_slide(double, const std::vector<int> &) override { not_asked(); }
     [[noreturn]] void refuse_branch_not_unique(double, const std::vector<int> &) override {
         not_asked();
@@ -220,12 +223,14 @@ int test_the_time_of_a_step_moves_with_what_it_steps_on() {
 int test_the_time_of_a_jump_over_the_threshold_is_set_by_what_makes_it_jump() {
     const auto holds = [](double x, double y) { return (y > 1.0 ? x : 0.0) >= 2.0; };
     const TurnSearch search(1.0, 1.0);
-    const std::optional<double> of_y = search.speed(
-        [&](double by, double dt) { return holds(5.0, 1.0 + by + 0.3 * dt); }, 0.0, 1e-3, 1e-9, 0.0);
+    const std::optional<double> of_y =
+        search.speed([&](double by, double dt) { return holds(5.0, 1.0 + by + 0.3 * dt); }, 0.0,
+                     1e-3, 1e-9, 0.0);
     CHECK(of_y.has_value());
     CHECK(near(*of_y, -1.0 / 0.3, 1e-9));
-    const std::optional<double> of_x = search.speed(
-        [&](double by, double dt) { return holds(5.0 + by, 1.0 + 0.3 * dt); }, 0.0, 1e-3, 1e-9, 0.0);
+    const std::optional<double> of_x =
+        search.speed([&](double by, double dt) { return holds(5.0 + by, 1.0 + 0.3 * dt); }, 0.0,
+                     1e-3, 1e-9, 0.0);
     CHECK(of_x.has_value());
     CHECK(std::fabs(*of_x) < 1e-9);
     return 0;
@@ -593,15 +598,13 @@ static bool same_instant(const HeldInstant &a, const HeldInstant &b) {
 }
 
 static bool same_stops(const std::vector<Stop> &a, const std::vector<Stop> &b) {
-    return std::equal(
-        a.begin(), a.end(), b.begin(), b.end(), [](const Stop &x, const Stop &y) {
-            if (x.t != y.t || x.pulse != y.pulse ||
-                (x.instant == nullptr) != (y.instant == nullptr) ||
-                (x.clocks == nullptr) != (y.clocks == nullptr))
-                return false;
-            return (x.instant == nullptr || same_instant(*x.instant, *y.instant)) &&
-                   (x.clocks == nullptr || x.clocks->at(0, x.t) == y.clocks->at(0, y.t));
-        });
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Stop &x, const Stop &y) {
+        if (x.t != y.t || x.pulse != y.pulse || (x.instant == nullptr) != (y.instant == nullptr) ||
+            (x.clocks == nullptr) != (y.clocks == nullptr))
+            return false;
+        return (x.instant == nullptr || same_instant(*x.instant, *y.instant)) &&
+               (x.clocks == nullptr || x.clocks->at(0, x.t) == y.clocks->at(0, y.t));
+    });
 }
 
 // Draws plans of 4 switches and 3 events on a coarse grid of times, with some a rounding error
@@ -773,11 +776,10 @@ static StopSchedule replanned(const HeldPlan &plan, double t, std::vector<HeldIn
 int test_a_timer_moves_to_where_the_run_places_it() {
     const SlotsHost host({1.0});
     const HeldPlan plan = plan_with_a_timer();
-    StopSchedule schedule =
-        replanned(plan, 1.0,
-                  {firing_with(2.0, {trigger_stop(0)}), turning(2.5, 0, 2.0),
-                   firing_with(4.0, {trigger_stop(1)})},
-                  host);
+    StopSchedule schedule = replanned(plan, 1.0,
+                                      {firing_with(2.0, {trigger_stop(0)}), turning(2.5, 0, 2.0),
+                                       firing_with(4.0, {trigger_stop(1)})},
+                                      host);
     // Its fire at 1.5 (an event of its own, say) puts its next one at 3.
     CHECK(schedule.place_timers(1.5, {0}, {0}, {{3.0, trigger_stop(0)}}, plan));
     std::vector<Stop> left = rest_of(schedule);
@@ -875,16 +877,16 @@ int test_a_held_crossing_of_a_timer_has_no_stop_by_itself() {
     const SlotsHost host({1.0});
     const HeldPlan plan = plan_with_a_timer();
     const HeldEventStop held = trigger_stop(0, /*strict=*/true, /*stays=*/true);
-    StopSchedule schedule = replanned(
-        plan, 1.0, {turning(4.0, 0, 2.0), firing_with(5.0, {trigger_stop(3)})}, host);
+    StopSchedule schedule =
+        replanned(plan, 1.0, {turning(4.0, 0, 2.0), firing_with(5.0, {trigger_stop(3)})}, host);
     CHECK(schedule.place_timers(1.5, {0}, {0}, {{3.0, held}, {just_after(3.0), trigger_stop(0)}},
                                 plan));
     const std::vector<Stop> left = rest_of(schedule);
     CHECK(left.size() == 3 && left[0].t == just_after(3.0) && left[1].t == 4.0);
     // By a switch or another event's stop it is the plan's to place.
     CHECK(!schedule.place_timers(1.5, {0}, {0}, {{4.0, held}}, plan));
-    CHECK(!schedule.place_timers(
-        1.5, {0}, {0}, {{5.0, held}, {just_after(5.0), trigger_stop(0)}}, plan));
+    CHECK(!schedule.place_timers(1.5, {0}, {0}, {{5.0, held}, {just_after(5.0), trigger_stop(0)}},
+                                 plan));
     return 0;
 }
 
@@ -972,12 +974,14 @@ int test_a_crossing_on_the_time_is_the_first_double_past_it() {
 // `(t - 1.3)² - w²` is below zero for 2w, far less than there is between two places.
 int test_a_crossing_and_the_one_back_between_two_places_are_seen() {
     for (const double w : {1e-2, 1e-4, 1e-6}) {
-        const ClockLook at = look([w](double t) { return (t - 1.3) * (t - 1.3) - w * w; }, 0.0, 10.0);
+        const ClockLook at =
+            look([w](double t) { return (t - 1.3) * (t - 1.3) - w * w; }, 0.0, 10.0);
         CHECK(at.found.has_value());
         CHECK(std::fabs(at.found->t - (1.3 - w)) < 1e-9 * w + 1e-9);
         CHECK(at.readings < 400);
     }
-    CHECK(!look([](double t) { return (t - 1.3) * (t - 1.3) + 1e-9; }, 0.0, 10.0).found.has_value());
+    CHECK(
+        !look([](double t) { return (t - 1.3) * (t - 1.3) + 1e-9; }, 0.0, 10.0).found.has_value());
     return 0;
 }
 

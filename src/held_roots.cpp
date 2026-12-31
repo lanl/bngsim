@@ -696,6 +696,46 @@ class RestOnSurface {
         return !put_there && moves_off_later();
     }
 
+    // The run crossed surface `r` at a pole or a jump of its residual (RootHit::leaps). How far the
+    // residual is from 0 says nothing there, so only this is asked: whether the flow it came on
+    // carries the state over by more than the tolerances before the run ends, or it is rounding
+    // that did, as where Y settles at `m` in `1/(Y - m) < 0`.
+    bool rests_at_a_leap(std::size_t r) {
+        r_ = static_cast<int>(r);
+        root_ = &roots_->plan->roots[r];
+        if (!root_->reads_state || !root_->has_jump || !(horizon_ > 0.0))
+            return false;
+        g_ = held_eval_root(model_, roots_, r_, t_, x_);
+        f_own_ = flow(x_, false);
+        if (carried_over())
+            return false;
+        f_far_ = flow(x_, true);
+        return true;
+    }
+
+    // Refuses the run where a rate jumps across the leap by more than its tolerance.
+    void refuse_a_jump_at_a_leap() {
+        Jump largest;
+        for (std::size_t i = 0; i < n_; ++i) {
+            const double size = std::fabs(f_own_[i] - f_far_[i]);
+            if (std::isfinite(size) && size * horizon_ > tol_.at(i, x_[i]) && size > largest.size)
+                largest = {static_cast<int>(i), size};
+        }
+        if (largest.species < 0)
+            return;
+        std::ostringstream msg;
+        msg << std::setprecision(17) << "At t=" << t_
+            << " the state has come to rest on the surface of a state-dependent rate-law switch, "
+               "at a pole or a jump of what it compares (residual '"
+            << root_->residual_expr
+            << "'): the flow carries it over by no more than the run's tolerances before t="
+            << t_end_ << ", and across the surface the rate law jumps by " << largest.size
+            << " in d" << model_.species_names()[static_cast<std::size_t>(largest.species)]
+            << "/dt. Which branch the run reads from here is set by rounding, not by the "
+               "model, so bngsim refuses rather than return either.";
+        throw StateAtRest(msg.str());
+    }
+
     // Refuses the run where a rate jumps across the surface by more than its tolerance.
     void refuse_a_jump() {
         const Jump jump = largest_jump();
@@ -720,6 +760,35 @@ class RestOnSurface {
         int species = -1;
         double size = 0.0;
     };
+
+    // Whether the flow the run came on carries the state across the leap it stands at. The gradient
+    // beside a pole or a jump lies along the surface's normal, if not the way the residual goes. On
+    // a pole itself it is not a number: it is read a small part of the tolerances off it then, and
+    // where it is none there either, any species read that moves will do.
+    bool carried_over() {
+        const auto along = [&](const double *x) {
+            held_eval_root_grad(model_, roots_, r_, t_, x, sp_, gx_, gt_);
+            band_ = held::kHeldRestBand * std::sqrt(static_cast<double>(sp_.size())) *
+                    held_state_tol_g(tol_, x_, sp_, gx_);
+            return band_ > 0.0 && std::isfinite(band_) && std::isfinite(speed_of(f_own_, gt_));
+        };
+        if (along(x_))
+            return std::fabs(speed_of(f_own_, gt_)) * horizon_ > band_;
+        const std::vector<int> read = sp_;
+        for (const double way : {1.0, -1.0}) {
+            std::vector<double> x(x_, x_ + n_);
+            for (std::size_t k = 0; k < read.size(); ++k) {
+                const auto j = static_cast<std::size_t>(read[k]);
+                x[j] += way * std::ldexp(tol_.at(j, x_[j]), -10) / static_cast<double>(k + 1);
+            }
+            if (along(x.data()))
+                return std::fabs(speed_of(f_own_, gt_)) * horizon_ > band_;
+        }
+        return std::any_of(read.begin(), read.end(), [&](int i) {
+            const auto j = static_cast<std::size_t>(i);
+            return std::fabs(f_own_[j]) * horizon_ > held::kHeldRestBand * tol_.at(j, x_[j]);
+        });
+    }
 
     void derivs(double t, const double *x, double *f) {
         if (roots_->sliding())
@@ -889,16 +958,24 @@ class RestOnSurface {
 
 void held_check_rest(const HeldSolver &solver, const HeldRootRuntime *roots,
                      std::vector<double> &branches, std::vector<char> &rest_arrived, double t,
-                     double t_prev, double t_end, const double *x, bool from_root) {
+                     double t_prev, double t_end, const double *x, bool from_root,
+                     const std::vector<RootHit> &hits) {
     if (roots == nullptr || roots->plan->roots.empty())
         return;
     const std::size_t nr = roots->plan->roots.size();
     if (rest_arrived.size() != nr)
         rest_arrived.assign(nr, 0);
     RestOnSurface rest(solver, roots, branches, t, t_prev, t_end, x);
-    for (std::size_t r = 0; r < nr; ++r)
-        if (rest.take(r, rest_arrived[r], from_root) && !rest.a_flow_settles_it(from_root))
+    for (std::size_t r = 0; r < nr; ++r) {
+        if (std::any_of(hits.begin(), hits.end(), [r](const RootHit &hit) {
+                return hit.leaps && hit.surface == static_cast<int>(r);
+            })) {
+            if (rest.rests_at_a_leap(r))
+                rest.refuse_a_jump_at_a_leap();
+        } else if (rest.take(r, rest_arrived[r], from_root) && !rest.a_flow_settles_it(from_root)) {
             rest.refuse_a_jump();
+        }
+    }
 }
 
 static std::string time_text(double t) {

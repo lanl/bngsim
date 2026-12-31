@@ -27,7 +27,7 @@ void Loop::start() {
         check_flows(t0, integ.sensitivities(), has_start_lim ? &start_lim : nullptr))
         give_first_flows(t0);
     if (has_roots)
-        host.check_rest(t0, t0, t_last, integ.state(), false);
+        host.check_rest(t0, t0, t_last, integ.state(), false, {});
 }
 
 void Loop::settle_at_start() {

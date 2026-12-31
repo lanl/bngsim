@@ -1204,7 +1204,9 @@ on the way. At a pole or a jump it does not, and the crossing is a *leap*: its s
 take the side the residual is read on just past it, and are not classified from the
 flows (G9). Where the flow there leads back, the run crosses again, and
 the guard against crossings that never end refuses it. A run with sensitivity
-columns is refused at a leap that a rate law reads.
+columns is refused at a leap that a rate law reads. So is any run whose state only
+settles at the pole, as Y at `m` in `1/(Y - m) < 0`: rounding takes it over, and the
+flow, which is what is asked, does not (`RestOnSurface::rests_at_a_leap`).
 
 A residual that is infinite reads as 1e150 with the same sign, so a step or a row that
 ends on the pole itself does not stop the search.
