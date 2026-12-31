@@ -60,6 +60,12 @@ bool differ(const std::vector<double> &a, const std::vector<double> &b,
     return false;
 }
 
+std::vector<int> other_side(std::vector<int> sides) {
+    for (int &side : sides)
+        side = -side;
+    return sides;
+}
+
 // Whether a sum `v` is 0 to the part `part` of its terms, whose size is `terms`.
 bool none(double v, double terms, double part) {
     return std::fabs(v) <= std::max(part * terms, kNothing);
@@ -83,8 +89,10 @@ HypotCorners::HypotCorners(NetworkModel &model) : model_(model) {
 
 HypotCorners::Calls HypotCorners::calls(double t, const double *x,
                                         const NetworkModel::DualAlong &along,
-                                        std::vector<double> *f, std::vector<double> *scale) {
+                                        std::vector<double> *f, std::vector<double> *scale,
+                                        std::vector<int> sides) {
     DualHypots kept;
+    kept.side = std::move(sides);
     if (!model_.dual_rhs_along(t, x, along, kept, f, scale)) {
         const std::string why = model_.dual_unsupported_reason();
         throw SensitivityUnsupported(
@@ -119,14 +127,34 @@ HypotCorners::Calls HypotCorners::sizes(double t, const double *x, const double 
 }
 
 std::vector<double> HypotCorners::slopes(double t, const double *x,
-                                         const NetworkModel::DualAlong &along, std::size_t k,
-                                         int side) {
+                                         const NetworkModel::DualAlong &along,
+                                         std::vector<int> sides) {
     DualHypots kept;
-    kept.side.assign(k + 1, 0);
-    kept.side[k] = side;
+    kept.side = std::move(sides);
     std::vector<double> df;
     model_.dual_rhs_along(t, x, along, kept, nullptr, nullptr, &df);
     return df;
+}
+
+// On its corner a call has a slope of 0, so one that reads another, as in
+// hypot(hypot(x, y), z), is seen to move once the other has a side.
+std::vector<int> HypotCorners::moved(double t, const double *x,
+                                     const NetworkModel::DualAlong &along,
+                                     const std::vector<std::size_t> &on, const Calls &terms,
+                                     double part) {
+    std::vector<int> off(terms.size(), 0);
+    for (bool more = true; more;) {
+        more = false;
+        const Calls up = calls(t, x, along, nullptr, nullptr, off);
+        const Calls down = calls(t, x, along, nullptr, nullptr, other_side(off));
+        for (const std::size_t k : on) {
+            if (off[k] == 0 && !(still(up[k], terms[k], part) && still(down[k], terms[k], part))) {
+                off[k] = 1;
+                more = true;
+            }
+        }
+    }
+    return off;
 }
 
 HypotCorners::Found HypotCorners::of_a_run(double t, const double *x,
@@ -141,11 +169,9 @@ HypotCorners::Found HypotCorners::of_a_run(double t, const double *x,
     if (on.empty())
         return {};
     // Those the flow moves are passed through, on the corner for no time.
-    const Calls going = calls(t, x, {f.data(), -1, 1.0});
-    const Calls terms = sizes(t, x, scale.data(), -1);
-    const auto passes = [&](std::size_t k) {
-        return !still(going[k], terms[k], held::kHeldOnToRounding);
-    };
+    const std::vector<int> going = moved(t, x, {f.data(), -1, 1.0}, on,
+                                         sizes(t, x, scale.data(), -1), held::kHeldOnToRounding);
+    const auto passes = [&](std::size_t k) { return going[k] != 0; };
     on.erase(std::remove_if(on.begin(), on.end(), passes), on.end());
     // A part, so less than 1 at any tolerance.
     const double error = kColumnStillTolerances * rtol;
@@ -170,18 +196,34 @@ HypotCorners::Found HypotCorners::columns_off(double t, const double *x,
     Found found;
     for (std::size_t j = 0; j < columns.size() && !on.empty(); ++j) {
         const NetworkModel::DualAlong along{columns[j].dx, columns[j].param_idx0};
-        const Calls moved = calls(t, x, along);
-        const Calls terms = sizes(t, x, columns[j].dx, columns[j].param_idx0);
-        const auto has_a_corner = [&](std::size_t k) {
-            return !still(moved[k], terms[k], part) &&
-                   differ(slopes(t, x, along, k, 1), slopes(t, x, along, k, -1), columns[j].error);
+        // Most columns move no call at all, which one look tells.
+        const Calls first = calls(t, x, along);
+        if (std::all_of(on.begin(), on.end(),
+                        [&](std::size_t k) { return still(first[k], {}, 0.0); }))
+            continue;
+        const std::vector<int> off =
+            moved(t, x, along, on, sizes(t, x, columns[j].dx, columns[j].param_idx0), part);
+        // Whether the sides differ from each other, or from the partials that read 0.
+        const auto has_a_corner = [&](const std::vector<int> &sides) {
+            const std::vector<double> up = slopes(t, x, along, sides);
+            return differ(up, slopes(t, x, along, other_side(sides)), columns[j].error) ||
+                   differ(up, slopes(t, x, along, {}), columns[j].error);
         };
-        const auto k = std::find_if(on.begin(), on.end(), has_a_corner);
-        if (k == on.end())
+        if (!has_a_corner(off))
             continue;
         found.columns.push_back(static_cast<int>(j));
-        if (found.function < 0)
-            found.function = moved[*k].function;
+        if (found.function >= 0)
+            continue;
+        // One that has a corner by itself, before one that others take the corner from.
+        const auto by_itself = [&](std::size_t k) {
+            std::vector<int> alone(off.size(), 0);
+            alone[k] = off[k];
+            return has_a_corner(alone);
+        };
+        auto k = std::find_if(on.begin(), on.end(), by_itself);
+        if (k == on.end())
+            k = std::find_if(on.begin(), on.end(), [&](std::size_t c) { return off[c] != 0; });
+        found.function = first[*k].function;
     }
     return found;
 }

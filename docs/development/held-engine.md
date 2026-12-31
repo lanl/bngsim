@@ -1443,9 +1443,11 @@ to 1e-170 in a long run. A column is refused where all of these hold:
 - the flow moves neither u nor v, so that the state is not just passing;
 - the column moves one of them, by more than its own error (`kColumnStill`): in
   `hypot(X - ks/kd, Y)` with X at rest, ks moves both terms of u alike;
-- the rates' slopes on the two sides differ, by what adds up to more than the column's
-  tolerance over the run. They do not differ in `hypot(X, Y)^2`, nor where the call is
-  multiplied by 0.
+- the rates' slopes on the two sides differ, from each other or from what the partials give,
+  by what adds up to more than the column's tolerance over the run. They do not differ in
+  `hypot(X, Y)^2`, nor where the call is multiplied by 0. All the calls that the column moves
+  take a side at once, and one that reads another, as in `hypot(hypot(X, Y), Z)`, is seen to
+  move once the other has its side (`HypotCorners::moved`).
 
 The calls are found with dual numbers, which give u, v and their slopes at each one
 (`DualHypots`). For a model that has none the run cannot tell, and a run with sensitivities is
@@ -1453,8 +1455,11 @@ refused where a function calls hypot.
 
 A state that settles a rounding beside the corner is on one side of it, and keeps its side's
 columns, which are right. A steady state is asked the same (`ss_refuse_off_a_corner`), and is on
-the corner where u and v are 0 to rounding, as it is on a switch's surface. The previous engine
-does not ask, and still returns 0.
+the corner where u and v are 0 to rounding, as it is on a switch's surface. The rates of species
+that `mask=` leaves out are not compared. A steady state's columns come from a linear solve, which
+can leave 1e-17 where a parameter does not move X, as where X is made at A - B and the parameter
+moves both alike. No size tells that from a true slope in X's units, so the steady state is
+refused, though 0 is right. The previous engine does not ask in a run, and still returns 0.
 
 ## The integrator interface
 

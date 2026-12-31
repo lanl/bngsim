@@ -854,7 +854,8 @@ These are refused:
   BNGsim cannot see this, and returns the columns of a run that does not cross;
 - a state that rests where both arguments of `hypot(X, Y)` are 0, where hypot has a
   corner: the columns that move either argument. A run without sensitivities is not
-  affected.
+  affected. A steady state is refused too, now and then for a parameter that moves
+  neither, where rounding in the solve makes it look as if it did.
 
 ### Events that assign a value that is not smooth
 

@@ -55,12 +55,18 @@ class HypotCorners {
     using Calls = std::vector<DualHypots::Call>;
     // The calls along a direction; throws SensitivityUnsupported where they cannot be told.
     Calls calls(double t, const double *x, const NetworkModel::DualAlong &along,
-                std::vector<double> *f = nullptr, std::vector<double> *scale = nullptr);
+                std::vector<double> *f = nullptr, std::vector<double> *scale = nullptr,
+                std::vector<int> sides = {});
     // How large the terms are that each call's du and dv are the sums of, along `dx`.
     Calls sizes(double t, const double *x, const double *dx, int param_idx0);
-    // The slopes of the rates along `along` with call `k` on the side `side` of its corner.
+    // The slopes of the rates along `along` with each call on its side of its corner: 1 for a
+    // move along it, -1 for one against it, and 0 for on the corner.
     std::vector<double> slopes(double t, const double *x, const NetworkModel::DualAlong &along,
-                               std::size_t k, int side);
+                               std::vector<int> sides);
+    // For each call, 1 where it is one of those `on` their corners and `along` moves its u or v
+    // by more than the part `part` of `terms`, and 0 elsewhere.
+    std::vector<int> moved(double t, const double *x, const NetworkModel::DualAlong &along,
+                           const std::vector<std::size_t> &on, const Calls &terms, double part);
     // Of the calls `on` their corners, the columns that take the state off one.
     Found columns_off(double t, const double *x, const std::vector<std::size_t> &on,
                       const std::vector<Column> &columns, double part);

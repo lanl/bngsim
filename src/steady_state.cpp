@@ -7391,7 +7391,7 @@ static void ss_refuse_where_the_side_decides(NetworkModel &model, SteadyStateRhs
 // (issue #2538), whose partials read 0 there. A column that is no number is no
 // answer to refuse.
 static void ss_refuse_off_a_corner(NetworkModel &model, const SteadyStateResult &result,
-                                   const std::vector<int> &pidx) {
+                                   const std::vector<int> &pidx, const ResidualSubspace &sub) {
     HypotCorners corners(model);
     if (!corners.any()) {
         return;
@@ -7401,6 +7401,11 @@ static void ss_refuse_off_a_corner(NetworkModel &model, const SteadyStateResult 
     std::vector<double> dx(ns * np);
     std::vector<HypotCorners::Column> columns;
     std::vector<int> of;
+    // A species the mask leaves out has no column, whatever its rate does.
+    std::vector<double> error(ns, 0.0);
+    for (const int i : sub.excluded) {
+        error[static_cast<size_t>(i)] = std::numeric_limits<double>::infinity();
+    }
     for (size_t p = 0; p < np; ++p) {
         double *column = dx.data() + p * ns;
         bool finite = true;
@@ -7411,7 +7416,7 @@ static void ss_refuse_off_a_corner(NetworkModel &model, const SteadyStateResult 
         if (!finite) {
             continue;
         }
-        columns.push_back({column, pidx[p], {}});
+        columns.push_back({column, pidx[p], error});
         of.push_back(pidx[p]);
     }
     const HypotCorners::Found found =
@@ -7894,7 +7899,7 @@ compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResu
             return add;
         };
         ss_measure_root(rhs, result, J.data(), ns, np, column_system, sub, want_analytical);
-        ss_refuse_off_a_corner(model, result, pidx);
+        ss_refuse_off_a_corner(model, result, pidx, sub);
 
         // A masked-out species was held fixed above, which is what made the
         // system solvable — but "held fixed" is not a gradient. Its row read 0
@@ -7956,7 +7961,7 @@ compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResu
         column_system.unknowns = &every_species;
         column_system.forcing = [](const double *, int, int) { return 0.0; };
         ss_measure_root(rhs, result, J.data(), ns, np, column_system, sub, want_analytical);
-        ss_refuse_off_a_corner(model, result, pidx);
+        ss_refuse_off_a_corner(model, result, pidx, sub);
 
         // RAII guards handle cleanup
     }

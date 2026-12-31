@@ -398,6 +398,75 @@ def test_a_steady_state_on_the_corner_whatever_moves_it(tmp_path, x, reactions):
         sim.steady_state(sensitivity_params=["p"])
 
 
+# ─── A hypot that reads another ──────────────────────────────────────────────
+
+
+NESTED = [
+    # The law of X, Y and Z, and what it is for a move of X alone, of size 1, to either side.
+    ("hypot(hypot(Xo,Yo),Zo)", (1, 1)),
+    ("hypot(Zo,hypot(Xo,Yo))", (1, 1)),
+    ("hypot(inner(),Zo)", (1, 1)),
+    ("hypot(inner()-Xo,Zo)", (0, 2)),
+    ("hypot(Zo,Yo)+2*Xo", (2, -2)),
+    ("hypot(hypot(Xo,Yo),Zo)^2", (0, 0)),
+    ("hypot(inner(),Zo)-hypot(Xo,0)", (0, 0)),
+]
+
+
+def _nested(tmp_path, law):
+    """X' = ks - X, Y' = -Y, Z' = -Z and P' = law - P, with X, Y, Z and P at rest at 0."""
+    net = tmp_path / "m.net"
+    net.write_text(
+        "begin parameters\n 1 ks 0\n 2 one 1\nend parameters\n"
+        f"begin functions\n 1 inner() hypot(Xo,Yo)\n 2 rate() {law}\nend functions\n"
+        "begin species\n 1 X() 0\n 2 Y() 0\n 3 P() 0\n 4 Z() 0\nend species\n"
+        "begin reactions\n 1 0 1 ks\n 2 1 0 one\n 3 2 0 one\n 4 4 0 one\n 5 0 3 rate\n"
+        " 6 3 0 one\nend reactions\n"
+        "begin groups\n 1 Xo 1\n 2 Yo 2\n 3 Zo 4\nend groups\n"
+    )
+    return bngsim.Model.from_net(net)
+
+
+@pytest.mark.parametrize("steady", [False, True], ids=["run", "steady state"])
+@pytest.mark.parametrize(("law", "either_side"), NESTED, ids=[law for law, _ in NESTED])
+def test_a_hypot_that_reads_another(tmp_path, law, either_side, steady):
+    """The slope of P for an increase of ks is the first of the two, and for a decrease minus the
+    second. It is the derivative where they are one, and bngsim's partials give it."""
+    up, down = either_side[0], -either_side[1]
+    model = _nested(tmp_path, law)
+
+    def slope():
+        if steady:
+            return _steady(model, ["ks"])[0]
+        return _slope_of_p(model, ["ks"], [0, 20, 40])[-1, 0]
+
+    if up != down:
+        with pytest.raises(Refused, match="the corner of hypot"):
+            slope()
+    else:
+        assert slope() == pytest.approx(up, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "law", ["hypot(inner()+Xo,0)-hypot(Xo,0)", "hypot(Xo-inner(),Zo)-hypot(Xo,0)"]
+)
+def test_two_sides_that_agree_beside_partials_that_do_not(tmp_path, law):
+    """P's slope is 1 on both sides of ks = 0, or -1, and 0 by the partials that read 0 there."""
+    with pytest.raises(Refused, match="hypot"):
+        _steady(_nested(tmp_path, law), ["ks"])
+
+
+def test_a_hypot_that_only_a_species_left_out_is_made_by(tmp_path):
+    model = _nested(tmp_path, "hypot(Xo,Yo)")
+    mask = ["X()", "Y()", "Z()"]
+    result = bngsim.Simulator(model, method="ode").steady_state(
+        sensitivity_params=["ks"], mask=mask
+    )
+    column = np.asarray(result.sensitivity)[:, 0]
+    assert column[[0, 1, 3]] == pytest.approx([1, 0, 0])
+    assert np.isnan(column[2])
+
+
 # ─── A model whose exact derivatives cannot be read ──────────────────────────
 
 
