@@ -707,6 +707,70 @@ void RateTable::build(const NetworkModel &model, const std::vector<char> &left_o
     }
 }
 
+// ─── What a firing changes ───────────────────────────────────────────────────
+//
+// For each reaction, the species one firing moves, in the order the reaction
+// names them, with how many molecules it takes and gives of each. Fixed species
+// are left out. Laid out flat, for the reason the rate table is.
+class FiringChanges {
+  public:
+    struct Change {
+        double volume; // the species' volume_factor
+        std::int32_t species;
+        std::int32_t taken;
+        std::int32_t given;
+    };
+    struct View {
+        const Change *first;
+        const Change *last;
+        const Change *begin() const { return first; }
+        const Change *end() const { return last; }
+    };
+
+    void build(const NetworkModel &model) {
+        const auto &species = model.species();
+        const int ns = static_cast<int>(species.size());
+        start_.assign(1, 0);
+        items_.clear();
+        for (const Reaction &rxn : model.reactions()) {
+            const std::size_t from = items_.size();
+            const auto add = [&](int si, int taken, int given) {
+                if (si < 0 || si >= ns || species[static_cast<std::size_t>(si)].fixed)
+                    return;
+                for (std::size_t j = from; j < items_.size(); ++j)
+                    if (items_[j].species == si) {
+                        items_[j].taken += taken;
+                        items_[j].given += given;
+                        return;
+                    }
+                items_.push_back(
+                    {species[static_cast<std::size_t>(si)].volume_factor, si, taken, given});
+            };
+            for (int ri : rxn.reactant_indices)
+                add(ri - 1, 1, 0);
+            for (int pi : rxn.product_indices)
+                add(pi - 1, 0, 1);
+            start_.push_back(items_.size());
+        }
+    }
+
+    // Whether a species' volume has another value now.
+    bool stale(const std::vector<Species> &species) const {
+        return std::any_of(items_.begin(), items_.end(), [&](const Change &c) {
+            return c.volume != species[static_cast<std::size_t>(c.species)].volume_factor;
+        });
+    }
+
+    View operator[](int r) const {
+        const auto k = static_cast<std::size_t>(r);
+        return {items_.data() + start_[k], items_.data() + start_[k + 1]};
+    }
+
+  private:
+    std::vector<std::size_t> start_{0};
+    std::vector<Change> items_;
+};
+
 // ─── SsaSimulator::Impl ─────────────────────────────────────────────────────
 
 // "R<index> (A + B -> C)": the label a reaction is reported under — the .net's
@@ -1322,7 +1386,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // Working arrays: species populations (0-based). conc[] holds each species
     // in its storage units, n/V, which is what rate laws, observables and the
     // recorded trajectory read. counts[] holds the molecule count n itself, which
-    // is what a firing changes (issue #692, see fire_species).
+    // is what a firing changes (see fire_reaction).
     //
     // Only a molecule count is rounded to a whole number (issue #718). The SBML
     // loader also gives a state slot to quantities that are not counts: a
@@ -1484,51 +1548,43 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     const auto &events = model.events();
     const int n_events = static_cast<int>(events.size());
 
-    // Apply a firing's change of `dn` molecules to species si (issue #692).
+    // One firing of a reaction: every reactant down, then every product up.
     //
-    // A species is stored as n/V (V = its volume_factor), so a firing moves the
-    // stored value by dn/V. It used to add dn/V to the stored value, and every
-    // such add rounded, and the rounding walked: after 1e5 firings at V = 10 an
-    // extinct species sat at -1.9e-7 molecules, which the negative-count
-    // diagnostic reported as a crossing, and a residue of the other sign left it
-    // a propensity it could fire on. The firing now moves the count, which is a
-    // whole number held exactly, and the stored value is derived from it with
-    // the one division the old update also made. So a count n is always stored
-    // as the same double n/V, the one round_initial_population_to_storage and
-    // the falling factorial's j/V (model.cpp) form, which makes the j-th factor
-    // exactly 0 at n = j. At V = 1 (every `.net` model) the stored value is the
-    // count, and the arithmetic is the old add, bit for bit.
-    auto fire_species = [&](int si, double dn) {
-        counts[si] += dn;
-        conc[si] = counts[si] / species_list[si].volume_factor;
-    };
-    // One firing of a reaction: every reactant down, then every product up. A
-    // crossing below zero is the firing's net effect, judged after both: a
-    // reactant that is also a product (`3A -> A + B`) dips through zero between
-    // them without going there, and was reported as a crossing.
-    std::vector<std::pair<int, double>> fire_before; // (species, value before)
-    auto fire_reaction = [&](const auto &rxn, double rstep) {
-        fire_before.clear();
-        auto touch = [&](int ci, double dn) {
-            const int si = ci - 1; // 1-based → 0-based
-            if (si < 0 || si >= ns || species_list[si].fixed)
-                return;
-            bool seen = false;
-            for (const auto &entry : fire_before)
-                seen = seen || entry.first == si;
-            if (!seen)
-                fire_before.emplace_back(si, conc[si]);
-            fire_species(si, dn);
-        };
-        for (int ri : rxn.reactant_indices)
-            touch(ri, -rstep);
-        for (int pi : rxn.product_indices)
-            touch(pi, rstep);
-        for (const auto &[si, before] : fire_before) {
-            if (before >= 0.0 && conc[si] < 0.0) {
+    // A species is stored as n/V (V = its volume_factor), so a firing of dn
+    // molecules moves the stored value by dn/V. It used to add dn/V to the stored
+    // value, and every such add rounded, and the rounding walked: after 1e5
+    // firings at V = 10 an extinct species sat at -1.9e-7 molecules, which the
+    // negative-count diagnostic reported as a crossing, and a residue of the other
+    // sign left it a propensity it could fire on. The firing now moves the count,
+    // which is a whole number held exactly, and the stored value is derived from
+    // it with the one division the old update also made. So a count n is always
+    // stored as the same double n/V, the one round_initial_population_to_storage
+    // and the falling factorial's j/V (model.cpp) form, which makes the j-th
+    // factor exactly 0 at n = j. At V = 1 (every `.net` model) the stored value
+    // is the count, and the arithmetic is the old add, bit for bit.
+    //
+    // The count moves a molecule at a time: an event can leave it on a fraction,
+    // where one step by the net change would round differently. A crossing below
+    // zero is the firing's net effect, judged after both sides: a reactant that
+    // is also a product (`3A -> A + B`) dips through zero between them without
+    // going there, and was reported as a crossing.
+    FiringChanges firing_changes;
+    firing_changes.build(model);
+    auto fire_reaction = [&](int r, double rstep) {
+        for (const auto &c : firing_changes[r]) {
+            double n = counts[c.species];
+            for (int j = 0; j < c.taken; ++j)
+                n -= rstep;
+            for (int j = 0; j < c.given; ++j)
+                n += rstep;
+            const double before = conc[c.species];
+            const double after = n / c.volume;
+            counts[c.species] = n;
+            conc[c.species] = after;
+            if (before >= 0.0 && after < 0.0) {
                 ++neg_cross_count;
                 if (first_neg_species < 0)
-                    first_neg_species = si;
+                    first_neg_species = c.species;
             }
         }
     };
@@ -3143,6 +3199,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         // value, and so does the table beside it.
         if (!prop_rxn_fn)
             reread_rate_table();
+        if (firing_changes.stale(species_list))
+            firing_changes.build(model);
     };
     ask_stop();
 
@@ -3516,9 +3574,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         //    PSA: scale stoichiometric coefficients by 1/λ_r
         //    Per-species volume_factor: SBML loader stores values as
         //    `amount/V_c`, so each ±1 amount fire is `±1/V_c` in storage
-        //    units, taken on the count by fire_species (issue #692). Default
+        //    units, taken on the count by fire_reaction. Default
         //    volume_factor=1.0 → identical to ±1 fires.
-        const auto &rxn = reactions[selected];
         double stoich_scale = 1.0;
         if (use_psa) {
             // The leap size m_r itself: 1/(1/m) is not m for 11,867 of the
@@ -3544,7 +3601,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             if (first_reverse_rxn < 0)
                 first_reverse_rxn = selected;
         }
-        fire_reaction(rxn, dir * stoich_scale);
+        fire_reaction(selected, dir * stoich_scale);
     };
     // After a firing at the current t: refresh the propensities it affects.
     // `full`: leave every observable and function at the post-firing state, for
@@ -3915,14 +3972,13 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
 
             // Execute (GH #110 sign-split firing, no non-negativity floor;
             // stoich_scale is 1 because PSA is gated out of this path).
-            const auto &rxn = reactions[selected];
             const int dir = rxn_dir[selected];
             if (dir < 0) {
                 ++reverse_fire_count;
                 if (first_reverse_rxn < 0)
                     first_reverse_rxn = selected;
             }
-            fire_reaction(rxn, static_cast<double>(dir));
+            fire_reaction(selected, static_cast<double>(dir));
             fast_last = selected;
 
             // Advance time only (see header note: no per-step set_current_time).

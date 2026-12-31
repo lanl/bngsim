@@ -24,7 +24,7 @@ import warnings
 import bngsim
 import numpy as np
 import pytest
-from bngsim._bngsim_core import ModelBuilder
+from bngsim._bngsim_core import ModelBuilder, TimeSpec
 
 OFF = "BNGSIM_SSA_NO_RATE_TABLE"
 
@@ -338,6 +338,75 @@ def test_a_rate_that_overflows_mid_run_is_refused_in_the_same_words(monkeypatch)
     assert message(True) == message(False)
 
 
+# ── What a firing moves ───────────────────────────────────────────────
+
+
+def _firing_model():
+    """The shapes above, with counts an event leaves on fractions."""
+    return _build(
+        [
+            (n, x, {"fixed": n == "S"})
+            for n, x in zip("ABCDEFS", (40, 30, 5, 0, 0, 0, 7), strict=True)
+        ],
+        dict(SHAPE_PARAMS),
+        SHAPES,
+        events=[("fraction", "time() >= 2", [("A", "31.7"), ("B", "12.3"), ("D", "4.1")])],
+    )
+
+
+@pytest.mark.parametrize("name", ["whole", "fractions", "below_zero"])
+def test_a_firing_moves_its_reactants_down_and_its_products_up(name):
+    """Each row is one firing after the row before it. Its counts are those of
+    that row with one reaction's reactants taken and its products given (or the
+    reverse, at a negative rate), a molecule at a time: the same doubles."""
+    if name == "below_zero":
+        model, start, t_end, species = _negative(), 0.0, 40.0, "XYZMN"
+        shapes = ["X>", ">Y", "X>Y", "Y>X", "XZ>YZ", "N>M", "M>N"]
+        reactions = [tuple(side) for side in (s.split(">") for s in shapes)]
+        fixed = ""
+    else:
+        model, t_end, species, fixed = _firing_model(), 12.0, "ABCDEFS", "S"
+        start = 2.0 if name == "fractions" else 0.0
+        reactions = [("".join(left), "".join(right)) for left, right, _, _ in SHAPES]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", bngsim.SsaBoundaryWarning)
+        result = bngsim.Simulator(model, method="ssa", codegen=False).run(
+            t_span=(0.0, t_end), n_points=2, seed=8, output_step_interval=1
+        )
+    rows = np.asarray(result.species)
+    times = np.asarray(result.time)
+    keep = times > start if name != "whole" else times < 2.0
+    rows = rows[keep]
+    assert len(rows) > 50
+    if name == "fractions":
+        assert not np.array_equal(rows, np.round(rows))
+
+    def fired(row, left, right, step):
+        out = dict(zip(species, row.tolist(), strict=True))
+        for s in left:
+            out[s] -= step * (s not in fixed)
+        for s in right:
+            out[s] += step * (s not in fixed)
+        return tuple(out.values())
+
+    used, crossings = set(), 0
+    for before, after in zip(rows[:-1], rows[1:], strict=True):
+        if np.array_equal(before, after):
+            continue  # a catalyst's own firing, or the last row at t_end
+        hits = {
+            i
+            for i, (left, right) in enumerate(reactions)
+            for step in (1.0, -1.0)
+            if fired(before, left, right, step) == tuple(after.tolist())
+        }
+        assert hits, (before, after)
+        used |= hits
+        crossings += int(np.sum((before >= 0) & (after < 0)))
+    assert len(used) >= 5
+    if name == "below_zero":
+        assert crossings == result.ssa_diagnostics["n_negative_crossings"] > 3
+
+
 # ── What a run must read again ────────────────────────────────────────
 
 
@@ -362,32 +431,56 @@ def test_a_parameter_set_between_runs_is_read(monkeypatch):
     assert not np.array_equal(np.asarray(want[1].species), np.asarray(want[2].species))
 
 
-def test_a_parameter_a_stop_callback_sets_is_read_from_there_on(monkeypatch):
-    def run(on):
+def _sized():
+    """Volumes read from a compartment's size, a parameter a run can set."""
+    b = ModelBuilder()
+    b.add_parameter("k1", 0.05)
+    b.add_parameter("k2", 0.02)
+    size = b.add_parameter("V", 2.0, is_compartment_size=True)
+    s = []
+    for name, count, amount in (("A", 40, False), ("B", 30, True), ("C", 5, False)):
+        s.append(b.add_species(name, count / 2.0, volume_factor=2.0, amount_valued=amount))
+        b.set_species_volume_param(s[-1], size, float(count))
+    for left, right, rate in (
+        ((0,), (1,), "k1"),
+        ((1,), (0,), "k1"),
+        ((0, 1), (2,), "k2"),
+        ((2,), (0, 1), "k1"),
+        ((0, 0), (2,), "k2"),
+        ((2,), (0, 0), "k1"),
+    ):
+        r = b.add_reaction(
+            [s[i] for i in left], [s[i] for i in right], "elementary", rate, ssa_volume_factor=2.0
+        )
+        b.set_reaction_ssa_volume_param(r, size)
+    return bngsim.Model(_core=b.build())
+
+
+@pytest.mark.parametrize("change", [("k2", 0.3), ("V", 3.7)])
+def test_what_a_stop_callback_sets_is_read_from_there_on(change, monkeypatch):
+    def run(on, change):
         _use_table(monkeypatch, on)
-        model = _shapes()
+        model = _sized()
         sim = bngsim.Simulator(model, method="ssa", codegen=False)
-        asked = []
 
         def stop(row, t, species, observables, at_root):
-            asked.append(row)
-            if row == 9:
-                model._core.set_param("k2", 0.2)
+            if change and row == 20:
+                model._core.set_param(*change)
             return False
 
-        times = bngsim._bngsim_core.TimeSpec()
-        times.t_start, times.t_end, times.n_points = 0.0, 12.0, 37
+        times = TimeSpec()
+        times.t_start, times.t_end, times.n_points = 0.0, 20.0, 81
         result = sim._sim.run(times, 3, 0.0, stop)
-        assert len(asked) == 37
-        return np.asarray(result.species_data)
+        assert sim._sim.rate_table_size() == (6 if on else 0)
+        return np.asarray(result.species_data).reshape(81, 3)
 
-    got, want = run(True), run(False)
+    got, want, untouched = run(True, change), run(False, change), run(True, None)
     np.testing.assert_array_equal(got, want)
-    _use_table(monkeypatch, False)
-    untouched = bngsim.Simulator(_shapes(), method="ssa", codegen=False).run(
-        t_span=(0.0, 12.0), n_points=37, seed=3
-    )
-    assert not np.array_equal(want.ravel(), np.asarray(untouched.species).ravel())
+    np.testing.assert_array_equal(got[:21], untouched[:21])
+    assert not np.array_equal(got[21:], untouched[21:])
+    # A firing divides its count by the size as it stands.
+    counts = got[-1] * (3.7 if change[0] == "V" else 2.0)
+    np.testing.assert_allclose(counts, np.round(counts), atol=1e-9)
 
 
 def test_threads_give_the_old_trajectories(monkeypatch):
