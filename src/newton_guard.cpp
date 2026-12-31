@@ -480,9 +480,9 @@ int solve_from_above(NewtonGuard &g, N_Vector correction, N_Vector weights, doub
 }
 
 // Whether a component now below 0, whose own rate had to be read at another state there, has a rate
-// that differs above 0 by more than the step holds of it, or by something its tolerance sees. The
-// power 2.5 of a species that fades away is read at 0 too, and nothing turns on it. After `rhs` at
-// g.state, whose rates are in g.rates.
+// that differs above 0 by something the step's tolerance sees. The power 2.5 of a species that
+// fades away is read at 0 too, and nothing turns on it. After `rhs` at g.state, whose rates are in
+// g.rates.
 bool is_steep_at_zero(NewtonGuard &g) {
     const double *y = data_of(g.state), *last_positive = data_of(g.positive);
     bool asked = false;
@@ -504,8 +504,7 @@ bool is_steep_at_zero(NewtonGuard &g) {
     for (sunindextype i = 0; i < g.n; ++i)
         if (g.iterate[static_cast<std::size_t>(i)] < 0.0 && last_positive[i] > 0.0 &&
             rows[static_cast<std::size_t>(i)] &&
-            g.gamma * std::abs(data_of(g.rates)[i] - f[i]) >
-                std::min(last_positive[i], 0.01 / data_of(g.weights)[i]))
+            g.gamma * std::abs(data_of(g.rates)[i] - f[i]) * data_of(g.weights)[i] > 0.01)
             return true;
     return false;
 }
