@@ -2978,11 +2978,11 @@ static std::string nonfinite_witness_suffix(CvodeUserData &data) {
     if (data.starved_species >= 0) {
         const std::string name =
             data.model->species_names()[static_cast<std::size_t>(data.starved_species)];
-        suffix += " " + name +
-                  " runs out there: what is added to it and what is taken from it "
-                  "balance at a value above 0 and below the smallest double, 2.2e-308, which no "
-                  "run can hold. A law whose slope at 0 is finite, such as S/(K + S), has no such "
-                  "balance (issue #1630).";
+        suffix +=
+            " " + name +
+            " runs out there: its rates take it below the smallest double, 2.2e-308, and back "
+            "up from 0, so its value is above 0 and one no run can hold. A law whose slope at 0 "
+            "is finite, such as S/(K + S), does not do that (issue #1630).";
     }
     return suffix;
 }
@@ -5878,7 +5878,7 @@ CvodeSimulator::Impl::WarmSettings CvodeSimulator::Impl::prepare_warm(const Time
             throw std::runtime_error("CVodeInit failed: " + std::to_string(flag));
         }
         guard_newton(w.cvode_mem, rhs_fn, w.y, &w.user_data.starved_species,
-                     &w.user_data.off_y_readings);
+                     &w.user_data.off_y_readings, &w.user_data.clamp_bad_rows);
         w.user_data.atol_tracking = make_atol_tracking(rtol, atol_v, opts.atol_track_decades);
         apply_cvode_tolerances(w.cvode_mem, w.ctx, rtol, atol, atol_v, ns,
                                w.user_data.atol_tracking.active() ? cvode_tracking_ewt : nullptr);
@@ -5983,6 +5983,9 @@ void CvodeSimulator::Impl::begin_warm_run(const TimeSpec &times, const SolverOpt
     // failure. The cold run() path builds its user_data per call and needs no
     // equivalent. So too a below-zero refusal.
     w.user_data.nonfinite_witness = NonFiniteWitness{};
+    w.user_data.starved_species = -1;
+    w.user_data.off_y_readings = 0;
+    restart_guard(w.cvode_mem, w.y);
     w.user_data.below_zero_refusal.clear();
     // And on what the narrowed retry put back (issue #1661), which is for one
     // run: record_clamp_tolerances clears it only where the solver is rebuilt,
@@ -6350,7 +6353,8 @@ void CvodeSimulator::Impl::create_cvode_core(const TimeSpec &times, const Solver
     if (flag != CV_SUCCESS) {
         throw std::runtime_error("CVodeInit failed: " + std::to_string(flag));
     }
-    guard_newton(cvode_mem, rhs_fn, y, &user_data.starved_species, &user_data.off_y_readings);
+    guard_newton(cvode_mem, rhs_fn, y, &user_data.starved_species, &user_data.off_y_readings,
+                 &user_data.clamp_bad_rows);
     // A start, or a first output, too far from t = 0 for the model, refused
     // before it steps.
     refuse_a_start_too_far(model, times, y, rtol, atol, atol_v);

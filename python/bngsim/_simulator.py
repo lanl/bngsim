@@ -7187,9 +7187,6 @@ class Simulator:
             # blamed the rate law (issue #1501).
             if "(CV_TOO_CLOSE)" in str(e):
                 raise
-            # Nor is a pool whose value no double can hold (issue #1630).
-            if _POOL_BELOW_DOUBLES in str(e):
-                raise
             _notices.log(
                 logger,
                 "jacobian.difference_quotient_retry",
@@ -7211,7 +7208,13 @@ class Simulator:
             restore()
             opts.jacobian = "fd"
             opts.quiet_solver_errors = False  # the retry's failure is the run's
-            result = self._core_run(sim, times, opts)
+            try:
+                result = self._core_run(sim, times, opts)
+            except RuntimeError:
+                # Unless the first one says why no Jacobian could help (issue #1630).
+                if _POOL_BELOW_DOUBLES in str(e):
+                    raise e from None
+                raise
             # Only once FD has actually succeeded: a model that fails on both
             # (genuinely unintegrable) keeps surfacing its error every run. And
             # only of this Simulator's own run, which a run_until step continues;

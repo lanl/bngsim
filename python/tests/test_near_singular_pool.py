@@ -138,6 +138,110 @@ def test_the_columns_of_a_settled_pool(tmp_path, h, kin, rtol):
     assert s_kh + p_kh == pytest.approx(0.0, abs=1e-4)
 
 
+@pytest.mark.parametrize("tolerances", _TOLERANCES, ids=lambda t: f"rtol={t[0]:g}")
+@pytest.mark.parametrize("spelling", ["S == 0", "0 != S", "S > 0"])
+@pytest.mark.parametrize("h", [0.1, 0.2, 0.5])
+def test_a_pool_that_nothing_feeds_empties(tmp_path, h, spelling, tolerances):
+    """Its root goes below every double, and there is no balance to refuse."""
+    rtol, atol = tolerances
+    model = _model(tmp_path, _SPELLINGS[spelling], h=h, kin=0.0)
+    s, p = np.asarray(_run(model, rtol, atol).species)[-1, :2]
+    assert abs(s) <= 10 * atol
+    assert p == pytest.approx(0.1, abs=10 * atol)
+
+
+@pytest.mark.parametrize("guard", ["S > 0", "S != 0"])
+@pytest.mark.parametrize("h", [0.3, 0.5, 0.9])
+def test_an_emptied_pool_with_steps_downstream(h, guard):
+    model = bngsim.Model.from_antimony_string(
+        "model m\n compartment C = 1; species S in C, P in C, Q in C; S = 1; P = 0; Q = 0\n"
+        f" J1: S -> P; piecewise(S*S^(h-1)/(1 + S^h), {guard}, 0)\n J2: P -> Q; 0.05*P\n"
+        f" h = {h}\nend"
+    )
+    result = bngsim.Simulator(model, method="ode").run(
+        t_span=(0.0, 100.0), n_points=11, timeout=60
+    )
+    s, p, q = np.asarray(result.species)[-1, :3]
+    assert abs(s) < 1e-7
+    assert p + q == pytest.approx(1.0, abs=1e-6)
+    # P decays from the moment the pool is empty, 1/(1 - h) + 1.
+    (p_mid,) = np.asarray(result.species)[5, 1:2]
+    assert p == pytest.approx(p_mid * math.exp(-0.05 * 50), rel=1e-4)
+
+
+@pytest.mark.parametrize("law", ["k*sqrt(S)", "k*S^0.5", "k*S^0.3/(1 + S^0.3)"])
+def test_an_emptied_pool_under_a_plain_law(law):
+    """At 0 its slope is infinite, and the closed-form Jacobian gives way to the difference
+    quotient. For k*sqrt(S) at its defaults a run came back with S = -9e-4 for 0."""
+    for s0, k, kq in [(1.0, 1.0, 0.05), (7.83, 0.962, 0.0), (1.49, 1.5, 0.0)]:
+        model = bngsim.Model.from_antimony_string(
+            "model m\n compartment C = 1; species S in C, P in C, Q in C; P = 0; Q = 0\n"
+            f" S = {s0}\n J1: S -> P; {law}\n J2: P -> Q; {kq}*P\n k = {k}\nend"
+        )
+        result = bngsim.Simulator(model, method="ode", codegen=False).run(
+            t_span=(0.0, 200.0), n_points=11, timeout=60
+        )
+        s, p, q = np.asarray(result.species)[-1, :3]
+        assert abs(s) < 1e-6
+        assert p + q == pytest.approx(s0, abs=1e-6)
+
+
+def test_a_balance_near_the_tolerance_does_not_hop(tmp_path):
+    """2e-14 with atol 1e-14: a run went below 0 and back in steps of 3e-12 without end."""
+    model = _model(tmp_path, _SPELLINGS["S == 0"], h=0.05, kin=0.5, s0=1.0)
+    result = _run(model, 1e-12, 1e-14)
+    assert np.asarray(result.species)[-1, 0] == pytest.approx(_balance(0.05, 0.5), abs=1e-13)
+    assert result.solver_stats["n_steps"] < 3000
+
+
+def test_an_emptied_pool_does_not_come_back():
+    """Emptied in a step of order 2, it went from 0 to 1e-11 and back without end."""
+    model = bngsim.Model.from_antimony_string(
+        "model m\n compartment C = 1; species S in C, P in C, Q in C; S = 0.00249; P = 0; Q = 0\n"
+        " J1: S -> P; 0.8632*S^0.219\n J2: P -> Q; P\nend"
+    )
+    result = bngsim.Simulator(model, method="ode", codegen=False).run(
+        t_span=(0.0, 100.0), n_points=11, rtol=1e-8, atol=1e-10, timeout=60
+    )
+    assert np.asarray(result.species)[-1] == pytest.approx([0.0, 0.0, 0.00249], abs=1e-8)
+    assert result.solver_stats["n_steps"] < 2000
+
+
+def test_emptying_a_pool_costs_few_jacobians():
+    """It is found empty from its rate at the smallest double. Walked down there step by step, it
+    took 850."""
+    chain = [f"X{i}" for i in range(40)]
+    model = bngsim.Model.from_antimony_string(
+        f"model m\n compartment C = 1; species S in C, {', '.join(x + ' in C' for x in chain)}\n"
+        f" S = 0.5; {'; '.join(x + ' = 0' for x in chain)}\n"
+        " J1: S -> X0; piecewise(S*S^(-0.075), S != 0, 0)\n"
+        + "\n".join(f" R{i}: X{i} -> X{i + 1}; 0.3*X{i}" for i in range(39))
+        + "\nend"
+    )
+    result = bngsim.Simulator(model, method="ode", codegen=False).run(
+        t_span=(0.0, 50.0), n_points=11
+    )
+    assert abs(np.asarray(result.species)[-1, 0]) < 1e-7
+    assert result.solver_stats["n_jac_evals"] < 200
+
+
+def test_a_power_that_is_harmless_at_zero_costs_no_jacobians():
+    """A fades to 0 and below by rounding, where A^2.5 is not a number. Nothing turns on that, and
+    a rescue at each such step took five times as many Jacobians."""
+    chain = [f"X{i}" for i in range(40)]
+    model = bngsim.Model.from_antimony_string(
+        f"model m\n compartment C = 1; species A in C, {', '.join(x + ' in C' for x in chain)}\n"
+        f" A = 1; {'; '.join(x + ' = 0' for x in chain)}\n"
+        " J1: A -> ; A\n J2: -> X0; A^2.5/(0.5^2.5 + A^2.5)\n"
+        + "\n".join(f" R{i}: X{i} -> X{i + 1}; 0.3*X{i}" for i in range(39))
+        + "\nend"
+    )
+    result = bngsim.Simulator(model, method="ode", codegen=False).run(
+        t_span=(0.0, 200.0), n_points=101
+    )
+    assert result.solver_stats["n_jac_evals"] < 80
+
+
 def test_a_law_that_ends_is_still_refused():
     """X falls at 1 whatever X is, and ln(X) has no value past 0: there is no positive state to go
     on from, and none is made up."""
