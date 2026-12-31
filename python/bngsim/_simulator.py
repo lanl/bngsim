@@ -3055,7 +3055,7 @@ class Simulator:
         crossing on literal time (a ``t>=sigma`` clock forced to the fallback by
         ``BNGSIM_NO_FUNCTIONAL_SENS_RHS``) still gets its jump from
         :meth:`_apply_switch_time_sens` at run time, and an underivable-but-smooth
-        rate law with no crossing (``erf(I)*beta*I``) declines the analytic RHS but
+        rate law with no crossing (``tgamma(I)*beta*I``) declines the analytic RHS but
         drops no jump — both keep their correct difference quotient. A crossing
         alone is not enough either: if the artifact still carries the analytic RHS,
         the crossing was compensated. Only their conjunction — no analytic RHS AND

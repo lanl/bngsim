@@ -130,12 +130,26 @@ def test_an_event_that_does_not_leave_its_threshold_stays_silent():
 @pytest.mark.parametrize("sets", ["P = time", "P = T"])
 @pytest.mark.parametrize("trigger", ["w > 0", "w*X > 0"], ids=["on time alone", "with the state"])
 def test_a_bend_that_an_event_moves_onto_its_own_time(sets, trigger):
-    """The event at the bend comes of the one that set `P`, whose time T moves. How `P` moves with
-    it is not worked out, so the column of T is refused; it was 0 for 1.13. That of k is right."""
+    """The event at the bend comes of the one that set `P`, whose time T moves. `P` moves with it
+    exactly, so the two events stay together and the column of T is that of both; it was 0. With
+    the state in the trigger that is not worked out, and the column is refused."""
     text = "P = 9\n" + _BASE.format(x0=1) + "w := max(0, time - P)\n" + _FLOW
     text += f"F: at (time >= T): {sets}\n" + _TAKE.format(trigger)
     np.testing.assert_allclose(_end(text), _end(text, "live"), rtol=1e-8)
     np.testing.assert_allclose(_column(text, "k"), _difference(text, "k", 0.2), atol=1e-4)
+    if "X" in trigger:
+        with pytest.raises(SensitivityRefusedForParametersError):
+            _column(text, "T")
+    else:
+        np.testing.assert_allclose(_column(text, "T"), _difference(text, "T", 3), atol=1e-4)
+
+
+@pytest.mark.parametrize("sets", ["P = 2*T - 3", "P = 2*time - 3", "P = 1.5 + 0.5*T", "P = 3"])
+def test_a_bend_that_leaves_the_event_that_set_it_is_refused(sets):
+    """`P` is on the event's time, and moves at another speed: for T to one side the bend comes
+    after the event, and to the other it is passed as `P` is set. The two slopes differ."""
+    text = "P = 9\n" + _BASE.format(x0=1) + "w := max(0, time - P)\n" + _FLOW
+    text += f"F: at (time >= T): {sets}\n" + _TAKE.format("w > 0")
     with pytest.raises(SensitivityRefusedForParametersError):
         _column(text, "T")
 

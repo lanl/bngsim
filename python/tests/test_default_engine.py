@@ -242,10 +242,10 @@ def test_the_reason_a_function_has_no_derivative_names_what_the_model_wrote():
 
 
 def test_a_law_that_has_no_derivative_is_quoted_as_the_model_writes_it(tmp_path, caplog):
-    """Each of these quoted the held copy's text, ``k*if(bngsim_branch_0,1,0.3)*hypot(X,1)``."""
+    """Each of these quoted the held copy's text, ``k*if(bngsim_branch_0,1,0.3)*tgamma(X+1)``."""
     law = "k*if(X>0.5,1,0.3)*{}"
     texts = {}
-    for call in ("erf(X)", "hypot(X,1)"):
+    for call in ("root(X+1,3)", "tgamma(X+1)"):
         model = _net(tmp_path, f"1 rate() {law.format(call)}")
         caplog.clear()
         with caplog.at_level("INFO", logger="bngsim"):
@@ -257,7 +257,7 @@ def test_a_law_that_has_no_derivative_is_quoted_as_the_model_writes_it(tmp_path,
             *(n["message"] for n in result.notices if n["code"] == "sens.rhs_difference_quotient"),
             *(r.getMessage() for r in caplog.records if "difference quotient" in r.getMessage()),
         ]
-        if call == "hypot(X,1)":
+        if call == "tgamma(X+1)":
             texts[call] += [model.analytical_jacobian_status]
             texts[call] += [model.analytical_jacobian_decline["reason"]]
             with pytest.raises(SimulationError) as e:
