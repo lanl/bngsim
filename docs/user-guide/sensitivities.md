@@ -851,7 +851,10 @@ These are refused:
   that move them apart;
 - a peak that only touches its threshold: the columns that would open or close a
   window there. Where the peak falls short of the threshold by the run's own error,
-  BNGsim cannot see this, and returns the columns of a run that does not cross.
+  BNGsim cannot see this, and returns the columns of a run that does not cross;
+- a state that rests where both arguments of `hypot(X, Y)` are 0, where hypot has a
+  corner: the columns that move either argument. A run without sensitivities is not
+  affected.
 
 ### Events that assign a value that is not smooth
 
