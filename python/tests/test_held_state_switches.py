@@ -1322,6 +1322,53 @@ def test_a_swinging_threshold_without_a_derivative_is_no_crossing(tmp_path):
     assert refused > 0
 
 
+@pytest.mark.parametrize("params", [None, ["fast"]], ids=["plain", "columns"])
+def test_a_crossing_just_made_is_not_doubted_at_another_switch(tmp_path, params):
+    """Issue #1451. X rises through a moving threshold, past which its rate law takes it up
+    faster, and Z crosses its own threshold a moment later, with X still within a tolerance of
+    the first. That tells nothing new about X, which the model has already taken across."""
+    t_cross = 5 / (1 - 1e-3)  # 45 + t = 50 + 0.001*t
+    for tol in (1e-6, 1e-8):
+        for share in (0.003, 0.03, 0.1, 0.3, 0.6):
+            t_z = t_cross + share * 200 * tol
+            model = _load_net(
+                tmp_path,
+                f"""\
+begin parameters
+    1 fast 5.0
+    2 z_on {10 * math.expm1(0.1 * t_z)!r}
+end parameters
+begin functions
+    1 thr() 50 + 0.001*time()
+    2 fx() 1 + if(Xobs > thr(), 0.5, 0)
+    3 fy() if(Xobs > thr(), fast, 1) + if(Zobs > z_on, 1, 0)
+    4 fz() 1 + 0.1*Zobs
+end functions
+begin species
+    1 X() 45.0
+    2 Y() 0.0
+    3 Z() 0.0
+end species
+begin reactions
+    1 0 1 fx
+    2 0 2 fy
+    3 0 3 fz
+end reactions
+begin groups
+    1 Xobs 1
+    2 Yobs 2
+    3 Zobs 3
+end groups
+""",
+            )
+            kwargs = {} if params is None else {"sensitivity_params": params}
+            got = bngsim.Simulator(model, method="ode", switches="held", **kwargs).run(
+                t_span=(0.0, 10.0), n_points=3, rtol=tol, atol=tol
+            )
+            want = t_cross + 5 * (10 - t_cross) + (10 - t_z)
+            assert np.asarray(got.species)[-1, 1] == pytest.approx(want, rel=1e-4), (tol, share)
+
+
 def test_a_flow_that_dies_away_does_not_carry_a_state_over(tmp_path):
     """Issue #1451. The threshold is written with the time but stands still, and X comes to it
     ever more slowly without getting there. X's speed where the solver's error puts it across,

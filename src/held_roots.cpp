@@ -682,14 +682,14 @@ class RestOnSurface {
     }
 
     // Whether a flow says which side the state is on: its own, the far one, or its own a little
-    // later.
-    bool a_flow_settles_it(bool from_root) {
+    // later. `crossed` is whether the run is crossing this very surface, and not another one.
+    bool a_flow_settles_it(bool from_root, bool crossed) {
         f_own_ = flow(x_, false);
         const double speed = speed_of(f_own_, gt_);
         // A state its own side carries off the surface did not get there by that
         // side's flow: rounding put it there, however fast the flow is.
         const int side = held_branch_side(*root_, branches_);
-        if (from_root && side != 0 && moves_by_itself())
+        if (crossed && side != 0 && moves_by_itself())
             return settles_on_a_moving_surface(side, speed);
         const bool put_there = from_root && side * g_ <= 0.0 && side * speed > 0.0;
         if (!put_there && std::fabs(speed) * horizon_ > band_)
@@ -1037,12 +1037,15 @@ void held_check_rest(const HeldSolver &solver, const HeldRootRuntime *roots,
         rest_arrived.assign(nr, 0);
     RestOnSurface rest(solver, roots, branches, t, t_prev, t_end, x);
     for (std::size_t r = 0; r < nr; ++r) {
-        if (std::any_of(hits.begin(), hits.end(), [r](const RootHit &hit) {
-                return hit.leaps && hit.surface == static_cast<int>(r);
-            })) {
+        const auto hit = std::find_if(hits.begin(), hits.end(), [r](const RootHit &h) {
+            return h.surface == static_cast<int>(r);
+        });
+        const bool crossed = hit != hits.end();
+        if (crossed && hit->leaps) {
             if (rest.rests_at_a_leap(r))
                 rest.refuse_a_jump_at_a_leap();
-        } else if (rest.take(r, rest_arrived[r], from_root) && !rest.a_flow_settles_it(from_root)) {
+        } else if (rest.take(r, rest_arrived[r], from_root) &&
+                   !rest.a_flow_settles_it(from_root, crossed)) {
             rest.refuse_a_jump();
         }
     }
