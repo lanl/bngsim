@@ -602,7 +602,7 @@ class TestTheWarningStopsPromisingACorrectFallback:
         core = _core(tmp_path, self.UNDERIVABLE_AT_A_CROSSING)
         _terms, reason = cg._functional_dfdp_terms(core, core.codegen_data())
         assert isinstance(reason, sw.DeclinedAtMovingCrossingReason)
-        assert "unsupported function(s): erf" in reason
+        assert "unsupported function(s): tgamma" in reason
         assert "'I>=thresh'" in reason
 
     def test_the_warning_says_the_fallback_is_wrong(self, tmp_path, caplog):
