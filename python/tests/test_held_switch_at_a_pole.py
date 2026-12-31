@@ -221,6 +221,7 @@ def _z(rate, holds, t_end, n_points=2, **kwargs):
         "1/(m - Y) > 0",
         "Y/(m - Y) >= 0",
         "arctan(1/(Y - m)) < 0",
+        "exp(1/(Y - m)) < 2",
     ],
 )
 def test_a_state_that_settles_at_the_pole_is_refused(holds, t_end, n_points):
@@ -261,3 +262,39 @@ def test_a_state_that_goes_over_the_pole_has_an_answer(holds, beyond):
     # Y comes at speed 1, and past m it creeps or runs.
     got = _z(f"piecewise(1, {holds}, {beyond})", holds, 20, rtol=1e-10, atol=1e-12)
     assert got == pytest.approx(3 + 2 * 17, abs=1e-7)
+
+
+def test_pin_kAtAPole():
+    """Pins ``kAtAPole`` (= 1e150 in src/held_roots.hpp) against a fall: this condition has a zero,
+    and just before it reads above 1e130. Y gets to m at t* = 10*ln(1 + m/10), so dZ/dm of
+    Z = t* + 2*(10 - t*) is -1/1.3. (At a rate of 1, Y would be read as a clock.)"""
+    model = bngsim.Model.from_antimony_string(
+        "model steep; species Y, Z; Y = 0; Z = 0; m = 3;\n"
+        "J1: -> Y; 1 + 0.1*Y; J2: -> Z; piecewise(2, 1e150*(Y - m) > 0, 1); end"
+    )
+    sim = bngsim.Simulator(model, method="ode", switches="held", sensitivity_params=["m"])
+    got = sim.run(t_span=(0, 10), n_points=2, rtol=1e-10, atol=1e-12)
+    z = list(got.species_names).index("Z")
+    assert got.species[-1, z] == pytest.approx(20 - 10 * math.log(1.3), abs=1e-7)
+    assert got.sensitivities[-1, z, 0] == pytest.approx(-1 / 1.3, abs=1e-6)
+
+
+@pytest.mark.parametrize("off", ["0", "2e6", "1e9"])
+def test_a_threshold_read_in_treads_of_its_rounding_has_a_column(off):
+    # (Y + off) - (m + off) is flat for some way before its zero, which is not a jump.
+    model = bngsim.Model.from_antimony_string(
+        f"model treads; species Y, Z; Y = 0; Z = 0; m = 3; off = {off};\n"
+        "J1: -> Y; 1 + 0.1*Y; J2: -> Z; piecewise(2, Y + off > m + off, 1); end"
+    )
+    sim = bngsim.Simulator(model, method="ode", switches="held", sensitivity_params=["m"])
+    got = sim.run(t_span=(0, 10), n_points=2, rtol=1e-10, atol=1e-12)
+    z = list(got.species_names).index("Z")
+    assert got.sensitivities[-1, z, 0] == pytest.approx(-1 / 1.3, abs=1e-6)
+
+
+def test_a_condition_flat_up_to_its_pole_switches_there_and_back():
+    # exp(1/(Y - m)) - 2 is -2 to the last bit below m, infinite just past it, and 0 at
+    # m + 1/ln(2), which Y gets to at speed 5.
+    holds = "exp(1/(Y - m)) < 2"
+    got = _z("piecewise(1, Y < m, 5)", holds, 20, rtol=1e-10, atol=1e-12)
+    assert got == pytest.approx(20 + 1 / (5 * math.log(2)), abs=1e-7)

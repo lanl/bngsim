@@ -211,7 +211,8 @@ void CvodeSimulator::Impl::HeldStepScreen::add(int j, double t, int direction, b
 // On the way to a zero a function is about half as large at each halving of the time left, and at
 // least somewhat smaller however flat or steep the zero is. On the way to a pole it is twice as
 // large (`tan(Y)`), and on the way to a jump as large as it was (`atan(1/Y)`). It is read far
-// enough before `t` for its value to be more than rounding.
+// enough before `t` for its value to be more than rounding. One that reads the very same further
+// back is on a tread of its rounding, as `(B + 2e6) - (thr + 2e6)` is, and says nothing yet.
 bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, double t_from, double t, double root_tol) {
     const auto uj = static_cast<std::size_t>(j);
     const auto size_at = [&](double at) {
@@ -219,7 +220,7 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, double t_from, double t,
     };
     const double least =
         std::max(root_tol, 4.0 * std::numeric_limits<double>::epsilon() * std::fabs(t));
-    bool all_rounding = false;
+    bool undecided = false;
     for (double before = 8.0 * least; t - 2.0 * before >= t_from; before *= 4.0) {
         const double size = size_at(t - before);
         if (!std::isfinite(size))
@@ -228,31 +229,32 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, double t_from, double t,
             return true;
         const double rounding = rounding_of(j, t - before);
         if (size == 0.0 || size <= 8.0 * rounding) {
-            all_rounding = true;
+            undecided = true;
             continue;
         }
         const double size_before = size_at(t - 2.0 * before);
-        if (!std::isfinite(size_before))
-            return false;
-        // Not far above rounding, the solver's error can take a state that settles back and forth.
-        return size > 0.9 * size_before || (size <= kNearRounding * rounding && leaps_beside(j, t));
+        if (size != size_before)
+            return size > 0.9 * size_before; // NaN is not
+        undecided = true;
     }
     // The run started on the pole, or too near it to read the way there.
     if (size_at(t_from) >= HeldRootRuntime::kAtAPole)
         return true;
-    return all_rounding && leaps_beside(j, t);
+    return undecided && leaps_beside(j, t);
 }
 
 bool CvodeSimulator::Impl::HeldStepScreen::near_rounding(int j, double t) {
     if (!eval_at(t))
         return false;
     const double size = std::fabs(g_tmp_[static_cast<std::size_t>(j)]);
-    return size > 0.0 && size <= kNearRounding * rounding_of(j, t);
+    return size > 0.0 && size <= 8.0 * rounding_of(j, t);
 }
 
 // A state that settles at `m` is within a few doubles of it for steps on end, and what `1/(Y - m)`
-// reads on them is rounding. So the state is moved off the surface instead, by more than rounding
-// and well within the tolerances: twice as far from a zero the function is twice as large.
+// reads on them is rounding. So the state and the time are moved off the surface instead, by more
+// than rounding, and on until the function reads another value. Off a zero that one is larger, off
+// the tread of a rounded function too; off a pole or a jump it is smaller, or without bound:
+// `exp(1/(Y - m)) - 2` is -2 for some way below `m`, and past `m` it is infinite.
 bool CvodeSimulator::Impl::HeldStepScreen::leaps_beside(int j, double t) {
     int surface = -1, boundary = 0;
     roots_.decode_cvode_slot(j, surface, boundary);
@@ -275,11 +277,18 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps_beside(int j, double t) {
                 std::max(std::ldexp(std::fabs(x[i]), -44), std::ldexp(tol.at(i, x[i]), -10));
             off[i] += (gx[k] < 0.0 ? -times : times) * by;
         }
-        eval(t, off.data(), g_tmp_);
+        eval(t + (gt < 0.0 ? -times : times) * std::ldexp(std::fabs(t), -44), off.data(), g_tmp_);
         return std::fabs(g_tmp_[static_cast<std::size_t>(j)]);
     };
-    const double size = size_off(1.0);
-    return size >= HeldRootRuntime::kAtAPole || (size > 0.0 && size > 0.9 * size_off(2.0));
+    for (int doublings = 0; doublings < 44; doublings += 4) { // to a sixteenth of the state
+        const double size = size_off(std::ldexp(1.0, doublings));
+        if (size >= HeldRootRuntime::kAtAPole)
+            return true;
+        const double size_further = size_off(std::ldexp(1.0, doublings + 1));
+        if (size != size_further)
+            return size_further > 0.0 && size > 0.9 * size_further;
+    }
+    return false;
 }
 
 void CvodeSimulator::Impl::HeldStepScreen::mark_leaps(std::vector<RootHit> &hits, double t_from,
