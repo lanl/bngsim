@@ -531,6 +531,9 @@ struct NetworkModel::Impl {
     // above are dropped, so a caller that keeps what the walks found (the SSA's
     // dependency graph, across runs) knows when to find it again.
     std::uint64_t definitions_epoch = 0;
+
+    // NetworkModel::parameter_writes().
+    std::uint64_t parameter_writes = 0;
     // What read_plans() found each expression reads directly, by expression id
     // (issue #2349): one parse per body for the rate, group and trigger walks
     // together, where each walk parsed it again. Addresses into this instance,

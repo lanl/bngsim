@@ -239,8 +239,14 @@ class SsaSimulator {
     // fold two changes a few doubles apart onto the later, and a trigger true
     // only between them would be read false at that one and half way to it.
     // The reading ahead stops at each of these as it does at a breakpoint.
+    //
+    // `placed`: those of `events` whose every threshold is itself one of the
+    // `stops`, to within rounding of the time, and not a time that stands for
+    // it. Where every trigger read ahead is one, the reading goes as far as the
+    // next stop. Elsewhere it goes no further than a thousandth of the run.
     void set_piecewise_constant_triggers(const std::vector<int> &events,
-                                         const std::vector<double> &stops = {});
+                                         const std::vector<double> &stops = {},
+                                         const std::vector<int> &placed = {});
     // The events whose trigger the last run read ahead so, if it passed any
     // window on that reading; none otherwise. For tests and diagnosis.
     std::vector<int> held_triggers() const;

@@ -510,8 +510,9 @@ class Model:
         self._ssa_clock_functions: list[tuple[str, str]] | None = None
         # Which event triggers read the clock only in comparisons with a
         # threshold, for the SSA (Simulator._ssa_piecewise_constant_triggers):
-        # one entry, (the model's time conditions, the events), replaced whole
-        # and never changed, in a holder the model's clones share.
+        # one entry, (the model's time conditions, the events, the thresholds
+        # that are plain numbers or parameters), replaced whole and never
+        # changed, in a holder the model's clones share.
         self._ssa_trigger_form: list = [None]
         # Issue #11: named saved concentration states. Maps a user label to a
         # snapshot of the full live species-concentration vector (a copy of
