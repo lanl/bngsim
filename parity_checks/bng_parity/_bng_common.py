@@ -1112,7 +1112,10 @@ def bn_nf_xml(
 _PSA_METHODS = frozenset({"psa"})
 _RM_METHODS = frozenset({"rm"})
 # Track -> the resolved simulate-action methods that select it. ``psa`` also
-# accepts a bare ``ssa`` action since BNG2.pl auto-promotes ssa+poplevel to psa.
+# accepts a bare ``ssa`` action: BNG2.pl through 2.9.3 ran ssa+poplevel as psa,
+# which the corpus's models that give both (Lin 2019) were written for, and this
+# harness keeps that reading of them. BNG2.pl 2.9.4 and later run exact SSA
+# there, as ``bngsim.run_bngl`` does (issue #2536).
 # The two network-free tracks are method-faithful: nf -> NFsim, rm -> RuleMonkey.
 _TRACK_METHODS = {
     "ode": _ODE_METHODS,
@@ -1163,7 +1166,8 @@ def _simulate_methods(text: str) -> set[str]:
     """Resolved method of every simulate-style action in ``text`` (lowercased).
 
     A ``ssa`` action carrying ``poplevel`` is reported as ``psa`` (BNG2.pl
-    auto-promotes it and bngsim runs population SSA), matching the bridge's own
+    through 2.9.3 ran it so, and this harness runs population SSA for it; see
+    ``_TRACK_METHODS``), matching the bridge's own
     routing so the track picker below agrees with the engine that actually runs.
     """
     out: set[str] = set()
@@ -1481,7 +1485,7 @@ def parse_protocol(text: str, *, methods, default_method: str, net_params: dict[
                 mm = re.search(r"method\s*=>\s*['\"]?(\w+)['\"]?", blob)
                 method = mm.group(1).lower() if mm else default_method
             if method in _SSA_METHODS and "poplevel" in blob:
-                method = "psa"  # BNG2.pl auto-promotes ssa+poplevel
+                method = "psa"  # as BNG2.pl through 2.9.3 ran it; see _TRACK_METHODS
             t_end = _arg(blob, "t_end")
             cont = bool(_arg(blob, "continue"))
             t_start_explicit = _arg(blob, "t_start")

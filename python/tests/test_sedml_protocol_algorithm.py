@@ -135,12 +135,18 @@ def test_each_method_gets_its_own_term(method, kisao):
     assert _algorithms(text) == [(kisao, {})]
 
 
-@pytest.mark.parametrize(
-    "protocol", [_protocol("psa", poplevel=50), _protocol("ssa", poplevel=50)]
-)
-def test_psa_has_no_term_and_says_so(protocol):
+def test_psa_has_no_term_and_says_so():
     with pytest.warns(ConversionWarning, match="runs PSA .* has no KiSAO term"):
-        text = write_sedml_protocol(protocol)
+        text = write_sedml_protocol(_protocol("psa", poplevel=50))
+    assert _algorithms(text) == [("KISAO:0000029", {})]
+
+
+def test_an_ssa_run_with_a_poplevel_is_gillespies_method_exactly():
+    """A poplevel does not make a run PSA (issue #2536): BNG2.pl 2.9.4 and later
+    run exact SSA there, which is the term's own method, so nothing is lost."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConversionWarning)
+        text = write_sedml_protocol(_protocol("ssa", poplevel=50))
     assert _algorithms(text) == [("KISAO:0000029", {})]
 
 
