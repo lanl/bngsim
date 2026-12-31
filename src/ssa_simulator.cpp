@@ -215,6 +215,24 @@ class SumTree {
 // products produced). We look up all reactions that depend on any changed
 // species, giving us the minimal set of propensities to recompute.
 
+// One list of ints per index, end to end in one block: a list is read without
+// following a pointer to it, and a network's lists are one allocation.
+struct FlatLists {
+    struct View {
+        const int *first;
+        const int *last;
+        const int *begin() const { return first; }
+        const int *end() const { return last; }
+    };
+    std::vector<std::size_t> start{0}; // list i is items[start[i]] .. items[start[i + 1]]
+    std::vector<int> items;
+
+    View operator[](int i) const {
+        const auto k = static_cast<std::size_t>(i);
+        return {items.data() + start[k], items.data() + start[k + 1]};
+    }
+};
+
 struct DependencyGraph {
     // species_to_reactions[s] = sorted list of 0-based reaction indices
     // whose propensity depends on species s (0-based).
@@ -230,7 +248,7 @@ struct DependencyGraph {
     // species_to_reactions), so it is precomputed ONCE at build() rather than
     // re-derived with a per-step std::sort + std::unique + vector inserts. The
     // SSA hot loop then reads it as a const reference — zero per-step allocation.
-    std::vector<std::vector<int>> reaction_to_affected_reactions;
+    FlatLists reaction_to_affected_reactions;
 
     // has_functional_rates: true if any reaction uses Functional rate laws
     bool has_functional_rates = false;
@@ -403,15 +421,25 @@ struct DependencyGraph {
         //    Topology is fixed for the run, so derive each sorted/deduped set once
         //    here instead of re-deriving it (clear + insert + sort + unique) every
         //    step in the hot loop.
-        reaction_to_affected_reactions.assign(nr, {});
+        std::size_t with_repeats = 0;
+        for (int r = 0; r < nr; ++r)
+            for (int s : reaction_to_affected_species[r])
+                with_repeats += species_to_reactions[s].size();
+        auto &starts = reaction_to_affected_reactions.start;
+        auto &items = reaction_to_affected_reactions.items;
+        starts.assign(1, 0);
+        starts.reserve(static_cast<std::size_t>(nr) + 1);
+        items.clear();
+        items.reserve(with_repeats);
         for (int r = 0; r < nr; ++r) {
-            auto &out = reaction_to_affected_reactions[r];
+            const auto from = static_cast<std::ptrdiff_t>(items.size());
             for (int s : reaction_to_affected_species[r]) {
                 const auto &rxns = species_to_reactions[s];
-                out.insert(out.end(), rxns.begin(), rxns.end());
+                items.insert(items.end(), rxns.begin(), rxns.end());
             }
-            std::sort(out.begin(), out.end());
-            out.erase(std::unique(out.begin(), out.end()), out.end());
+            std::sort(items.begin() + from, items.end());
+            items.erase(std::unique(items.begin() + from, items.end()), items.end());
+            starts.push_back(items.size());
         }
 
         // 5. Issue #2349 — per fired reaction, the observables and function
@@ -507,9 +535,9 @@ struct DependencyGraph {
     }
 
     // GH #190 — reactions needing a propensity recompute after `fired` executes:
-    // a const reference into the table precomputed at build() (sorted, deduped),
-    // so the SSA hot loop allocates and sorts nothing per step.
-    const std::vector<int> &affected_reactions(int fired) const {
+    // a view of the list precomputed at build() (sorted, deduped), so the SSA
+    // hot loop allocates and sorts nothing per step.
+    FlatLists::View affected_reactions(int fired) const {
         return reaction_to_affected_reactions[fired];
     }
 };
@@ -1817,7 +1845,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // e^-1 of them should be). Only the held rates among `rxns` are set; the
     // model is left at the time it was at, where the rates that read the clock
     // continuously (the continuous loop's) and the triggers read it.
-    auto reread_held_rates = [&](const std::vector<int> &rxns) {
+    auto reread_held_rates = [&](const auto &rxns) {
         if (origin == 0.0 || !std::isfinite(pc_clock))
             return;
         if (std::none_of(rxns.begin(), rxns.end(), [&](int r) { return is_pc[r] != 0; }))
@@ -3321,7 +3349,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         // before the affected reactions read it (no-op when the fast path is off).
         refresh_jit_propensities();
 
-        const auto &affected = dep_graph.affected_reactions(selected);
+        const auto affected = dep_graph.affected_reactions(selected);
         for (int r : affected)
             set_propensity(r);
         reread_held_rates(affected);
