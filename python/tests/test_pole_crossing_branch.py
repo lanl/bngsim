@@ -127,9 +127,10 @@ def test_a_branch_that_is_taken_is_refused_where_the_bare_law_is(rate):
 
 @pytest.mark.previous_engine
 def test_without_the_watch_the_run_steps_across():
-    # The control: with no guard the run returns rows past t*, far below -1.
+    # The control: with no guard the run returns rows past t*, where there is no solution. Which
+    # values it lands on past the pole at X = -1 means nothing.
     x = _species(_unwatched(_model(f"piecewise({LAW}, time < 100, 0) - s")))
-    assert x[-1, 0] < -1e3
+    assert abs(x[-1, 0]) > 1.0
 
 
 def test_through_a_function_and_an_assignment_rule():

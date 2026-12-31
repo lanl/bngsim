@@ -16,7 +16,7 @@
 int bngsim_cvodes_drop_to_order_one(void *cvode_mem, N_Vector positive) {
     CVodeMem m = (CVodeMem)cvode_mem;
     const sunrealtype tn = m->cv_tn;
-    sunrealtype *y, *p;
+    sunrealtype *y, *p, *w;
     int retval = 0, is;
     sunindextype i, n;
 
@@ -26,9 +26,11 @@ int bngsim_cvodes_drop_to_order_one(void *cvode_mem, N_Vector positive) {
     cvRestore(m, tn - m->cv_h);
     y = N_VGetArrayPointer(m->cv_zn[0]);
     p = N_VGetArrayPointer(positive);
+    w = N_VGetArrayPointer(m->cv_ewt);
     n = N_VGetLength(m->cv_zn[0]);
     for (i = 0; i < n; ++i)
-        if (y[i] <= 0.0 && p[i] > 0.0)
+        /* By no more than the tolerance: a state on its way to minus infinity stays there. */
+        if (y[i] <= 0.0 && p[i] > 0.0 && (p[i] - y[i]) * w[i] <= 1.0)
             y[i] = p[i];
 
     retval = m->cv_f(m->cv_tn, m->cv_zn[0], m->cv_tempv, m->cv_user_data);

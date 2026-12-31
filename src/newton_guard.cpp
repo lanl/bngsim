@@ -346,12 +346,9 @@ int rescue(NewtonGuard &g, N_Vector correction, N_Vector weights, double tol) {
     double *cor = data_of(correction);
     double *step = data_of(c->delta);
     std::vector<double> &y = g.iterate;
-    for (sunindextype i = 0; i < g.n; ++i) {
-        const auto k = static_cast<std::size_t>(i);
-        y[k] = p[i];
-        if (p[i] <= 0.0 && last_positive[i] > 0.0)
-            y[k] = last_positive[i];
-    }
+    for (sunindextype i = 0; i < g.n; ++i)
+        y[static_cast<std::size_t>(i)] =
+            p[i] <= 0.0 && last_positive[i] > 0.0 ? last_positive[i] : p[i];
     const OwnStep steps;
     sunindextype empty = -1, fed = -1;
     for (int it = 0; it < kRescueIterations; ++it) {
