@@ -7403,21 +7403,13 @@ static void ss_refuse_off_a_corner(NetworkModel &model, const SteadyStateResult 
     std::vector<int> of;
     for (size_t p = 0; p < np; ++p) {
         double *column = dx.data() + p * ns;
-        double largest = 0.0;
         bool finite = true;
         for (size_t i = 0; i < ns; ++i) {
             column[i] = result.sensitivity[i * np + p];
             finite = finite && std::isfinite(column[i]);
-            largest = std::max(largest, std::abs(column[i]));
         }
         if (!finite) {
             continue;
-        }
-        const double at = model.parameters()[static_cast<size_t>(pidx[p])].value;
-        for (size_t i = 0; i < ns; ++i) {
-            if (!ss_species_moves(column[i], result.concentrations[i], at, largest)) {
-                column[i] = 0.0;
-            }
         }
         columns.push_back({column, pidx[p], {}});
         of.push_back(pidx[p]);

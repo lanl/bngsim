@@ -44,7 +44,8 @@ class HypotCorners {
     // where its flow does not move u or v. One that settles beside a corner, a rounding off it,
     // is on one side of it, and its columns are that side's.
     Found of_a_run(double t, const double *x, const std::vector<Column> &columns, double rtol);
-    // Of a steady state, which is on a corner where u and v are 0 to rounding.
+    // Of a steady state, which is on a corner where u and v are 0 to rounding, or as small as in a
+    // run.
     Found of_a_steady_state(const double *x, const std::vector<Column> &columns);
 
     // "hypot(u, v) in function 'rate', where u and v are both 0", of `found`.

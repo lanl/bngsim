@@ -137,6 +137,19 @@ def test_a_law_with_no_corner_there_is_not_refused(tmp_path, law):
     assert np.abs(_slope_of_p(_model(tmp_path, law), ["ks"])).max() < 1e-12
 
 
+def test_a_corner_too_faint_for_the_tolerance_is_not_refused(tmp_path):
+    """The two sides are 4e-13 apart in the rate of P's column. Over 4 time units that is
+    far below the column's tolerance, and over 1e4 it could add up to more."""
+    faint = "1e-13*hypot(Xo,Yo)"
+    sim = _sim(_model(tmp_path, faint), ["ks"])
+    run = sim.run(t_span=(0, 4), n_points=2, rtol=1e-8, atol=1e-10)
+    assert np.asarray(run.sensitivities)[-1, 2, 0] == pytest.approx(0, abs=1e-11)
+    with pytest.raises(Refused, match="hypot"):
+        _sim(_model(tmp_path, faint), ["ks"]).run(
+            t_span=(0, 1e4), n_points=2, rtol=1e-8, atol=1e-10
+        )
+
+
 def test_a_run_that_starts_on_the_corner_and_leaves_is_not_refused(tmp_path):
     slope = _slope_of_p(_model(tmp_path, ks=1), ["ks"])
     assert slope[:, 0] == pytest.approx([_made(0), _made(2), _made(4)], rel=1e-8)
@@ -246,6 +259,13 @@ def test_a_state_an_event_puts_on_the_corner_is_seen():
     assert _p_after_event(["kd"], 1.0, 0.0, [0, 4]) == pytest.approx([want], rel=1e-8)
 
 
+def test_an_event_that_puts_the_state_on_the_corner_at_the_last_row():
+    """The state is on the corner at the row's time, and has rested there for none."""
+    for times in ([0, 2], [0, 1, 2]):
+        got = _p_after_event(["ks", "to"], 1.0, 0.0, times)
+        assert got == pytest.approx([_made(2), 0], rel=1e-8)
+
+
 def test_an_event_that_takes_the_state_off_the_corner_ends_a_rest():
     """The rest is over before the first row after the start, and the event is what sees it."""
     with pytest.raises(Refused, match=r"at t = 2 .*column of ks:.*hypot"):
@@ -331,25 +351,51 @@ def test_a_steady_state_on_the_corner_with_a_conserved_total(tmp_path):
     assert np.abs(_steady(model, ["kd"])).max() < 1e-12
 
 
-def test_a_steady_state_whose_columns_leave_the_corner_by_rounding(tmp_path):
-    """A = B = 2 at rest, and ka moves them alike, so X = 0 stays. The columns of A and B are
-    1/0.7 and 3/2.1, a last digit apart, and that is all the column of X is."""
+def test_a_steady_state_on_the_corner_to_rounding(tmp_path):
+    """A = 0.1 and B = 0.2 at rest, and their sum is 5.6e-17 above 0.3."""
     net = tmp_path / "m.net"
     net.write_text(
-        "begin parameters\n 1 ka 1.4\n 2 kd 0.7\n 3 k3 2.1\n 4 kc 1\nend parameters\n"
-        "begin functions\n 1 rate() hypot(Xo,0)\n 2 feedB() 3*ka\n 3 feedX() kc*(Ao-Bo)\n"
-        "end functions\n"
-        "begin species\n 1 A() 2\n 2 B() 2\n 3 X() 0\n 4 P() 0\nend species\n"
-        "begin reactions\n 1 0 1 ka\n 2 1 0 kd\n 3 0 2 feedB\n 4 2 0 k3\n 5 0 3 feedX\n"
-        " 6 3 0 kd\n 7 0 4 rate\n 8 4 0 kd\nend reactions\n"
-        "begin groups\n 1 Ao 1\n 2 Bo 2\n 3 Xo 3\nend groups\n"
+        "begin parameters\n 1 ka 0.1\n 2 kb 0.2\n 3 kd 1\nend parameters\n"
+        "begin functions\n 1 rate() hypot(Ao+Bo-0.3,0)\nend functions\n"
+        "begin species\n 1 A() 0\n 2 B() 0\n 3 P() 0\nend species\n"
+        "begin reactions\n 1 0 1 ka\n 2 1 0 kd\n 3 0 2 kb\n 4 2 0 kd\n 5 0 3 rate\n"
+        " 6 3 0 kd\nend reactions\n"
+        "begin groups\n 1 Ao 1\n 2 Bo 2\nend groups\n"
     )
-    result = bngsim.Simulator(bngsim.Model.from_net(net), method="ode").steady_state(
-        sensitivity_params=["ka"]
+    with pytest.raises(Refused, match=r"hypot\(u, v\) in function 'rate'.* ka moves u or v"):
+        _steady(bngsim.Model.from_net(net), ["ka"])
+
+
+@pytest.mark.parametrize(
+    ("x", "reactions"),
+    [
+        # X is fixed at p, and nothing but the law reads it, or Y is made from it.
+        ("$X() p", "1 2 0 one"),
+        ("$X() p", "1 1 1,2 one\n 2 2 0 one"),
+        # X has no loss of its own: X' = p - Y and Y' = X - Y.
+        ("X() 0", "1 0 1 integrated\n 2 1 1,2 one\n 3 2 0 one"),
+        # X' = Y - Z + p - X, and p moves Y and Z alike and 1e13 times as far.
+        (
+            "X() 0",
+            "1 0 2,4 large\n 2 2 0 one\n 3 4 0 one\n 4 0 1 apart\n 5 1 0 one",
+        ),
+    ],
+    ids=["fixed", "fixed, read", "no loss of its own", "beside large columns"],
+)
+def test_a_steady_state_on_the_corner_whatever_moves_it(tmp_path, x, reactions):
+    """p moves X, by 1 to 1, and the rate of P is hypot(X, 0)."""
+    net = tmp_path / "m.net"
+    net.write_text(
+        "begin parameters\n 1 p 0\n 2 one 1\nend parameters\n"
+        "begin functions\n 1 rate() hypot(Xo,0)\n 2 integrated() p-Yo\n 3 large() 1e13*p\n"
+        " 4 apart() Yo-Zo+p\nend functions\n"
+        f"begin species\n 1 {x}\n 2 Y() 0\n 3 P() 0\n 4 Z() 0\nend species\n"
+        f"begin reactions\n {reactions}\n 8 0 3 rate\n 9 3 0 one\nend reactions\n"
+        "begin groups\n 1 Xo 1\n 2 Yo 2\n 3 Zo 4\nend groups\n"
     )
-    column = np.asarray(result.sensitivity)[:, 0]
-    assert column[:2] == pytest.approx([1 / 0.7, 1 / 0.7])
-    assert np.abs(column[2:]).max() < 1e-14
+    sim = bngsim.Simulator(bngsim.Model.from_net(net), method="ode")
+    with pytest.raises(Refused, match="a change of p moves u or v"):
+        sim.steady_state(sensitivity_params=["p"])
 
 
 # ─── A model whose exact derivatives cannot be read ──────────────────────────
