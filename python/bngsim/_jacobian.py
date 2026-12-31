@@ -46,6 +46,7 @@ import re
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Container
 from pathlib import Path
 
@@ -862,6 +863,57 @@ def _inlined_length(expr: str, func_map: dict[str, str]) -> int | None:
         return of(expr)
     except RecursionError:
         return None
+
+
+# A table on the time of this many pieces or more is a constant to a derivation, and not
+# text for SymPy to read, which for one of a thousand points is most of a Simulator's
+# set-up.
+_LONG_TABLE_PIECES = 100
+
+
+class TimeTables:
+    """The functions of a held copy (:mod:`bngsim._held`) that are a long table on the
+    time: their text reads the time and the copy's slots, which hold still between two
+    crossings, and nothing else.
+
+    No species or parameter moves one, so a derivation that writes a model's functions
+    out leaves these as names, constants to it. A table on ``switches="live"`` is one
+    already, as ``tfun_<name>``. ``names`` has their texts and ``func_map`` the other
+    functions. A shorter table, and one that reads anything else, is text as before.
+    """
+
+    def __init__(self, func_map: dict[str, str]):
+        from ._held import SLOT_PREFIX
+
+        test = re.compile(rf"\b({SLOT_PREFIX}\w*)\s*[<>]")
+        # The time as it is called, and a name, which the exponent of 2e-05 is not.
+        name_read = re.compile(r"\btime\s*\(\s*\)|(?<![\w.])([A-Za-z_]\w*)")
+
+        def is_one(body: str) -> bool:
+            if SLOT_PREFIX not in body or "^" in body:
+                return False
+            tests = Counter(test.findall(body))
+            return max(tests.values(), default=0) >= _LONG_TABLE_PIECES and all(
+                n in ("", "if") or n.startswith(SLOT_PREFIX) for n in name_read.findall(body)
+            )
+
+        self.names = {name: body for name, body in func_map.items() if is_one(body)}
+        self.func_map = {n: b for n, b in func_map.items() if n not in self.names}
+        self._name_of = {body: name for name, body in self.names.items()}
+
+    def law(self, text: str) -> str:
+        """A rate law, by the table's name where one of ``names`` is the whole of it."""
+        return self._name_of.get(text, text)
+
+    def written_in(self, text: str) -> str:
+        """``text`` with the tables in it written out, for the interpreted Jacobian. It
+        evaluates its terms before the model's functions, whose values are then those of
+        the last state."""
+        for name, body in self.names.items():
+            if name in text:
+                # A law has no backslash, which re.sub would read.
+                text = re.sub(rf"\b{re.escape(name)}\b", f"({body})", text)
+        return text
 
 
 def _compact_inlined(expr: str, func_map: dict[str, str]) -> str | None:
@@ -4626,6 +4678,10 @@ def attach_functional_jacobian(core) -> bool:
     species_volume_sym = {i: n for i, n in enumerate(ctx.get("species_volume_param") or ()) if n}
     constants = set(ctx["constant_names"])
     obs_names = set(obs_groups)
+    tables = TimeTables(func_map)
+    func_map = tables.func_map
+    constants.update(tables.names)
+    rxns = [{**rxn, "rate_expr": tables.law(rxn["rate_expr"])} for rxn in rxns]
 
     # GH #95: bound the build-time symbolic derivation. A model that derives under
     # budget keeps the analytical Jacobian; one that exceeds it falls back to the
@@ -4656,7 +4712,8 @@ def attach_functional_jacobian(core) -> bool:
         record = _TermsRecord(
             _terms_record_material(
                 rxns,
-                func_map,
+                # The tables too: a term has the text of each it reads.
+                {**func_map, **tables.names},
                 ctx["observables"],
                 species_meta,
                 species_volume_sym,
@@ -4746,6 +4803,7 @@ def attach_functional_jacobian(core) -> bool:
                 if terms is None:
                     logger.debug("analytical Jacobian: reaction %d declined", rxn["rxn_idx"])
                     return False
+                terms = [(of, tables.written_in(expr)) for of, expr in terms]
                 derived[key] = terms
                 # Once a law, as the codegen prints an SBML model's, not once a
                 # reaction. (It prints a per-observable law's for each reaction.)

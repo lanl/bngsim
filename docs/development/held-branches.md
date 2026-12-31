@@ -97,6 +97,12 @@ the held copy: generated C calls such a table by the function's name, which
 would bypass the held text. The function is its held text in the interpreter
 and in C alike.
 
+A table of 100 pieces or more on the time is not given to SymPy
+(`_jacobian.TimeTables`): it is a constant in the derivatives. Generated C reads it
+from `func[]`, and the interpreter's terms have its text written in. A model with a
+power that is singular at some time, as `(time() - on)^0.5` is, has the text read for
+the columns in shifted time, since the table moves with the clock.
+
 ## Contract D8
 
 A branch the switch table marks as not finite past its surface (`Mark` with

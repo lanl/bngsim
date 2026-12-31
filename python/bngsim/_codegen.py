@@ -8536,6 +8536,7 @@ def _functional_jacobian_groups(
 
     from bngsim._jacobian import (
         _TIME_SYM,
+        TimeTables,
         build_per_species_c,
         build_per_species_sympy,
         differentiate_rate_law,
@@ -8594,6 +8595,13 @@ def _functional_jacobian_groups(
     species_volume_sym = {i: n for i, n in enumerate(ctx.get("species_volume_param") or ()) if n}
     constants = set(ctx["constant_names"])
     ctx_obs_names = set(obs_groups)
+    # A long table on the time is read from func[], which each caller works out where a
+    # line names it.
+    tables = TimeTables(func_map)
+    func_map = tables.func_map
+    constants.update(tables.names)
+    c_ref.update({_alias(n): f"func[{func_idx_by_name[n]}]" for n in tables.names})
+    frxns = [{**rxn, "rate_expr": tables.law(rxn["rate_expr"])} for rxn in frxns]
 
     def _net_affected(rxn) -> list[tuple[int, float, int, float, int]]:
         """Affected rows as (i, coeff, live_idx, static_divisor, sdiv_param) —
@@ -11859,6 +11867,34 @@ def _slot_powers(parsed_laws, scope, clock_names, over_parameters, time_and_para
     return tuple((idx, tuple(dict.fromkeys(found[idx]))) for idx in sorted(found))
 
 
+def _a_law_has_a_singular_power(frxn_by_idx: dict, scope, clock_names: set[str]) -> bool:
+    """Whether a functional rate law has a power that can be singular where a clock, a
+    name in *clock_names* or the time, makes its base 0 (:func:`_singular_power`): what a
+    comoving case is for. ``True`` for a law that is not read."""
+    import sympy as sp
+
+    from bngsim._expr_sympy import _AliasedSymbols, parse_to_sympy
+    from bngsim._jacobian import _TIME_SYM, _inline_functions
+
+    clocks = clock_names | {_TIME_SYM}
+    symbols = _AliasedSymbols(scope.c_ref)
+    for text in {r["rate_expr"] for r in frxn_by_idx.values()}:
+        try:
+            inlined = _inline_functions(text, scope.func_map)
+            parsed = (
+                parse_to_sympy(inlined, symbols=symbols, closed_forms=True)
+                if inlined is not None
+                else None
+            )
+            if parsed is None or any(
+                _singular_power(node, clocks, sp) for node in _pow_nodes_in_values(parsed, sp)
+            ):
+                return True
+        except Exception:  # noqa: BLE001 - a law that is not read
+            return True
+    return False
+
+
 def _edge_parameters_by_name(
     reactions, frxn_by_idx: dict, scope: _FunctionalDfdpScope, clock_names: set[str]
 ) -> tuple[tuple[int, tuple[str, ...]], ...]:
@@ -12042,6 +12078,7 @@ def _functional_dfdp_terms(
     reactions = data["reactions"]
 
     from bngsim._jacobian import (
+        TimeTables,
         _DerivationBudgetExceeded,
         has_condition_construct,
         rateof_rate_laws,
@@ -12114,8 +12151,22 @@ def _functional_dfdp_terms(
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("switch-condition scope unavailable (%s); conditions decline", exc)
 
+    # A long table on the time has no derivative by a parameter: the laws read it by its
+    # name, from func[].
+    tables = TimeTables(func_map)
+    whole_frxn_by_idx = frxn_by_idx
+    frxn_by_idx = {
+        i: {**r, "rate_expr": tables.law(r["rate_expr"])} for i, r in frxn_by_idx.items()
+    }
+    c_ref.update(
+        {
+            _alias(f["name"]): f"func[{i}]"
+            for i, f in enumerate(functions)
+            if f["name"] in tables.names
+        }
+    )
     scope = _FunctionalDfdpScope(
-        func_map=func_map,
+        func_map=tables.func_map,
         c_ref=c_ref,
         param_of_alias=param_of_alias,
         param_idx_by_name=param_idx_by_name,
@@ -12253,9 +12304,19 @@ def _functional_dfdp_terms(
             if summed and (weight != 0.0 or name in unshiftable):
                 counter_species[name] = frozenset(i for i in summed if i >= 0)
 
+        @functools.cache
+        def laws_of_the_clock() -> tuple[dict, _FunctionalDfdpScope]:
+            # A long table moves with the time, which its name does not say. So a model
+            # with a power that is singular at some time, and no other, has the tables'
+            # own texts read for its cases.
+            moving = clock_names | set(weights) | unshiftable | {_alias(n) for n in tables.names}
+            if tables.names and _a_law_has_a_singular_power(frxn_by_idx, scope, moving):
+                return whole_frxn_by_idx, scope._replace(func_map=func_map)
+            return frxn_by_idx, scope
+
         def edges_by_name() -> tuple:
             return _edge_parameters_by_name(
-                reactions, frxn_by_idx, scope, clock_names | set(weights) | unshiftable
+                reactions, *laws_of_the_clock(), clock_names | set(weights) | unshiftable
             )
 
         def comoving(
@@ -12273,8 +12334,7 @@ def _functional_dfdp_terms(
                     counter_powers_out.append(found)
                 return _functional_comoving_plan(
                     reactions,
-                    frxn_by_idx,
-                    scope,
+                    *laws_of_the_clock(),
                     clock_names,
                     len(params),
                     weights,
