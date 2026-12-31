@@ -847,6 +847,19 @@ class NetworkModel {
                                    int param_idx0, double *out, DualTie tie = DualTie::Value,
                                    bool *tied = nullptr);
 
+    // The value and the derivative of a compiled expression of the evaluator's
+    // at (t, conc), along one species, one parameter (with the parameters
+    // derived from it) or the time: what an event assigns, whose sensitivity
+    // jump reads them (issue #2096). The species an expression names move with
+    // the state, as they do where an event reads them. False, writing nothing,
+    // where the model or the expression has no dual evaluation, the state sits
+    // where a branch changes along the direction, or the parameter moves a
+    // compartment's volume, which the dual evaluation does not follow. The
+    // caller holds `*value` to its own.
+    enum class DualDirection { Species, Parameter, Time };
+    bool dual_expression_derivative(int expr_id, double t, const double *conc, DualDirection along,
+                                    int idx0, double *value, double *derivative);
+
     // How many evaluations the fills above have run on LeadDuals since the
     // model's dual evaluation was last built: one for each column or parameter
     // at which a leading term begins (bngsim/dual.hpp, "Two speeds"), and none
@@ -1448,9 +1461,12 @@ class NetworkModel {
     // there, again on LeadDuals.
     struct DualShadow;
     DualShadow *dual_shadow_();
+    // `dt` moves the time, and with `names_move` a species an expression names
+    // moves as `dconc` says.
     template <class Lane>
     bool dual_evaluate_(Lane &lane, double t, const double *conc, const double *dconc,
-                        int seed_param, bool functions_only, bool with_deferred);
+                        int seed_param, bool functions_only, bool with_deferred, double dt = 0.0,
+                        bool names_move = false);
     bool dual_evaluate_seeded_(DualShadow &shadow, DualContext &ctx, double t, const double *conc,
                                const double *dconc, int seed_param, bool functions_only,
                                bool with_deferred);

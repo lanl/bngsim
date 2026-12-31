@@ -589,8 +589,11 @@ double CvodeSimulator::Impl::HeldColumnsHost::spread_of_turn(MovedTrigger &trigg
 
 // ─── The derivative of what an event assigns ────────────────────────────────
 
-// By differences, as run() takes them (issues #767, #915), about the state and the branches
-// the fire's values were read at, which the model is left off until restore().
+// About the state and the branches the fire's values were read at, which the model is left off
+// until restore(). Differences across that point, as run() takes them (issues #767, #915), say
+// whether the value is smooth there, and dual numbers give the derivative itself where they can
+// (issue #2096). `X = p` came back 1.0000000000437586 for 1 from the difference alone, at every
+// tolerance.
 class CvodeSimulator::Impl::HeldColumnsHost::FireDerivative {
   public:
     FireDerivative(HeldColumnsHost &host, const Event &event, const held::HeldEventFireInfo &info,
@@ -641,6 +644,9 @@ class CvodeSimulator::Impl::HeldColumnsHost::FireDerivative {
     }
     Difference difference(const Value &v, const std::function<double(double)> &value_at, double h,
                           double moved, bool check, bool widen) const;
+    // `d`, with the exact derivative in place of the difference where there is one.
+    Difference exact(const Value &v, Difference d, NetworkModel::DualDirection along, int idx,
+                     double h) const;
     Difference in_species(const Value &v, int j, bool check);
     Difference in_parameter(const Value &v, int idx);
     Difference in_time(const Value &v);
@@ -747,6 +753,26 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::difference(
     return {finite_or_zero(d), smooth};
 }
 
+// The model stands at the read state. The dual evaluation has to give the value that the run
+// assigned, and a derivative as near the difference as the test for smoothness asks of the
+// value: where it does not, it left out something that the difference saw, which then stands.
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::exact(const Value &v, Difference d,
+                                                             NetworkModel::DualDirection along,
+                                                             int idx, double h) const {
+    double value = 0.0;
+    double slope = 0.0;
+    if (!d.smooth ||
+        !model_.dual_expression_derivative(v.expr, t_, x_.data(), along, idx, &value, &slope))
+        return d;
+    const double eps = std::numeric_limits<double>::epsilon();
+    const double rounding = 16.0 * eps * v.reach;
+    const double apart = kAssignedSmoothRelTol * std::max(std::fabs(slope), std::fabs(d.d));
+    if (std::fabs(value - v.here) <= rounding && std::fabs(slope - d.d) <= apart + rounding / h)
+        d.d = slope;
+    return d;
+}
+
 CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
 CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_species(const Value &v, int j,
                                                                   bool check) {
@@ -757,10 +783,11 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_species(const Value &v
         sync(t_);
         return evaluate(v);
     };
-    const Difference d = difference(v, value_at, difference_step(was, kAssignedDifferenceStep),
-                                    std::fabs(was), check, /*widen=*/true);
+    const double h = difference_step(was, kAssignedDifferenceStep);
+    const Difference d = difference(v, value_at, h, std::fabs(was), check, /*widen=*/true);
     xj = was;
-    return d;
+    sync(t_);
+    return exact(v, d, NetworkModel::DualDirection::Species, j, h);
 }
 
 CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
@@ -771,11 +798,11 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_parameter(const Value 
         sync_moved_parameter(idx);
         return evaluate(v);
     };
-    const Difference d = difference(v, value_at, difference_step(was, kAssignedDifferenceStep),
-                                    std::fabs(was), /*check=*/true, /*widen=*/true);
+    const double h = difference_step(was, kAssignedDifferenceStep);
+    const Difference d = difference(v, value_at, h, std::fabs(was), /*check=*/true, /*widen=*/true);
     host_.parameter(idx) = was;
     sync_moved_parameter(idx);
-    return d;
+    return exact(v, d, NetworkModel::DualDirection::Parameter, idx, h);
 }
 
 CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
@@ -784,11 +811,10 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_time(const Value &v) {
         sync(t_ + offset);
         return evaluate(v);
     };
-    const Difference d =
-        difference(v, value_at, std::max(kAssignedDifferenceStep * std::fabs(t_), 1e-12),
-                   std::fabs(t_), /*check=*/true, /*widen=*/false);
+    const double h = std::max(kAssignedDifferenceStep * std::fabs(t_), 1e-12);
+    const Difference d = difference(v, value_at, h, std::fabs(t_), /*check=*/true, /*widen=*/false);
     sync(t_);
-    return d;
+    return exact(v, d, NetworkModel::DualDirection::Time, 0, h);
 }
 
 void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::add_row(

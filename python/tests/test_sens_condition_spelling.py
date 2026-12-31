@@ -595,8 +595,8 @@ class TestTheWarningStopsPromisingACorrectFallback:
     quotient — and "correct, but slower" is then the sentence that makes a 53 %
     error silent."""
 
-    UNDERIVABLE_AT_A_CROSSING = "if(I>=thresh,beta,0)*erf(I)*I"
-    UNDERIVABLE_SMOOTH = "erf(I)*beta*I"
+    UNDERIVABLE_AT_A_CROSSING = "if(I>=thresh,beta,0)*tgamma(I)*I"
+    UNDERIVABLE_SMOOTH = "tgamma(I)*beta*I"
 
     def test_the_decline_is_tagged(self, tmp_path):
         core = _core(tmp_path, self.UNDERIVABLE_AT_A_CROSSING)
@@ -639,7 +639,7 @@ class TestTheWarningStopsPromisingACorrectFallback:
         cost the message its meaning."""
         import logging
 
-        core = _core(tmp_path, "if(t>=3.0,beta,0)*erf(I)*I")
+        core = _core(tmp_path, "if(t>=3.0,beta,0)*tgamma(I)*I")
         with caplog.at_level(logging.WARNING, logger="bngsim"):
             _terms, reason = cg._functional_dfdp_terms(core, core.codegen_data())
         assert not isinstance(reason, sw.UncompensatedCrossingReason)

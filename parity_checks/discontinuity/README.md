@@ -627,11 +627,8 @@ still shows the rest.
 | #2091 | lost whole windows of a periodic condition on a counter clock | `periodic_clock` |
 | #2092, #2093 | refused columns at a joint crossing that move neither, or returned those of one order at a tie | `joint_pair`, `state_event_tie`, `state_time_and` |
 
-Three things the cases show are not failures by the contract, and stay:
+Two things the cases show are not failures by the contract, and stay:
 
-* **#2096**: an event assignment's columns come from a central difference of its
-  value, so `X = xr` gives dX/dxr about 4.4e-11 off at every rtol, 44 times its
-  tolerance at rtol 1e-12 (`surface_event`).
 * At `log(X)`'s own surface a run with columns refuses, as it owes, but on some
   step sequences CVODES gives out just before the surface, and the refusal names
   the solver's stop (`log_surface`, in the flip table).

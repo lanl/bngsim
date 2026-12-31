@@ -46,6 +46,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace bngsim {
@@ -63,6 +64,9 @@ template <class D> struct DualLane {
     D time;
     std::vector<int> param_ids;    // dual expression of a derived parameter, or -1
     std::vector<int> function_ids; // dual expression of a function, or -1
+    // Dual expressions of the evaluator's others, by its id: compiled when
+    // asked for, -1 where one does not compile (dual_expression_derivative).
+    std::unordered_map<int, int> expression_ids;
 
     // The last evaluation: f's values and derivatives, each species' terms
     // summed in absolute value (the scale a value is rounded on), and each
@@ -385,7 +389,8 @@ bool NetworkModel::dual_moving_(DualShadow &s) {
 // on, and D that lane's dual.
 template <class Lane>
 bool NetworkModel::dual_evaluate_(Lane &s, double t, const double *conc, const double *dconc,
-                                  int seed_param, bool functions_only, bool with_deferred) {
+                                  int seed_param, bool functions_only, bool with_deferred,
+                                  double dt, bool names_move) {
     if (!s.eval) {
         return false;
     }
@@ -411,12 +416,14 @@ bool NetworkModel::dual_evaluate_(Lane &s, double t, const double *conc, const d
         }
     }
     // A species name an expression reads is the Species slot the interpreter
-    // binds, which compute_derivs does not move: a constant here as there.
+    // binds, which compute_derivs does not move: a constant here as there. An
+    // event reads it after the state is written into it (`names_move`).
     for (int i = 0; i < ns; ++i) {
         s.species[static_cast<std::size_t>(i)] =
-            D(impl.species[static_cast<std::size_t>(i)].concentration);
+            names_move ? D::input(conc[i], dconc != nullptr ? dconc[i] : 0.0)
+                       : D(impl.species[static_cast<std::size_t>(i)].concentration);
     }
-    s.time = D(t);
+    s.time = dt != 0.0 ? D::input(t, dt) : D(t);
 
     const bool evaluate_functions_here = impl.has_functions || functions_only;
     std::fill(s.funcs.begin(), s.funcs.end(), D(std::numeric_limits<double>::quiet_NaN()));
@@ -995,6 +1002,71 @@ bool NetworkModel::dual_function_derivatives(double t, const double *conc, const
             tie != DualTie::Value && !dual_same_value(b, v.v, std::max(std::abs(b), std::abs(v.v)));
         out[m] = std::isfinite(v.v) && !jumps ? v.d : std::numeric_limits<double>::quiet_NaN();
     }
+    return true;
+}
+
+bool NetworkModel::dual_expression_derivative(int expr_id, double t, const double *conc,
+                                              DualDirection along, int idx0, double *value,
+                                              double *derivative) {
+    DualShadow *s = dual_shadow_();
+    if (!s->eval || expr_id < 0) {
+        return false;
+    }
+    const auto ns = static_cast<std::size_t>(n_species());
+    std::vector<double> dconc(ns, 0.0);
+    if (along == DualDirection::Species) {
+        dconc.at(static_cast<std::size_t>(idx0)) = 1.0;
+    }
+    const int seed_param = along == DualDirection::Parameter ? idx0 : -1;
+    const double dt = along == DualDirection::Time ? 1.0 : 0.0;
+
+    // On one lane: the functions, then the expression that reads them.
+    const auto evaluate_on = [&](auto &lane, Dual &out) {
+        auto [it, fresh] = lane.expression_ids.try_emplace(expr_id, -1);
+        if (fresh) {
+            try {
+                it->second =
+                    lane.eval->compile_preprocessed(impl_->evaluator->preprocessed_expr(expr_id));
+            } catch (const std::exception &) {
+                // A name the dual evaluator does not hold: it stays -1.
+            }
+        }
+        if (it->second < 0 || !dual_evaluate_(lane, t, conc, dconc.data(), seed_param, true, true,
+                                              dt, /*names_move=*/true)) {
+            return false;
+        }
+        for (const auto &sp : impl_->species) {
+            if (sp.volume_param_idx0 >= 0 &&
+                lane.params[static_cast<std::size_t>(sp.volume_param_idx0)].d != 0.0) {
+                return false;
+            }
+        }
+        const auto val = lane.eval->evaluate(it->second);
+        out = Dual(val.v, val.d);
+        return true;
+    };
+
+    Dual out;
+    bool tied = false;
+    const bool ok = with_tie(DualTie::Value, &tied, [&] {
+        DualContext &ctx = dual_context();
+        const std::uint64_t notes_before = ctx.lead_notes;
+        if (!evaluate_on(static_cast<DualLane<Dual> &>(*s), out)) {
+            return false;
+        }
+        // Again on LeadDuals where a leading term begins, as
+        // dual_evaluate_seeded_ does.
+        if (ctx.lead_notes != notes_before) {
+            ctx.tied = false;
+            return dual_lead_lane_(*s) && evaluate_on(*s->lead, out);
+        }
+        return true;
+    });
+    if (!ok || tied || !std::isfinite(out.v) || !std::isfinite(out.d)) {
+        return false;
+    }
+    *value = out.v;
+    *derivative = out.d;
     return true;
 }
 
