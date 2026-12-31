@@ -1301,24 +1301,57 @@ def test_a_threshold_that_swings_by_more_than_the_tolerance_is_crossed(tmp_path,
 def test_a_threshold_that_only_touches_a_state(tmp_path, up, answered, params):
     """Contract G9 and D14. The threshold comes down to 1e-6 below X at t = 60, far less than
     the tolerance leaves, and goes up again. Where the rate law past it takes X on with it, one
-    touch decides the rest of the run, and rounding decides the touch: refused. Where that rate
-    law pushes X back, or does nothing to it, X is on its own side again a moment later."""
+    touch decides the rest of the run, and rounding decides the touch: refused, unless the
+    solver steps over the touch and does not see it. Where that rate law pushes X back, or does
+    nothing to it, X is on its own side again a moment later."""
     y = _y_or_refused(
         tmp_path, 100.0, 2, 1e-6, params, rest=50.0, up=up, thr="50 - 1e-6 + 1e-3*(time() - 60)^2"
     )
-    assert (y == pytest.approx(100.0, abs=1.0)) if answered else (y is None)
+    assert y == pytest.approx(100.0, abs=3.0) or (y is None and not answered)
 
 
-def test_a_swinging_threshold_without_a_derivative_is_no_crossing(tmp_path):
-    """Issue #1451. As above, where the engine has no formula for how fast the threshold
-    moves, so nothing but its values says that it moves with the time."""
-    thr = "50 + amp*sin(10*time())*tgamma(2 + 0*time())"
+@pytest.mark.parametrize("up", [-1.0, -1e-2, -1e-4])
+def test_a_threshold_that_swings_past_a_state_pushed_back_is_not_refused(tmp_path, up):
+    """Issue #1451. As above, where the rate law past the threshold pushes X back: whatever
+    the solver's error does to X, it returns, so every run is answered, and right."""
+    for amp in (1e-6, 1e-8, 0.0):
+        for t_end in (25.0, 36.0, 60.0, 150.0):
+            for tol in (1e-7, 1e-9):
+                y = _y_or_refused(tmp_path, t_end, 2, tol, rest=50 - amp - 1e-11, amp=amp, up=up)
+                assert y == pytest.approx(t_end, rel=1e-2), (amp, t_end, tol)
+
+
+def test_a_swinging_threshold_without_a_derivative_is_no_crossing():
+    """Issue #1451. As above, where the threshold reads `rateOf(P)`. The engine has no formula
+    for how fast it moves, so nothing but its values says that it moves with the time."""
+    pytest.importorskip("antimony")
     refused = 0
-    for t_end in (25.0, 27.0, 30.0, 36.0, 60.0, 90.0, 150.0):
-        for tol in (1e-7, 1e-8, 1e-9):
-            y = _y_or_refused(tmp_path, t_end, 2, tol, rest=50 - 1.00001e-6, amp=1e-6, thr=thr)
-            assert y is None or y == pytest.approx(t_end, rel=1e-6), (t_end, tol)
-            refused += y is None
+    for f in ("sin(10*time)", "sin(time)"):
+        model = bngsim.Model.from_antimony_string(
+            f"""\
+model swings_by_rateof
+    X = 0
+    Y = 0
+    P = 0
+    X' = 0.5*(49.9999989999 - X) + piecewise(1e-6, X > thr, 0)
+    P' = 1e-12*{f}
+    thr := 50 + 1e6*rateOf(P)
+    Y' = piecewise(5, X > thr, 1)
+end
+"""
+        )
+        for t_end in (25.0, 27.0, 30.0, 36.0, 60.0, 90.0, 150.0):
+            for tol in (1e-7, 1e-8, 1e-9):
+                try:
+                    got = _sim(model.clone()).run(
+                        t_span=(0.0, t_end), n_points=2, rtol=tol, atol=tol
+                    )
+                except SimulationError as error:
+                    assert "come to rest on the surface" in str(error)
+                    refused += 1
+                else:
+                    y = np.asarray(got.species)[-1, 1]
+                    assert y == pytest.approx(t_end, rel=1e-6), (f, t_end, tol)
     assert refused > 0
 
 

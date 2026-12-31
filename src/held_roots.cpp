@@ -813,7 +813,8 @@ class RestOnSurface {
         return speed(f) * now > 0.0; // NaN is not
     }
 
-    // Whether the surface moves with the time, whatever the state does.
+    // Whether the surface moves with the time, whatever the state does, or may: one that reads
+    // `rateOf(S)` has no formula to say so.
     bool moves_by_itself() const {
         return !root_->grad_complete || roots_->roots[static_cast<std::size_t>(r_)].gt_id >= 0;
     }
@@ -835,9 +836,9 @@ class RestOnSurface {
     }
 
     // The side of the surface on which the state first comes further from it than the band, on the
-    // branches held: the sign of the residual there, or 0 where it does not come out in the time
-    // left. The state goes on at its present speed, for as long as its flow there still points the
-    // same way. After that the flow has died away, and the state is taken to stay where it is.
+    // branches held: the sign of the residual there, or 0 where it does not come out over the
+    // horizon. The state goes on at its present speed, for as long as its flow there still points
+    // the same way. After that the flow has died away, and the state is taken to stay where it is.
     int way_out(double speed) {
         const double own = speed_of(f_own_, 0.0);
         std::vector<double> x(n_), f(n_);
