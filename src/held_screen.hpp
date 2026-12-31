@@ -145,7 +145,9 @@ class CvodeSimulator::Impl::HeldStepScreen {
     // Whether `g` is within the rounding of function `j` from `t_a` to `t_b` on the last step.
     bool on_it_from(double t_a, double t_b, int j, double g);
     // Whether function `j` changes sign at `t` without coming down to zero before it.
-    bool leaps(int j, double t_from, double t, double root_tol);
+    bool leaps(int j, int direction, double t_from, double t, double root_tol);
+    // Whether it does so the way its slope along the flow says.
+    bool goes_with_its_slope(int j, int direction, double t);
     // The same, read off the surface at `t`, where the way to it is all rounding.
     bool leaps_beside(int j, double t);
     // Whether function `j` is off zero at `t`, and by not much more than its rounding.

@@ -213,19 +213,22 @@ void CvodeSimulator::Impl::HeldStepScreen::add(int j, double t, int direction, b
 // large (`tan(Y)`), and on the way to a jump as large as it was (`atan(1/Y)`). It is read far
 // enough before `t` for its value to be more than rounding. One that reads the very same further
 // back is on a tread of its rounding, as `(B + 2e6) - (thr + 2e6)` is, and says nothing yet.
-bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, double t_from, double t, double root_tol) {
+bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, int direction, double t_from, double t,
+                                                 double root_tol) {
     const auto uj = static_cast<std::size_t>(j);
     const auto size_at = [&](double at) {
         return eval_at(at) ? std::fabs(g_tmp_[uj]) : std::numeric_limits<double>::quiet_NaN();
     };
     const double least =
         std::max(root_tol, 4.0 * std::numeric_limits<double>::epsilon() * std::fabs(t));
+    bool any_read = false;
     for (double before = 8.0 * least; t - 2.0 * before >= t_from; before *= 4.0) {
         const double size = size_at(t - before);
         if (!std::isfinite(size))
             return false;
         if (size >= HeldRootRuntime::kAtAPole)
             return true;
+        any_read = true;
         const double rounding = rounding_of(j, t - before);
         if (size == 0.0 || size <= 8.0 * rounding)
             continue;
@@ -236,9 +239,33 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, double t_from, double t,
     // The run started on the pole, or too near it to read the way there.
     if (size_at(t_from) >= HeldRootRuntime::kAtAPole)
         return true;
-    // Or the way there is flat, or too short to read: another root, or an event, was just before
-    // `t`.
-    return leaps_beside(j, t);
+    // The way there is flat, or it is too short to read: another root, or an event, was just before
+    // `t`. A function with a zero there changes sign the way its slope along the flow says.
+    return (any_read || !goes_with_its_slope(j, direction, t)) && leaps_beside(j, t);
+}
+
+// Whether the change of function `j` at `t`, up or down by `direction`, is the way its gradient
+// and the flow have it go. Across a pole or a jump it is the other way, or the gradient is 0 or
+// not a number.
+bool CvodeSimulator::Impl::HeldStepScreen::goes_with_its_slope(int j, int direction, double t) {
+    int surface = -1, boundary = 0;
+    roots_.decode_cvode_slot(j, surface, boundary);
+    const double *at = state_at(t);
+    if (surface < 0 || at == nullptr)
+        return false;
+    const std::vector<double> x(at, at + n_);
+    if (sens_ != nullptr)
+        impl_.restore_nominal_params(*sens_);
+    std::vector<int> species;
+    std::vector<double> gx;
+    double slope = 0.0;
+    held_eval_root_grad(impl_.model, &roots_, surface, t, x.data(), species, gx, slope);
+    if (CVodeGetDky(solver_.mem, static_cast<sunrealtype>(t), 1, dky_) != CV_SUCCESS)
+        return false;
+    const double *flow = N_VGetArrayPointer(dky_);
+    for (std::size_t k = 0; k < species.size(); ++k)
+        slope += gx[k] * flow[species[k]];
+    return slope * direction > 0.0; // NaN is not
 }
 
 bool CvodeSimulator::Impl::HeldStepScreen::near_rounding(int j, double t) {
@@ -298,7 +325,7 @@ void CvodeSimulator::Impl::HeldStepScreen::mark_leaps(std::vector<RootHit> &hits
         const int j = entry.cvode_offset + (hit.boundary > 0 ? 1 : 0);
         // One that rounding had over the surface at the start has no way there to read.
         hit.leaps = hit.parked_exit ? near_rounding(j, t) && leaps_beside(j, t)
-                                    : leaps(j, t_from, t, root_tol);
+                                    : leaps(j, hit.direction, t_from, t, root_tol);
     }
 }
 
