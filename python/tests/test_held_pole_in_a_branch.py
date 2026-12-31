@@ -57,8 +57,6 @@ def refusal(m: bngsim.Model, t_end: float = 3.0, **kw) -> tuple[float, str]:
         f"piecewise({LAW}, k == 10, 0)",
         f"piecewise({LAW}, k, 0)",
         f"piecewise({LAW}, floor(time) < 9, 0)",
-        f"max({LAW}, -1e9)",
-        f"max({LAW}, -1e9)*piecewise(1, time < 50, 2)",
         f"{LAW}*abs(X - 3)/(3 - X)",
         "piecewise(k*X, time < 100, 0)/(1 + X)",
     ],
@@ -68,6 +66,26 @@ def test_the_branch_a_run_is_on_is_refused_at_its_pole(rate, codegen):
     at, text = refusal(model(f"{rate} - s"), codegen=codegen)
     assert at == pytest.approx(T_STAR, abs=2e-3)
     assert "1+X" in text and "'R1'" in text
+
+
+@pytest.mark.parametrize("tol", [1e-6, 1e-8, 1e-10])
+@pytest.mark.parametrize("cap", ["1e2", "1e4", "1e9", "1e12"])
+@pytest.mark.parametrize("rest", ["", "*piecewise(1, time < 50, 2)"])
+def test_a_capped_law_does_not_carry_the_run_past_its_pole(cap, rest, tol):
+    """The cap's own condition has the pole too, so either check may be the one that stops the run:
+    the one of the rate law, or the one of a state that rests at a pole of a condition (#2540).
+    With a cap of 1e2 the run went on, and X(3) read 30.67."""
+    s = simulator(model(f"max({LAW}, -{cap}){rest} - s"))
+    with pytest.raises(bngsim.SimulationError) as info:
+        s.run(t_span=(0.0, 3.0), n_points=2, rtol=tol, atol=tol / 100)
+    text = str(info.value)
+    if info.value.code == "solver.pole_crossed" or "at a pole or a jump" in text:
+        assert "/(1+X)" in text
+        assert float(re.search(r"t=([-+0-9.eE]+)", text).group(1)) == pytest.approx(
+            T_STAR, abs=0.02
+        )
+    else:
+        assert info.value.code in ("solver.convergence_failure", "solver.chattering"), text
 
 
 def test_a_run_with_sensitivities_stops_there_too():

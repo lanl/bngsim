@@ -1193,6 +1193,29 @@ names the model's own condition in its place. Every flip of a slot that a rate r
 the solver again, and the watch reads the parameters again with it. A denominator that has an
 `if` or a `max` in it does not jump between two crossings, so it is watched too.
 
+## A condition that changes sign at a pole (#2540)
+
+`tan(Y) > 0` and `1/(Y - 7) > thr` change sign where what they compare goes through
+infinity, and `atan(1/Y) > 0` where it jumps. There is no zero to stand on, and the
+residual's gradient does not say which way the state goes: `tan` rises on both
+sides of the pole it falls across. So the screen reads the residual twice more on the
+way to each crossing it finds (`HeldStepScreen::mark_leaps`). At a zero it gets smaller
+on the way. At a pole or a jump it does not, and the crossing is a *leap*: its slots
+take the side the residual is read on just past it, and are not classified from the
+flows (G9). Where the flow there leads back, the run crosses again, and
+the guard against crossings that never end refuses it. A run with sensitivity
+columns is refused at a leap that a rate law reads. So is any run whose state only
+settles at the pole, as Y at `m` in `1/(Y - m) < 0`: rounding takes it over, and the
+flow, which is what is asked, does not (`RestOnSurface::rests_at_a_leap`).
+Within rounding of the pole the way there is all noise, and the residual is read with
+the state moved off the surface instead (`HeldStepScreen::leaps_beside`).
+Where another crossing, or an event, came just before, there is no way there to read. The
+crossing is then read off the surface too, but only if the residual's slope along the flow
+goes against its change of sign: two ordinary thresholds may be as close together.
+
+A residual that is infinite reads as 1e150 with the same sign, so a step or a row that
+ends on the pole itself does not stop the search.
+
 ## Conditions on the time (#2057)
 
 A condition such as `sin(time()^2) > 0` reads no state, and the planner cannot

@@ -96,6 +96,10 @@ class CvodeSimulator::Impl::HeldStepScreen {
     void add_coincident(std::vector<RootHit> &hits, const Found &screened, double t_root,
                         double t_b, double root_tol);
 
+    // Marks those of `hits`, at `t` on the last step, whose residual changes sign with no zero
+    // (RootHit::leaps). The step was screened from `t_from`.
+    void mark_leaps(std::vector<RootHit> &hits, double t_from, double t, double root_tol);
+
     // The state at `t` on the last step; null where CVODES' interpolant does not reach. It
     // is good until the next call of any of these.
     const double *state_at(double t);
@@ -138,6 +142,16 @@ class CvodeSimulator::Impl::HeldStepScreen {
     // that a change of its sign is no crossing: a state at rest there goes from the last double
     // before the surface to the first past it and back for as long as the run lasts.
     bool stood_on(int j);
+    // Whether `g` is within the rounding of function `j` from `t_a` to `t_b` on the last step.
+    bool on_it_from(double t_a, double t_b, int j, double g);
+    // Whether function `j` changes sign at `t` without coming down to zero before it.
+    bool leaps(int j, int direction, double t_from, double t, double root_tol);
+    // Whether it does so the way its slope along the flow says.
+    bool goes_with_its_slope(int j, int direction, double t);
+    // The same, read off the surface at `t`, where the way to it is all rounding.
+    bool leaps_beside(int j, double t);
+    // Whether function `j` is off zero at `t`, and by not much more than its rounding.
+    bool near_rounding(int j, double t);
     // How far from zero function `j` is there at the most, at `t` on the last step (0: any
     // distance tells).
     double rounding_of(int j, double t);

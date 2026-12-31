@@ -206,12 +206,19 @@ struct HeldRootRuntime {
         read_all(model, t, gout);
     }
 
+    // What a root function reads where the state is on a pole of it, `1/(Y - 7)` at Y = 7: a number
+    // of the same sign, so that the search goes on past it. NaN stays NaN.
+    static constexpr double kAtAPole = 1e150;
+    static double short_of_infinity(double g) {
+        return std::isinf(g) ? std::copysign(kAtAPole, g) : g;
+    }
+
     // The root functions' values with what they read up to date at `t`.
     void read_all(NetworkModel &model, double t, double *gout) const {
         auto &eval = model.evaluator();
         for (std::size_t r = 0; r < roots.size(); ++r) {
             const RootEntry &re = roots[r];
-            const double u = eval.evaluate(re.residual_id) - re.lift;
+            const double u = short_of_infinity(eval.evaluate(re.residual_id) - re.lift);
             if (re.n_cvode_slots == 1) {
                 gout[re.cvode_offset] = u;
             } else {
@@ -223,8 +230,9 @@ struct HeldRootRuntime {
         // call.
         const bool slid = any_slid_trigger();
         for (const EventRootEntry &er : event_roots)
-            gout[er.cvode_slot] = !slid && is_its_residual(er) ? eval.evaluate(er.residual_id)
-                                                               : event_value(er, model, t);
+            gout[er.cvode_slot] =
+                short_of_infinity(!slid && is_its_residual(er) ? eval.evaluate(er.residual_id)
+                                                               : event_value(er, model, t));
         if (!slid && any_beside_a_surface())
             keep_on_sides(model, gout);
     }
@@ -487,7 +495,8 @@ bool held_side_is_settled(int side, double speed_own, double speed_far, double s
                           double horizon);
 void held_check_rest(const HeldSolver &solver, const HeldRootRuntime *roots,
                      std::vector<double> &branches, std::vector<char> &rest_arrived, double t,
-                     double t_prev, double t_end, const double *x, bool from_root);
+                     double t_prev, double t_end, const double *x, bool from_root,
+                     const std::vector<RootHit> &hits);
 [[noreturn]] void held_throw_slide(double t, const std::vector<int> &slots);
 // "branch slot 1, branch slot 4": the switches a refusal names, which Python then names as written.
 std::string held_slots_text(const std::vector<int> &slots);

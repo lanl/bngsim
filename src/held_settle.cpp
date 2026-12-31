@@ -96,7 +96,7 @@ class RootSettler {
                 RootSettleInfo *info, const std::vector<double> *u_arrived)
         : integ_(integ), host_(host), slides_(host.slides()), plan_(plan), t_(t), x_(x),
           info_(info), n_roots_(plan.roots.size()), move_(integ, host, t, x),
-          taken_(n_roots_, false), flipped_before_(u_arrived != nullptr) {
+          leapt_(n_roots_, false), taken_(n_roots_, false), flipped_before_(u_arrived != nullptr) {
         host_.eval_roots(t_, x_, u_now_);
         u_read_ = u_arrived != nullptr ? *u_arrived : u_now_;
         if (info_ != nullptr)
@@ -199,6 +199,13 @@ class RootSettler {
                 info_->moved_off.push_back(hit.surface);
             return;
         }
+        // At a pole or a jump of its own the residual has no zero to stand on, and its gradient
+        // does not say which way it goes: `tan(Y)` rises on both sides of the pole it falls across.
+        // The state is past it, on the side it is read on (sweep_others).
+        if (hit.leaps) {
+            leapt_[r] = true;
+            return;
+        }
         taken_[r] = true;
         SurfaceTask task;
         task.surface = hit.surface;
@@ -272,8 +279,9 @@ class RootSettler {
         // One another's flip moved onto a surface may stand beside it by the rounding of the
         // instant's place, where the flow takes it across; one that stands still is on the side
         // it is read on.
+        // Beside a pole, where the residual moves without bound, everything is within the band.
         const bool onto =
-            move_.moved(r, u_read_[ur], u) &&
+            !leapt_[ur] && move_.moved(r, u_read_[ur], u) &&
             (exact || (nearest_surface(root(r), u, boundary) && move_.speed(r) > 0.0 &&
                        std::fabs(u - boundary) <= move_.band(r, u, boundary)));
         u_read_[ur] = u;
@@ -386,6 +394,7 @@ class RootSettler {
     ResidualMove move_;
     std::vector<double> u_now_;  // each surface's residual now
     std::vector<double> u_read_; // and where its side was last read
+    std::vector<bool> leapt_;    // the surfaces crossed at a pole or a jump of the residual
     std::vector<bool> taken_;    // the surfaces in `tasks_`, or classified already
     const bool flipped_before_;  // scheduled flips were made before this
     std::vector<SurfaceTask> tasks_;

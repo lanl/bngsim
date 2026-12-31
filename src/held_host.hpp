@@ -167,8 +167,8 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
     bool lifted(int r) const override {
         return roots_->roots[static_cast<std::size_t>(r)].lift != 0.0;
     }
-    void check_rest(double t, double t_prev, double t_end, const double *x,
-                    bool from_root) override;
+    void check_rest(double t, double t_prev, double t_end, const double *x, bool from_root,
+                    const std::vector<RootHit> &hits) override;
     // Has a state at rest on a surface go on, on the branch it is on: a solve for a steady state
     // looks for one (issue #2058).
     void take_rest() { takes_rest_ = true; }

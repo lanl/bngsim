@@ -37,7 +37,7 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
         if (!crossed.empty()) {
             host.check_departing_refusals(t, integ.state(), crossed);
             if (stop == nullptr)
-                host.check_rest(t, t_prev_row, t_last, integ.state(), true);
+                host.check_rest(t, t_prev_row, t_last, integ.state(), true, crossed);
             may_go_on = stop == nullptr && t < t_last && integ.flows_ahead(ahead);
         }
         // Not only the slots the right-hand side reads: a flip of one the outputs read moves the

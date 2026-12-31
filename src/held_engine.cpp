@@ -171,7 +171,7 @@ void Loop::go_by_crossings(double tout) {
     host.lift_surfaces(t, integ.state());
     unless_closing_in(t, [&] {
         host.check_rest(t, t_prev_row, ended_at.value_or(t_last), integ.state(),
-                        /*from_root=*/false);
+                        /*from_root=*/false, {});
     });
     t_prev_row = t;
 }

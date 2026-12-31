@@ -419,9 +419,10 @@ class Host {
     // Checks #1548's rest refusal at (t, x) over horizon [t_prev, t_end]:
     // refuses a jump switch whose state came to rest within tolerance of its
     // surface without crossing (contract G9). When `from_root` is true, a root
-    // arrived from off-surface onto g == 0 is also checked.
-    virtual void check_rest(double t, double t_prev, double t_end, const double *x,
-                            bool from_root) = 0;
+    // arrived from off-surface onto g == 0 is also checked. `hits` are the crossings the run
+    // stands on: one at a pole or a jump of its residual is asked only whether the flow made it.
+    virtual void check_rest(double t, double t_prev, double t_end, const double *x, bool from_root,
+                            const std::vector<RootHit> &hits) = 0;
 
     // The run's tolerance on the residual of surface `r` at `x`, whose gradient is `gx` by
     // `species`: 0 where the run has none.

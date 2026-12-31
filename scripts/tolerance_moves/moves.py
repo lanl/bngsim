@@ -62,6 +62,7 @@ EXCLUDE_FILES = ("python/tests/test_tolerance_table_ratchet.py",)
 # the far limits its row names (0, 1 or large), and around any margin its row
 # claimed. A new constant needs its list here.
 VALUES: dict[str, list] = {
+    "kAtAPole": [1, 1e10, 1e50, 1e100, 1e200, 1e300],
     "kFarStartScales": [0, 1e20, 5e24, 1e25, 5e25, 1.5e26, 2e26, 1e30, 1e300],
     "kFarStartFloor": [0, 1e3, 1e5, 1e7, 1e12, 1e20, 1e25, 1e300],
     "kInBandScales": [0, 1e-12, 1e-10, 3e-10, 1e-6, 2e-6, 1e-3, 100],

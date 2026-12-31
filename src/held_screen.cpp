@@ -184,7 +184,14 @@ bool CvodeSimulator::Impl::HeldStepScreen::stood_on(int j) {
     double furthest = 0.0;
     for (int p = 0; p <= last_; ++p)
         furthest = std::max(furthest, std::fabs(g_at(p, j)));
-    return furthest <= rounding_of(j, t_b_);
+    return on_it_from(t_a_, t_b_, j, furthest);
+}
+
+// Beside a pole of the residual its rounding is without bound, and a stretch often ends at one: a
+// state that rests on the surface is on it to the rounding of every point of the stretch.
+bool CvodeSimulator::Impl::HeldStepScreen::on_it_from(double t_a, double t_b, int j, double g) {
+    return g <= rounding_of(j, t_b) && g <= rounding_of(j, t_a) &&
+           g <= rounding_of(j, 0.5 * (t_a + t_b));
 }
 
 // Function `j` crosses at `t`, or just after the start of the stretch where the bracket
@@ -199,6 +206,127 @@ void CvodeSimulator::Impl::HeldStepScreen::add(int j, double t, int direction, b
     hit.parked_exit = hit.surface >= 0 && hit.boundary == 0 && (parked_exit || g_at(0, j) == 0.0);
     if (hit.event_idx >= 0 || (hit.surface >= 0 && !stood_on(j)))
         found_.push_back({t, hit});
+}
+
+// On the way to a zero a function is about half as large at each halving of the time left, and at
+// least somewhat smaller however flat or steep the zero is. On the way to a pole it is twice as
+// large (`tan(Y)`), and on the way to a jump as large as it was (`atan(1/Y)`). It is read far
+// enough before `t` for its value to be more than rounding. One that reads the very same further
+// back is on a tread of its rounding, as `(B + 2e6) - (thr + 2e6)` is, and says nothing yet.
+bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, int direction, double t_from, double t,
+                                                 double root_tol) {
+    const auto uj = static_cast<std::size_t>(j);
+    const auto size_at = [&](double at) {
+        return eval_at(at) ? std::fabs(g_tmp_[uj]) : std::numeric_limits<double>::quiet_NaN();
+    };
+    const double least =
+        std::max(root_tol, 4.0 * std::numeric_limits<double>::epsilon() * std::fabs(t));
+    bool any_read = false;
+    for (double before = 8.0 * least; t - 2.0 * before >= t_from; before *= 4.0) {
+        const double size = size_at(t - before);
+        if (!std::isfinite(size))
+            return false;
+        if (size >= HeldRootRuntime::kAtAPole)
+            return true;
+        any_read = true;
+        const double rounding = rounding_of(j, t - before);
+        if (size == 0.0 || size <= 8.0 * rounding)
+            continue;
+        const double size_before = size_at(t - 2.0 * before);
+        if (size != size_before)
+            return size > 0.9 * size_before; // NaN is not
+    }
+    // The run started on the pole, or too near it to read the way there.
+    if (size_at(t_from) >= HeldRootRuntime::kAtAPole)
+        return true;
+    // The way there is flat, or it is too short to read: another root, or an event, was just before
+    // `t`. A function with a zero there changes sign the way its slope along the flow says.
+    return (any_read || !goes_with_its_slope(j, direction, t)) && leaps_beside(j, t);
+}
+
+// Whether the change of function `j` at `t`, up or down by `direction`, is the way its gradient
+// and the flow have it go. Across a pole or a jump it is the other way, or the gradient is 0 or
+// not a number.
+bool CvodeSimulator::Impl::HeldStepScreen::goes_with_its_slope(int j, int direction, double t) {
+    int surface = -1, boundary = 0;
+    roots_.decode_cvode_slot(j, surface, boundary);
+    const double *at = state_at(t);
+    if (surface < 0 || at == nullptr)
+        return false;
+    const std::vector<double> x(at, at + n_);
+    if (sens_ != nullptr)
+        impl_.restore_nominal_params(*sens_);
+    std::vector<int> species;
+    std::vector<double> gx;
+    double slope = 0.0;
+    held_eval_root_grad(impl_.model, &roots_, surface, t, x.data(), species, gx, slope);
+    if (CVodeGetDky(solver_.mem, static_cast<sunrealtype>(t), 1, dky_) != CV_SUCCESS)
+        return false;
+    const double *flow = N_VGetArrayPointer(dky_);
+    for (std::size_t k = 0; k < species.size(); ++k)
+        slope += gx[k] * flow[species[k]];
+    return slope * direction > 0.0; // NaN is not
+}
+
+bool CvodeSimulator::Impl::HeldStepScreen::near_rounding(int j, double t) {
+    if (!eval_at(t))
+        return false;
+    const double size = std::fabs(g_tmp_[static_cast<std::size_t>(j)]);
+    return size > 0.0 && size <= 8.0 * rounding_of(j, t);
+}
+
+// A state that settles at `m` is within a few doubles of it for steps on end, and what `1/(Y - m)`
+// reads on them is rounding. So the state and the time are moved off the surface instead, by more
+// than rounding, and on until the function reads another value. Off a zero that one is larger, off
+// the tread of a rounded function too; off a pole or a jump it is smaller, or without bound:
+// `exp(1/(Y - m)) - 2` is -2 for some way below `m`, and past `m` it is infinite.
+bool CvodeSimulator::Impl::HeldStepScreen::leaps_beside(int j, double t) {
+    int surface = -1, boundary = 0;
+    roots_.decode_cvode_slot(j, surface, boundary);
+    const double *at = state_at(t);
+    if (surface < 0 || at == nullptr)
+        return false;
+    const std::vector<double> x(at, at + n_);
+    if (sens_ != nullptr)
+        impl_.restore_nominal_params(*sens_);
+    std::vector<int> species;
+    std::vector<double> gx;
+    double gt = 0.0;
+    held_eval_root_grad(impl_.model, &roots_, surface, t, x.data(), species, gx, gt);
+    const held::Tolerances tol = solver_.tolerances();
+    const auto size_off = [&](double times) {
+        std::vector<double> off = x;
+        for (std::size_t k = 0; k < species.size(); ++k) {
+            const auto i = static_cast<std::size_t>(species[k]);
+            const double by =
+                std::max(std::ldexp(std::fabs(x[i]), -44), std::ldexp(tol.at(i, x[i]), -10));
+            off[i] += (gx[k] < 0.0 ? -times : times) * by;
+        }
+        eval(t + (gt < 0.0 ? -times : times) * std::ldexp(std::fabs(t), -44), off.data(), g_tmp_);
+        return std::fabs(g_tmp_[static_cast<std::size_t>(j)]);
+    };
+    for (int doublings = 0; doublings < 44; doublings += 4) { // to a sixteenth of the state
+        const double size = size_off(std::ldexp(1.0, doublings));
+        if (size >= HeldRootRuntime::kAtAPole)
+            return true;
+        const double size_further = size_off(std::ldexp(1.0, doublings + 1));
+        if (size != size_further)
+            return size_further > 0.0 && size > 0.9 * size_further;
+    }
+    return false;
+}
+
+void CvodeSimulator::Impl::HeldStepScreen::mark_leaps(std::vector<RootHit> &hits, double t_from,
+                                                      double t, double root_tol) {
+    for (RootHit &hit : hits) {
+        if (hit.surface < 0 || hit.grazing_near_miss || roots_.slid_along(hit.surface))
+            continue;
+        const auto &entry = roots_.roots[static_cast<std::size_t>(hit.surface)];
+        const int j = entry.cvode_offset + (hit.boundary > 0 ? 1 : 0);
+        // One that rounding had over the surface at the start has no way there to read.
+        hit.leaps = hit.parked_exit ? near_rounding(j, t) && leaps_beside(j, t)
+                                    : leaps(j, hit.direction, t_from, t, root_tol);
+    }
 }
 
 void CvodeSimulator::Impl::HeldStepScreen::expect(double crossings) {
@@ -522,11 +650,11 @@ std::vector<RootHit> CvodeSimulator::Impl::HeldStepScreen::cvodes_roots(double t
     std::vector<RootHit> hits;
     const auto stood_on_it = [&](int j) {
         const auto uj = static_cast<std::size_t>(j);
-        const double rounding = rounding_of(j, t_end);
-        if (!(std::fabs(g_start_[uj]) <= rounding && std::fabs(g_end_[uj]) <= rounding))
+        const double ends = std::max(std::fabs(g_start_[uj]), std::fabs(g_end_[uj]));
+        if (!(ends <= rounding_of(j, t_end)))
             return false;
         eval(t_end, x_end, g_tmp_);
-        return std::fabs(g_tmp_[uj]) <= rounding;
+        return on_it_from(t_a_, t_end, j, std::max(ends, std::fabs(g_tmp_[uj])));
     };
     for (int j = 0; j < m_; ++j) {
         const int dir = rootsfound_[static_cast<std::size_t>(j)];

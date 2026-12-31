@@ -5,12 +5,16 @@
 #include "held_roots.hpp"
 #include "held_surfaces.hpp"
 
+#include "bngsim/types.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <set>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -48,7 +52,7 @@ void ColumnsBatch::apply() {
         return;
     }
     if (!scheduled && crossed)
-        host.check_rest(at.t, loop.t_prev_row, loop.t_last, integ.state(), true);
+        host.check_rest(at.t, loop.t_prev_row, loop.t_last, integ.state(), true, switch_hits);
     flip_scheduled();
     settle();
     check_coupled_crossings();
@@ -95,6 +99,8 @@ void ColumnsBatch::find_crossing_speeds() {
     for (const RootHit &h : switch_hits) {
         if (h.surface >= host.n_roots() || crossings.count(h.surface) > 0)
             continue;
+        if (h.leaps)
+            refuse_a_leap(h.surface);
         RootTauInfo speed = compute_root_tau(integ, host, plan, h.surface, h.grazing_near_miss, at);
         if (!h.grazing_near_miss) {
             crossed = true;
@@ -107,6 +113,22 @@ void ColumnsBatch::find_crossing_speeds() {
             add_no_tau(speed);
         crossings.emplace(h.surface, std::move(speed));
     }
+}
+
+// How a parameter moves the instant is read off the residual's gradient, which at a pole or a jump
+// of the residual is not that of the surface.
+void ColumnsBatch::refuse_a_leap(int surface) const {
+    const HeldRoot &root = plan.roots[static_cast<std::size_t>(surface)];
+    if (std::none_of(root.slots.begin(), root.slots.end(),
+                     [](const HeldRootSlot &sl) { return sl.in_rhs; }))
+        return;
+    std::ostringstream msg;
+    msg << "Forward sensitivity: at t = " << std::setprecision(17) << at.t
+        << " a rate-law condition changes sign at a pole or a jump of what it compares (residual '"
+        << root.residual_expr
+        << "'), not at a zero. bngsim has no derivative of the instant there. Drop sensitivities "
+           "for this run, or write the condition without the pole, as `Y > 7` for `1/(Y - 7) > 0`.";
+    throw SensitivityUnsupported(msg.str());
 }
 
 void ColumnsBatch::flip_scheduled() {
