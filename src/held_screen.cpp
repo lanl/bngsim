@@ -220,16 +220,16 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, double t_from, double t,
     const double least =
         std::max(root_tol, 4.0 * std::numeric_limits<double>::epsilon() * std::fabs(t));
     for (double before = 8.0 * least; t - 2.0 * before >= t_from; before *= 4.0) {
-        const double near = size_at(t - before);
-        if (!std::isfinite(near))
+        const double size = size_at(t - before);
+        if (!std::isfinite(size))
             return false;
-        if (near >= HeldRootRuntime::kAtAPole)
+        if (size >= HeldRootRuntime::kAtAPole)
             return true;
         const double rounding = rounding_of(j, t - before);
-        if (near == 0.0 || near <= 8.0 * rounding)
+        if (size == 0.0 || size <= 8.0 * rounding)
             continue;
-        const double far = size_at(t - 2.0 * before);
-        return std::isfinite(far) && near > 0.9 * far;
+        const double size_before = size_at(t - 2.0 * before);
+        return std::isfinite(size_before) && size > 0.9 * size_before;
     }
     // The run started on the pole, or too near it to read the way there.
     return size_at(t_from) >= HeldRootRuntime::kAtAPole;
