@@ -12,6 +12,7 @@
 #include <cmath>
 #include <functional>
 #include <iomanip>
+#include <limits>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -620,8 +621,9 @@ int held_branch_side(const HeldRoot &root, const std::vector<double> &branches) 
 //     more than one tolerance over the horizon: a slow crossing, not a rest
 //     (issue #1991). Only where the surface stands still in time: one that
 //     moves, as `x > 50 + sin(t)`, may come near the state now and be back
-//     before it gets there. A threshold that is itself a species is not seen to
-//     move: one that swings by less than the tolerance can still mislead this.
+//     before it gets there (settles_on_a_moving_surface follows those). A
+//     threshold that is itself a species is not seen to move: one that swings by
+//     less than the tolerance can still mislead this.
 //
 // An equality has one branch on both sides of its surface, so there any speed on
 // the far branch settles it.
@@ -687,6 +689,8 @@ class RestOnSurface {
         // A state its own side carries off the surface did not get there by that
         // side's flow: rounding put it there, however fast the flow is.
         const int side = held_branch_side(*root_, branches_);
+        if (from_root && side != 0 && moves_by_itself())
+            return settles_on_a_moving_surface(side, speed);
         const bool put_there = from_root && side * g_ <= 0.0 && side * speed > 0.0;
         if (!put_there && std::fabs(speed) * horizon_ > band_)
             return true;
@@ -807,6 +811,53 @@ class RestOnSurface {
         std::vector<double> f(n_);
         derivs(std::min(t_ + dt, t_end_), x.data(), f.data());
         return speed(f) * now > 0.0; // NaN is not
+    }
+
+    // Whether the surface moves with the time, whatever the state does.
+    bool moves_by_itself() const {
+        return !root_->grad_complete || roots_->roots[static_cast<std::size_t>(r_)].gt_id >= 0;
+    }
+
+    // Whether the model says which side the state is on after a crossing of a surface that moves by
+    // itself. Its speed there does not: a threshold that swings by less than the tolerances goes
+    // past the state fast, and comes back (issue #1451). So the state and the surface are followed.
+    // Where the state comes out on the far side, the model takes it over. Where it does not, the
+    // solver's error may have put it across, and what the far side does with it decides: pushed
+    // back, it returns, and so it does if it comes out on its own side and is not carried further
+    // across.
+    bool settles_on_a_moving_surface(int side, double speed) {
+        const int way = side * way_out(speed);
+        if (way < 0)
+            return true;
+        f_far_ = flow(x_, true);
+        const double push = side * (speed_of(f_far_, gt_) - speed) * horizon_;
+        return push > band_ || (way > 0 && push >= -band_);
+    }
+
+    // The side of the surface on which the state first comes further from it than the band, on the
+    // branches held: the sign of the residual there, or 0 where it does not come out in the time
+    // left. The state goes on at its present speed, for as long as its flow there still points the
+    // same way. After that the flow has died away, and the state is taken to stay where it is.
+    int way_out(double speed) {
+        const double own = speed_of(f_own_, 0.0);
+        std::vector<double> x(n_), f(n_);
+        const auto side_after = [&](double s) {
+            for (std::size_t i = 0; i < n_; ++i)
+                x[i] = x_[i] + s * f_own_[i];
+            if (std::fabs(own) * s > 0.25 * band_) {
+                derivs(t_ + s, x.data(), f.data());
+                if (!(speed_of(f, 0.0) * own > 0.0))
+                    std::copy(x_, x_ + n_, x.begin());
+            }
+            const double g = held_eval_root(model_, roots_, r_, t_ + s, x.data());
+            return g > band_ ? 1 : g < -band_ ? -1 : 0;
+        };
+        const double first = std::min(band_ / std::fabs(speed), horizon_ / 16.0) / 4.0;
+        for (double s = std::max(first, std::numeric_limits<double>::epsilon() * horizon_);
+             s < horizon_; s *= 1.5)
+            if (const int way = side_after(s); way != 0)
+                return way;
+        return side_after(horizon_);
     }
 
     void derivs(double t, const double *x, double *f) {

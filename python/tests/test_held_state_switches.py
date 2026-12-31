@@ -1118,11 +1118,18 @@ def test_an_event_that_puts_a_state_on_a_latch_is_answered(condition, end, x0, s
 
 
 def _moving_threshold(
-    tmp_path, *, rest: float, amp: float, fall: float, k: float = 0.5
+    tmp_path,
+    *,
+    rest: float,
+    amp: float = 0.0,
+    fall: float = 0.0,
+    k: float = 0.5,
+    up: float = 1e-6,
+    thr: str = "50 + amp*sin(10*time()) - fall*time()",
 ) -> bngsim.Model:
     """X comes to rest at ``rest`` under a threshold that starts at 50, swings by
-    ``amp`` and falls at ``fall``. Past it X is pushed up, and Y's rate goes from
-    1 to 5."""
+    ``amp`` and falls at ``fall``. Past it ``up`` is added to X's rate, and Y's rate
+    goes from 1 to 5."""
     return _load_net(
         tmp_path,
         f"""\
@@ -1131,11 +1138,11 @@ begin parameters
     2 rest {rest!r}
     3 amp {amp!r}
     4 fall {fall!r}
-    5 up 1e-6
+    5 up {up!r}
     6 fast 5.0
 end parameters
 begin functions
-    1 thr() 50 + amp*sin(10*time()) - fall*time()
+    1 thr() {thr}
     2 fx() k*(rest - Xobs) + if(Xobs > thr(), up, 0)
     3 fy() if(Xobs > thr(), fast, 1)
 end functions
@@ -1177,7 +1184,8 @@ def test_a_step_from_a_false_crossing_does_not_hide_the_real_one(tmp_path, param
     threshold again, and further, from a start just past it. The screen looked for a
     return first and saw none, so the run stayed past the threshold on the rate law from
     before it, and Y came out near a fifth of what it is. Which runs meet this hangs on
-    rounding, so many are tried: each is right or refused."""
+    rounding, so many are tried. The threshold goes on past X by more than the tolerance
+    leaves in each, so each crossing is the model's, and none is refused as a rest."""
     cases = [  # k, distance of the rest from the threshold at t = 0, its speed, tolerance, end
         (0.6878, 0.002541, 3.404e-07, 1.571e-05, 81981),
         (0.2814, 0.004062, 1.412e-05, 3.195e-05, 3481.9),
@@ -1209,11 +1217,7 @@ def test_a_step_from_a_false_crossing_does_not_hide_the_real_one(tmp_path, param
     kw = {} if params is None else {"sensitivity_params": params}
     for k, gap, fall, tol, t_end in cases:
         model = _moving_threshold(tmp_path, rest=50 - gap, amp=0.0, fall=fall, k=k)
-        try:
-            got = _sim(model, **kw).run(t_span=(0.0, t_end), n_points=2, rtol=tol, atol=tol)
-        except SimulationError as refused:
-            assert "come to rest on the surface" in str(refused)
-            continue
+        got = _sim(model, **kw).run(t_span=(0.0, t_end), n_points=2, rtol=tol, atol=tol)
         # X nears its rest as 50*exp(-k*t) and the threshold falls to it.
         lo, hi = 0.0, t_end
         for _ in range(80):
@@ -1239,6 +1243,93 @@ def test_a_rest_under_a_swinging_threshold_is_refused(tmp_path):
     model = _moving_threshold(tmp_path, rest=50 - 1.1e-6, amp=1e-6, fall=0.0)
     with pytest.raises(SimulationError, match="come to rest on the surface"):
         _sim(model).run(t_span=(0.0, 200.0), n_points=11, rtol=4.6e-7, atol=4.6e-7)
+
+
+def _y_or_refused(tmp_path, t_end, n_points, tol, params=None, **threshold):
+    """Y at the end, or None where the run is refused for its rest."""
+    kw = {} if params is None else {"sensitivity_params": params}
+    sim = _sim(_moving_threshold(tmp_path, **threshold), **kw)
+    try:
+        got = sim.run(t_span=(0.0, t_end), n_points=n_points, rtol=tol, atol=tol)
+    except SimulationError as refused:
+        assert "come to rest on the surface" in str(refused)
+        return None
+    return float(np.asarray(got.species)[-1, 1])
+
+
+@pytest.mark.parametrize("params", [None, ["fast"]], ids=["plain", "columns"])
+@pytest.mark.parametrize("tol", [1e-7, 1e-8, 1e-9, 1e-10])
+def test_a_threshold_that_swings_by_less_than_the_tolerance_is_no_crossing(tmp_path, tol, params):
+    """Contract G9, issue #1451. X rests 1e-11 under the lowest point of a threshold that
+    swings by 1e-6, and never crosses it. The solver's error puts X across, and past it the
+    rate law keeps X there. The threshold goes by faster than a tolerance over the run, which
+    was read as a crossing of the model's own, so Y came out up to five times too large with
+    no error. Whether a run gets that far is decided by rounding: each is right or refused."""
+    refused = 0
+    for t_end in (25.0, 27.0, 30.0, 36.0, 60.0, 90.0, 150.0):
+        for n_points in (2, 5):
+            y = _y_or_refused(
+                tmp_path, t_end, n_points, tol, params, rest=50 - 1.00001e-6, amp=1e-6
+            )
+            assert y is None or y == pytest.approx(t_end, rel=1e-6), (t_end, n_points)
+            refused += y is None
+    assert refused > 0
+
+
+@pytest.mark.parametrize("params", [None, ["fast"]], ids=["plain", "columns"])
+@pytest.mark.parametrize("up", [-1e-6, 0.0, 1e-6])
+def test_a_threshold_that_swings_by_more_than_the_tolerance_is_crossed(tmp_path, up, params):
+    """The threshold swings by 1e-2 and takes X over for a third of each period, whatever
+    the rate law past it does to X: these crossings are the model's, and none is refused."""
+    rest, t_end = 50 - 5e-3, 60.0
+    y = _y_or_refused(tmp_path, t_end, 2, 1e-8, params, rest=rest, amp=1e-2, up=up)
+    t = (np.arange(1_000_000) + 0.5) * (t_end / 1e6)
+    over = rest * (1 - np.exp(-0.5 * t)) > 50 + 1e-2 * np.sin(10 * t)
+    assert y == pytest.approx(t_end * (1 + 4 * over.mean()), rel=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("up", "answered", "params"),
+    [
+        (-1.0, True, None),  # it slides, where columns are refused
+        (0.0, True, None),
+        (0.0, True, ["fast"]),
+        (1.0, False, None),
+        (1.0, False, ["fast"]),
+    ],
+)
+def test_a_threshold_that_only_touches_a_state(tmp_path, up, answered, params):
+    """Contract G9 and D14. The threshold comes down to 1e-6 below X at t = 60, far less than
+    the tolerance leaves, and goes up again. Where the rate law past it takes X on with it, one
+    touch decides the rest of the run, and rounding decides the touch: refused. Where that rate
+    law pushes X back, or does nothing to it, X is on its own side again a moment later."""
+    y = _y_or_refused(
+        tmp_path, 100.0, 2, 1e-6, params, rest=50.0, up=up, thr="50 - 1e-6 + 1e-3*(time() - 60)^2"
+    )
+    assert (y == pytest.approx(100.0, abs=1.0)) if answered else (y is None)
+
+
+def test_a_swinging_threshold_without_a_derivative_is_no_crossing(tmp_path):
+    """Issue #1451. As above, where the engine has no formula for how fast the threshold
+    moves, so nothing but its values says that it moves with the time."""
+    thr = "50 + amp*sin(10*time())*tgamma(2 + 0*time())"
+    refused = 0
+    for t_end in (25.0, 27.0, 30.0, 36.0, 60.0, 90.0, 150.0):
+        for tol in (1e-7, 1e-8, 1e-9):
+            y = _y_or_refused(tmp_path, t_end, 2, tol, rest=50 - 1.00001e-6, amp=1e-6, thr=thr)
+            assert y is None or y == pytest.approx(t_end, rel=1e-6), (t_end, tol)
+            refused += y is None
+    assert refused > 0
+
+
+def test_a_flow_that_dies_away_does_not_carry_a_state_over(tmp_path):
+    """Issue #1451. The threshold is written with the time but stands still, and X comes to it
+    ever more slowly without getting there. X's speed where the solver's error puts it across,
+    kept up for the rest of the run, would take it well past. It does not last that long."""
+    for k in (0.3, 0.8, 1.4, 5.1, 11.4, 19.8):
+        for tol in (1e-6, 1e-7, 1e-8, 1e-9):
+            y = _y_or_refused(tmp_path, 60.0, 2, tol, rest=50.0, k=k, up=0.0)
+            assert y is None or y == pytest.approx(60.0, rel=1e-6), (k, tol)
 
 
 @pytest.mark.parametrize("rtol", [1e-6, 1e-8])
