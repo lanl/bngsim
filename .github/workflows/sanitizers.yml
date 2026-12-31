@@ -260,6 +260,7 @@ jobs:
           if command -v ccache >/dev/null; then export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache; fi
           uv sync --extra test --python 3.12 --reinstall-package bngsim
           if command -v ccache >/dev/null; then ccache --show-stats; fi
+          bash ci/date_core_by_build.sh
 
       - name: Guard against an uninstrumented extension
         run: |

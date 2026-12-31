@@ -20,6 +20,510 @@ release commit, so no two branches ever edit this file (issue #668). Add a
 fragment — see [`changelog.d/README.md`](changelog.d/README.md) — rather than
 an entry here.
 
+## [0.22.0] - 2026-12-30
+
+### Added
+
+- **BNGsim reads BNG2.pl's operators `**`, `!`, `~` and `~=` (issue #2495).**
+  BNG2.pl copies them into the `.net` and the XML, and BNGsim refused them:
+  `Model.from_net` a parameter, function or seed amount that used one,
+  `method="nf"` and `"rm"` a function or an energy pattern. They now have
+  BNG2.pl's meaning and precedence (`-a**b` is `(-a)**b`, and `a**b**c` is
+  `(a**b)**c`) on every path that loads a `.net` or a BNG XML, in
+  `NfsimSession.set_param`, and in `NfsimSession.evaluate` and
+  `RuleMonkeySession.evaluate`. An expression with
+  one of them and also an unbracketed `-a^b`, `a^b^c` or `a||b&&c`, which
+  BNG2.pl and BNGsim group differently, is refused with both readings. BNG2.pl
+  2.9.5 and later always write the brackets.
+
+- **`method="nf"` runs `include_products` and `exclude_products` filters**,
+  except on a Michaelis-Menten, `TotalRate` or energy rule. A model with either
+  was refused when it loaded.
+
+- **`Simulator(model, switches="held")` takes more of the simulator's calls (issue #2489).** It now runs `set_state`, `get_state`, `set_time`, `save_concentrations`, `restore_concentrations`, `snapshot`, `restore`, `run_until`, `intervene`, `parameter_scan`, `bifurcate`, `auto_atol`, `run_batch`, `compute_all_sensitivities`, `steady_state_batch` and `steady_states`. Each was refused with `held.not_supported`. A batch, or a computation of all sensitivities, may use several threads.
+
+- **The held engine (`Simulator(model, switches="held")`) takes `add_stop_condition` and `run(steady_state=True)` (issue #2489).** A run ends at the first instant a condition holds, and every row before that is the same as without the condition. This differs from the previous engine in one way: where a dose, an event or a switch between two rows makes a condition hold, the run ends at the time of that dose, event or switch, and not at the next row. With rows at 2 and 3 and a dose at 2.5 that lifts `X` over 10, `X > 10` ends the run at 2.5. The previous engine ends it at 3, or does not end it if `X` is under 10 again by then. A model whose rate law switches on its state also ends where the condition holds; the previous engine runs it to the end and cuts its result afterwards.
+
+- **`Simulator.run(stop_if="A_tot >= 100")` ends an SSA or PSA run where a condition holds, as BNG2.pl's `simulate({stop_if=>...})` does (issue #2352).** The condition is a BNGL expression over the observables, parameters, functions and `time()`, asked once before the first firing and then after each firing (a scaled firing in PSA), not between firings. Where it holds the run returns without raising: `Result.ended_by` reads `"stop_if"`, the last row is at that firing's time (the first row alone where it held at the start), and the model is left there. With the same seed the rows before the end are those of the run without it. It is refused while a stop condition is registered or on a model with a concentration species in a compartment whose size moves during the run, whose stored count it would read (issue #1464), and `run_batch`, `run_replicates` and `parameter_scan` do not take it yet; `Result.rerun(stop_if=)` changes or drops it. `run_protocol` and `run_bngl` now run an SSA or PSA `simulate` that gives `stop_if`, read one that is false in Perl as not given, take `print_on_stop` (the result keeps the stop row whatever it says), and still refuse `stop_if` on an ODE run or a scan.
+
+- **`Simulator(klu_ordering=...)` picks KLU's ordering for one Simulator (issue
+  #2306).** `"amd"`, `"colamd"` or `"natural"`, for `run()`, `run_batch()`,
+  `compute_all_sensitivities()` and the march of `steady_state()`. `None`, the
+  default, keeps today's behavior: the ordering `BNGSIM_KLU_ORDERING` names, and
+  AMD where that is unset. A name given is used whatever the variable says, so
+  two Simulators in one process can factor one model in two orderings; any other
+  name raises `ValueError` when the Simulator is made. The ordering that ran is
+  in `result.record["backend"]["klu_ordering"]` and
+  `SteadyStateResult.klu_ordering` by name, in the output of
+  `bngsim steady-state --json`, and in
+  `result.solver_stats["klu_ordering"]` as a number (0 AMD, 1 COLAMD, 2
+  natural, -1 with no KLU); `Result.rerun()` factors in it again.
+  `bngsim.capabilities()["features"]["klu_ordering"]` says whether a build
+  takes it.
+
+- **The held engine (`Simulator(model, switches="held")`) now finds steady states (#1781 phase 3.11, issue #2058).** `steady_state()` runs through the same loop as a time course, so it stops at each switch that a clock or the state turns on the way to rest. The previous engine can step over a narrow window on a clock and report `converged=True` with a wrong state (issue #1794), or stop one rounding error short of a threshold that the state approaches slowly (issue #1796); the held engine does neither. A state that slides along a switch's surface is followed to its rest there. A state that is at rest only until a clock turns a switch is not returned as a steady state. With `method="newton"`, a root is accepted only where each switch reads there as it did in the equations that were solved. Where the state rests on a switch's surface, held there by the rates on its two sides, Newton's method has no root to find, and the call is refused with the code `solver.branches_not_settled`; `method="integration"` returns that rest.
+
+- **`differentiable_solve` takes `switches="held"` (issue #2058).** Each solve then runs on the held engine, as `Simulator(model, switches="held")` does.
+
+- **The held engine (`Simulator(model, switches="held")`) now follows a state that slides along a switch's surface (#1781 phase 3.10, issue #2057).** Where a rate law pushes a species up below a threshold and down above it, as `if(X < 1, 2, -1)` does, the species stays on the threshold, and each rate that reads the condition runs for the share of the time that keeps it there. A plain run now returns that solution, in a few steps, for thresholds on a number, on the time, on another species and on a curve, in `.net` and SBML models, and for several slides at once. An event reads the threshold as reached while the state slides on it: `X >= 1` holds there, and `X > 1` does not. Until now the held engine refused every slide. Two cases are still refused by name: a rate that reads the conditions of two slides together, which then has no single value (`solver.slide_not_unique`), and a run with sensitivity columns, once it slides.
+
+- **The held engine refuses a run whose crossings never end (`solver.chattering`), instead of failing late or for another reason (issue #2057).** The crossings of `sin(1/(5 - time())) > 0` pile up at t = 5, and a state can swing across its threshold in ever shorter swings. The error names the switch, the time and the number of crossings, which `details` also gives. Crossings that are spread out do not count, however many there are.
+
+- **PySB models run on BNGsim through PySB's own simulator interface (issue
+  #1696).** `bngsim.pysb.BngsimSimulator` takes a PySB model and returns PySB's
+  `SimulationResult`, as `ScipyOdeSimulator` and `BngSimulator` do. It runs ODE
+  and exact stochastic (SSA) simulations in this process, over any number of
+  parameter sets and starting states, on as many threads as `num_processors`
+  says. `seed` gives every SSA run its own stream and makes the call repeatable.
+  `pla` runs are refused. PySB is optional: `pip install bngsim pysb
+  python-dateutil`, and BioNetGen for the network.
+  `bngsim.HAS_PYSB` and the `pysb` key of `bngsim.capabilities()` say whether it
+  is installed. The user guide's new page, Use with PySB, has examples.
+
+- **`bngsim.pysb.BngsimSimulator` runs PySB models network-free (issue #1696).**
+  `run(method="nf")` runs NFsim and `run(method="rm")` RuleMonkey, over parameter
+  sets, starting states and repeats, at any output times. The reaction network is
+  not generated, so a model whose network is too large or has no end runs too.
+  `initials` may name a species the model does not start with, and
+  `population_maps` makes a hybrid model for NFsim, as for PySB's `BngSimulator`.
+  The result holds the observables and expressions.
+
+### Changed
+
+- **A `method="nf"` or `method="rm"` run is refused where the XML and the model
+  hold a parameter at two values.** The run started from the XML's number and
+  `method="ode"` from the model's, with nothing said: with `x 0.0` and `c 5`,
+  BNG2.pl writes `if(x,c,7)` into the XML as 5, since it counts a zero written
+  `0.0` as true, and the model has 7. The `SimulationError` names the parameter
+  and both numbers. Write the zero as `0`, write both files from one model, or
+  say what the parameter is with `Model.set_param`.
+
+- **The NFsim inside bngsim is now v2.0.3** (was v2.0.2). It holds most of the
+  fixes bngsim had made to v2.0.2 itself. Of 534 network-free models compared at
+  a fixed seed, every one that ran before gives the same trajectory.
+
+- **The `bngl` extra now installs PyBioNetGen 0.8.9, which bundles BioNetGen
+  2.9.7.** `Model.from_bngl` then loads models it used to refuse because an older
+  BioNetGen wrote their tables into the network wrongly: two rules whose
+  functions differ only in their table, a `0.0` beside a `tfun()`, and two tables
+  in one expression. A `tfun()` written as a rule's rate also runs. Networks that
+  BioNetGen 2.9.5 or 2.9.6 wrote are still refused.
+
+- **`run_batch` takes less time per row on models whose rate laws are large formulas (issue #2489).** Each row copies the model, and the copy compiled again every formula of the derivatives that the solver uses, though a run on compiled code reads none of them. A copy now compiles them when it first needs them. A row went from 104 to 6 ms on the published model BIOMD0000000505, from 282 to 24 ms on BIOMD0000000496, and from 12.5 to 3.7 ms on BIOMD0000000056. The results are the same. `Model.clone()` is faster on these models too.
+
+- **SSA and PSA no longer read a timed event's trigger before every firing.** A trigger that reads only the clock, through comparisons of the clock with a threshold (`time >= 172800`, `time > t_on && time < t_off`, or a function written so), changes only where the clock passes a threshold. The loop now reads such a trigger ahead, with its own evaluator, and passes the firings before the change without reading it. BIOMD0000000287 (three timed events) runs 14% faster over t = 0 to 400,000; with one seed the trajectory is the one it was, number for number. A trigger that reads the state, or the clock in any other way (`sin(time)`, `time % 2`), is read as before, and so is every trigger of a run whose firings are further apart than a thousandth of its span.
+
+- **ODE runs now use a new engine for rate laws and events that switch (issue #2060).** It is the one that `Simulator(model, switches="held")` chose in 0.21.0. It keeps every condition of a model on one side until the time at which it changes, stops exactly there, and goes on from the other side.
+  - Results move at the rounding level for most models, as the solver stops at different times. They move by more where the previous engine was wrong at a switch.
+  - Some models are now refused with an error that says why, such as a rate that jumps to a value that is not a number, or a condition that changes infinitely often.
+  - A model with no switch, event or table, and no rate that reads the time, gives the same result as before, to the last digit.
+  - The first Simulator of a process takes 15 to 20 ms longer to build, or 0.3 s for a network of 58,000 reactions.
+  - `Simulator(model, switches="live")` runs the previous engine. A later release will remove it. `jacobian="jax"` still runs on it.
+  - Other entries call the two "the held engine" and "the previous engine".
+  - See [Rate laws that switch](https://bngsim.readthedocs.io/en/latest/user-guide/solvers.html#rate-laws-that-switch).
+
+- **The held engine (`Simulator(model, switches="held")`) no longer restarts its solver at a crossing that changes nothing it could tell.** BIOMD0000000696 adds up `abs(rateOf(x))` of species that come to rest, where that rate goes round zero for ever by its rounding, and every time the run restarted. Its `steady_state()` took 8.7 s and reported that it had not converged; it now converges in 0.8 s. A run to t = 1,000,000 takes 5 ms, where it took 0.4 s. The run goes on where the crossing changes no species by more than a ten-billionth of its tolerance over the step. A switch that only the reported functions read no longer moves the run, unless it is crossed more than five times in one step.
+
+- **`Simulator(model, switches="held")` gives a slope where a fitted delay is 0
+  (issue #2060).** At a delay of 0, a switch time falls on another switch time, on the
+  start of the run, or on the event that sets it. The solution then has one slope for a
+  longer delay and another for a shorter one. The held engine refused the sensitivity
+  in the first case, so a fit whose delay reached its lower bound of 0 stopped with an
+  error, and returned 0 with no warning in the other two, as the previous engine still does.
+  It now returns the slope for the parameter increasing, raises
+  `bngsim.OneSidedSensitivityWarning`, and lists the column in
+  `Result.one_sided_sensitivities`. It does the same where a run with
+  `carry_sensitivities=True` starts on a switch time that the run before it ended on, and
+  a dose or a new parameter value comes between them. A switch time that falls on a
+  crossing of the state or on another event is refused as before.
+
+- **The held engine (`Simulator(model, switches="held")`) is much faster on long runs of models that write one time condition in many rate laws.** BIOMD0000000412 writes `floor(time + phase)` 54 times, and each run with new values of its clock's parameters worked out every copy's crossings again. A run to t = 10,000 took 6.0 s where the previous engine takes 0.56 s, and now takes 0.6 s. MODEL1005050000 and BIOMD0000000476 gain as much, and the results are the same to the last bit. With sensitivities, a run also restarted its solver at each turn of a `floor(time)` that only another condition reads, as in `floor(floor(time)/24)`, 24 times a day in these models. It no longer does: on BIOMD0000000412 a run to t = 10,000 with sensitivities took 6.7 s, and now takes 3.6 s, with sensitivities as accurate as before.
+
+- **`method="rm"` and `RuleMonkeySession` run several kinds of model much faster.** These are the times of single benchmark models: rings in large complexes 13.7 times faster, binding and release in aggregates of thousands of molecules 7.7 times, and rules with a local rate 3.3 times. A fixed (`$`) species no longer slows each event in proportion to its count, nor do many equal ligands on one molecule slow species output. Short calls are faster where a rate moves in a straight line with `time()`. For a rule with a reactant such as `L(r).R(l)`, whose molecules no bond joins, or where a fixed species has a copy removed, a given seed can give another trajectory of the same process. (richardposner/RuleMonkey#132, #174, #175, #217, #219, #222)
+
+### Fixed
+
+- **NFsim runs on each parameter's full value, not the eight digits BNG2.pl writes into the XML (issue #2516).**
+  With `third 1/3` the XML has `value="0.33333333"`, and `method="nf"`,
+  `method="nf_reject"` and `NfsimSession` ran on that number where nobody had
+  changed a parameter: a rule at `if(third*3==1, k, 0)` never fired (Au(10) =
+  1000 for the network's 368), with no message. bngsim now works every parameter
+  out from its `expr=` for the copy of the XML NFsim reads, as it did for a run
+  with any parameter changed. A seeded NFsim run of a model with such a
+  parameter gives another trajectory than before. A model with a parameter
+  BNG2.pl reads another way than its expression (`if(x,c,7)` with `x 0.0`) is
+  read as written by an `NfsimSession`, eight digits and all (a `Simulator`
+  refuses the run where its model and the XML disagree), and so is an XML with an
+  expression bngsim cannot compile.
+
+- **NFsim refuses a function with more than one `tfun()` call (issue #2508).**
+  BNG2.pl 2.9.5 to 2.9.7 write only the first call's table into the XML, and
+  NFsim read that table for every call with no message:
+  `f() = 2*(tfun([0,200],[0,10],A_n) + tfun([0,200],[0,100],A_n))` ran at 20
+  where the model says 110. `Simulator(method="nf")`, `method="nf_reject"` and
+  `NfsimSession` now raise `ModelError` naming the function when they are
+  built, as `method="rm"` does. Two calls on one table are refused too, since
+  the XML is the same text. Two more shapes that lose a table are refused on
+  NFsim and RuleMonkey, which both ran them wrong: a `tfun()` beside a `0.0`
+  (BNG2.pl writes `if(c, tfun(a), tfun(b))` as `if(c,__TFUN_VAL__,0.0)`), and
+  a `tfun()` written as a rule's rate with no function around it, which ran
+  at 0. Give each table a function of its own and combine them
+  (`fa() = tfun(...)`, `fb() = tfun(...)`, `f() = 2*(fa() + fb())`).
+
+- **The held engine (`Simulator(model, switches="held")`) no longer reads one byte past a buffer when a run asks for sensitivities to parameters and to initial values together (issue #2502).** It did so at the edge of a pulse that rises as a power of the time since it opened, such as `((t - on)/D)^0.1`. No wrong number came of it. But where the stray byte was not 0, and the initial value's own column grows without bound at that same edge, the run was refused. The previous engine is not affected.
+
+- **`NfsimSession.set_param` reaches the parameters that depend on the one set
+  whatever the BNG XML's line breaks (issue #2501).** bngsim read the XML's
+  parameters, seed amounts and function names one line at a time, expecting one
+  whole tag on each as BNG2.pl writes them. A file with the same content and
+  other line breaks (from an XML formatter or minifier, or edited by hand)
+  loaded and ran, and a parameter change then left `kd = 2*k` at its old value
+  with no message; with no line breaks the function columns went missing and
+  `Simulator(method="nf")` refused a changed parameter. The file is now read as
+  NFsim's own reader reads it: a tag may share a line or run over several, with
+  spaces round `=`, either quote, or an id written as a character reference. A
+  parameter NFsim holds that bngsim still does not find is refused by name.
+  BNG2.pl's own files run as before. On both network-free engines, a function
+  whose `<Expression>` holds a comment or a CDATA section is refused by name:
+  its text went unchecked for the operators BNG2.pl and the engine read
+  differently, and `20+(-2^k)` ran at the engine's reading.
+
+- **`NfsimSession.set_param` works for a model with a comparison in a parameter
+  (issue #2495).** BNG2.pl writes `k>1` as `k&gt;1` in a parameter's `expr=`,
+  and that text was compiled undecoded, so `set_param` was refused for any
+  parameter of the model.
+
+- **`NfsimSession.set_param` leaves alone a parameter that does not read the one
+  you set (issue #2495).** It recomputed every parameter, and a few then took a
+  value the XML does not have. With `x 0.0`, for example, BNG2.pl gives
+  `if(x,5,7)` the value 5 and BNGsim gives it 7, so setting any parameter turned
+  the 5 into a 7. `RuleMonkeySession` never did this.
+
+- **`write_bngl` writes `not(x)` as `((x)==0)` (issue #2495).** BNG2.pl has no
+  `not` and could not read the file.
+
+- **A negative number raised to a power with no brackets, `-2^k`, is refused in a
+  `.net`, and in a BNG XML run on NFsim (issue #2495).** BNG2.pl 2.9.3 writes
+  `(-2)^k` so, and BNGsim read it as `-(2^k)`: -4 for BNG2.pl's 4 at `k = 2`, with
+  no message, in a `.net`'s parameters and functions, an XML's functions, and
+  `NfsimSession.set_param`. The error names the parameter or function. Write the
+  file again with BNG2.pl 2.9.5 or later. In a file from `write_net` in an earlier
+  BNGsim, `-2^k` means `-(2^k)`: put those brackets in. `-2^3` and `a^-2^k` still
+  load.
+
+- **`write_net` and `write_bngl` put brackets where BNG2.pl groups an expression
+  in another way than BNGsim (issue #2495).** `-2^x` is written as `-(2^x)`,
+  `a^b^c` as `a^(b^c)`, and `a||b&&c` as `a||(b&&c)`. Without them BNG2.pl reads
+  `(-2)^x`, `(a^b)^c` and `(a||b)&&c`, and gave other numbers with no message.
+
+- **A reactant or product filter that would give its rule the wrong rate is
+  refused.** On a Michaelis-Menten rule, `method="nf"` and RuleMonkey
+  (`"rm"`, `"nf_exact"`) let the molecules the filter excludes saturate the
+  enzyme: with as many excluded as not, one rule made 32 products where the
+  network makes 53. On a `TotalRate` rule, a dropped firing is lost from the
+  stated rate, for any filter on RuleMonkey and for a product filter on `"nf"`.
+  On an energy rule, NFsim ignores a product filter. The refusal names the rule
+  and says how to write the filter as a pattern.
+
+- **`method="nf"` checks a model whose file name holds an `&`.** BNG2.pl writes
+  the name into the XML as it is, which Python cannot parse, so most of the checks
+  for a model NFsim would run wrong were skipped, with no error. A run with a
+  changed parameter or species amount was refused; it now runs.
+
+- **The held engine (`Simulator(model, switches="held")`) fires an event at the right time where its trigger is a formula of a clock species (issue #2489).** This applies to a species that counts the time (`T' = 1`) and to a trigger such as `sqrt(T) >= 3` or `floor((T % 24)/6) >= 2`. The first fired at 3.8 instead of 9 in our test, with no warning. Triggers on the time itself, such as `sqrt(time) >= 3`, were right, and so was the previous engine.
+
+- **The held engine reads the new data that `Model.add_table_function()` gives a table (issue #2489).** A `Simulator(model, switches="held")` that was built before the call went on with the table's old data, with no warning. `Result.rerun()` also works again for a held run of a model with a table. It refused each such run, saying that the table's data had changed. The previous engine is unchanged.
+
+- **The held engine (`Simulator(model, switches="held")`) no longer hangs on a model whose derived parameters form a long chain (issue #2489).** Where each parameter of the chain reads the one before it several times and the first holds a `min`, a `max` or an `if`, the time to prepare a run tripled or more with every link: a chain of 8 took 13 seconds, and one of 12 did not finish. A chain of 24 now takes 1.4 seconds.
+
+- **A batch on the held engine (`Simulator(model, switches="held")`) takes the same steps as a single run on a model that reads a repeating schedule of the time as a value, such as a sawtooth (issue #2489).** The SBML loader limits the step size of such a model for the previous engine. The held engine stops at every time of the schedule and does not need the limit, and `run` did not use it, but `run_batch` did.
+
+- **`Model.get_param` of a quantity that an assignment rule or a function sets gives its value at the end of the run after a run on the held engine (`Simulator(model, switches="held")`), as it does on the previous engine (issue #2489).** It gave the value from when the model was loaded.
+
+- **The held engine (`Simulator(model, switches="held")`) no longer refuses a sensitivity column where the state slowly crosses a threshold at which a rate only bends, such as `max(1 - X, 0)`, shortly before a switch in time that the column's parameter moves (issue #2489).** Which of the two comes first makes no difference to the column there. The published model BIOMD0000000161 was refused for this reason.
+
+- **The held engine (`Simulator(model, switches="held")`) refuses sensitivities of a rate law that may cross the cut of `atan2(y, x)`, as the previous engine does (issue #2489).** `atan2` jumps by 2π where `y` crosses 0 while `x` is below 0. The held engine did not see this jump, so its sensitivities were wrong after it, with no warning. Plain runs were right.
+
+- **The error of a `run_batch` row that fails names the row once (issue #2489).** With `num_processors` above 1 the message began "Batch simulation 7 failed: Batch simulation 7 failed:".
+
+- **A `Simulator(model.clone(), switches="held")` starts from what the first held Simulator of the model prepared (issue #2489).** Each one worked out the model's switches, its Jacobian and its compiled code again, where a clone on the previous engine has them from the model it was cloned from. A program that clones one model for every simulation, as PyBNF does, paid for this each time: 1.5 seconds a simulation on the published model BIOMD0000000628, many times what the run itself takes. It now pays for one or two more copies of the model.
+
+- **Some warnings of the held engine (`Simulator(model, switches="held")`) named a line inside bngsim, and now name the line of the program that made the call (issue #2489).** They are those of `compute_all_sensitivities`, the one for a large model on a build without the sparse solver, and the deprecation of `Simulator(net_path=...)`. Python does not show a deprecation warning that names a library's own line, so that one was never seen.
+
+- **Building a held Simulator (`Simulator(model, switches="held")`) no longer touches Python's warning filters (issue #2489).** It set them to ignore everything for a moment and put them back. Two Simulators built at the same time on two threads could leave them so, and no warning of any library was then shown for the rest of the program. Python also forgot which warnings it had shown, so a warning in a loop came at every pass.
+
+- **The held engine is now about as fast as the previous engine, or faster, on BioModels with events and switches (issue #2477).** With `switches="held"`, a run searches each solver step for a switch that turns on and off again inside it, and that search evaluated every function in the model at each of its 15 points. It now evaluates only what the conditions read. The check for a state that has come to rest on a switch did the same at every output row, and is fixed the same way. An event that restarts its own timer, such as `at (time - last >= 1): last = time`, no longer has the plan worked out again in Python each time it fires. The solver also no longer restarts where only another switch's condition reads what changed, such as at every hour for `floor(floor(time)/24)`. Of 378 BioModels with events or switches, 77 took more than twice as long as on the previous engine, and 5 do now; the 378 together went from 4.3 s to 1.9 s, against 2.5 s on the previous engine (macOS arm64). The previous engine is not affected.
+
+- **On the held engine, an event can fire again after another event resets the clock it waits for (issue #2477).** With `switches="held"`, an event with a strict trigger, such as `at (S > 0)` on a counter `S`, did not fire again after another event set `S` back exactly onto the threshold, and the run gave no error. It now fires again just after the reset, as it does on the previous engine, which was not affected.
+
+- **`Model.set_concentration` accepted a new value for a species an assignment rule defines, and the run then ignored it (issue #2461).** `get_concentration` read the value back, and the simulation put the rule's value over it as soon as it started: with `S := k`, setting `S` to 0 still decayed `A` at rate `k`. A fit, a scan or a knockout applied to such a species ran to the end with nothing changed. `set_concentration` and `add_concentration` now raise `ModelError` (`code` `species.rule_defined`) that names the species and, where the rule is an expression, the rule, as `set_param` does for a parameter a rule defines. A write of the value the species holds stays legal, and `set_state`, which restores a whole state, is unchanged. The C++ `NetworkModel::set_concentration` throws `RuleDefinedSpeciesWriteError` for a species whose rule is a function.
+
+- `net_to_sbml` and `write_sbml` no longer refuse a network over `rint()`: `rint(x)` is written as `floor(x + 0.5)`, which is what BNG2.pl and bngsim compute, in a parameter, a function or a rate law, so `n rint((4902*f))` converts with its expression. A derived parameter whose expression calls a function with no MathML form (such as `mratio`, `tgamma` or `erf`) is still refused by default, now with a message that names the way through: with `strict=False` (`--allow-lossy`) it is written as the value it has, without the `<initialAssignment>` that would recompute it, and the report lists it under `lossy`, since a reader who changes a parameter the expression read keeps the old value. A function of the state that makes such a call is refused either way. `validate="full"` raised `TypeError` on a parameter calling `mratio` and now reads its value (#2447).
+
+- `steady_state()` and `steady_state_batch()` at the default absolute tolerance, or a scalar `atol`, no longer give up only because a species that decays to 0 is held under the rounding of its own rate. A scalar is read as a ceiling, which holds a species that starts at 0 to `rtol` of machine epsilon of the largest species: BIOMD0000000696, its largest starting at 28,337, held them to 6.3e-18, and CVODE failed after 36,569 steps (`converged=False`). Where a solve at that ceiling ends on a failure of the integrator, it is now made once more with a species that starts at 0 held no finer than machine epsilon of the largest; its answer is taken where no eigenvalue of the Jacobian leaves it within `max_time`, and `SteadyStateResult.atol_retried` says so. BIOMD0000000696 converges by both methods (not with `jacobian="fd"`). A solve that converged before is unchanged; one that ran to `max_time` unsettled is not made again; a vector, `"auto"`, a tracking tolerance and an `ExactAtol` are solved once. The issue's other models, MODEL1101170000 and BIOMD0000000407 by `method="newton"`, still do not converge (#2441).
+
+- `Model.from_sbml` and `from_sbml_string` no longer refuse an SBML Level 3 document as declaring a package `required="true"` when its `<sbml>` element does not say so. libSBML reads a missing, empty or non-boolean `required` (`"False"` too) as true for a package it has an extension for, and looks only under the first prefix bound to the namespace. The loader now reads the root element itself. `groups`, `fbc`, `layout` and `render`, whose specifications fix the attribute to `"false"`, load with a logged warning that names the attribute (BIOMD0000001088 declares `groups` so; it is now refused for its reactions' missing kinetic laws). Any other package bngsim does not interpret is refused for the attribute it lacks. That now includes a package libSBML has no extension for, such as `arrays`, which was read past with no word unless it said `"true"`. A package that says `required="true"` is refused as before, and one that says `"false"` under any prefix loads (#2439).
+
+- **On the held engine, the time a run spends on its events now grows with the length of the run (issue #2435).** With `switches="held"`, each event that moved the schedule rewrote every later instant of the plan and handed the run a copy of the rest of it, so a run twice as long took about four times as long. The run now holds the plan itself, and an event gives it only the instants that changed. An event that sets a parameter no switch and no trigger reads, such as a rate constant, no longer has the plan worked out again in a model with no moving counter clock. The model in issue #2435 went from 3.0 s to 0.19 s over (0, 20) on macOS arm64, and a run with 38,000 events that each count something went from minutes to 1.4 s. The rows are the same to the last bit, but for a run whose event fires within a few rounding errors of another crossing, which can move by less than the solver's tolerance. A run still slows with the square of its length where a switch turns often on a counter clock that no event sets back. The previous engine is not affected.
+
+- **On the held engine, an event whose trigger waits for a counter no longer fires twice beside another event (issue #2435).** With `switches="held"`, a trigger such as `S > 3.3` on a counter `S` could turn true a rounding error early, where another event fired within a few rounding errors of the crossing. If a rate law switched at that same crossing, the run then set the trigger back to false there and fired the event a second time. The event now fires once. The previous engine was not affected.
+
+- **`steady_state(sensitivity_params=...)` refused, or returned wrong, the columns of a species at trace level beside abundant ones (issue #2434).** The rounding of the linear solve can be larger than such a species' whole entry, and the check on the columns compared two solves that each had it. Where the two differed, columns that exist were refused: 12 of 50 conditions of Froehlich_CellSystems2018. Where they were the same, a wrong column was returned: with an enzyme at 1e-20 and its substrate at 0.5, the product's derivative by the substrate's supply was 1.2e-15 for 9.0e-20. The check now measures the error of the returned column and corrects it, or refuses the column where it can't. A trace member of a conserved pool had the same trouble where the pool's law was solved for it, its column being what the abundant members' cancel to; the law is now solved for a member that carries the total. The limits are as they were, and calls with thousands of parameters are no slower.
+
+- Six faults of the held engine (`switches="held"`) are fixed (#2428); the previous engine had none of them. A switch whose argument is itself switched was not read again when the inner one crossed: over 200 hours, `if(floor(time()/24) % 7 < 5, 1, 0)` came to 200 for 152. An event at the instant of a compartment's size jump gave sensitivities that missed the jump's rescale (-4.39 for -2.20). `%`, `equal()` and `not_equal()` of a value that switches were read by a rule of their own: `if(X > 0.5, 2, 1) % 0.1` came out 0 for 0.1. A run with a switch or an event over a span CVODE cannot start on, such as 1e60 time units for a rate of 1, returned zeros or a solver error; it is refused as the previous engine refuses it. With an event and sensitivities, a last output on a switch into a branch that is not finite there ended in an untyped `ValueError`; the row is kept, or refused as `solver.branch_not_finite` where a sensitivity reads that branch. An event's stop a double or two past the end of a solver step ended the run with `CV_TOO_CLOSE`.
+
+- The held engine (`switches="held"`) places a time condition that it can only find while stepping, such as `floor((time % 24)/6) >= 2`, at the exact time it changes (#2428). An event on such a condition could be up to 1e-13 late, so that one due at 12 did not fire in a run that ended at 12 and an output at 12 showed the state before it. In a few runs, depending on where the solver's steps ended, it was later still (up to 0.07 in the runs tested) or did not fire before the run ended.
+
+- Three faults of the held engine (`switches="held"`) at an instant where an event meets a switch or another event are fixed (#2428). A sensitivity to the time of an event `at (time >= T)`, or of a switch at the same instant, came back 0 where the event read what the switch sets and so no derivative exists, as in `w := piecewise(1, time >= c, 0)` read by the event at `c = T`; it is refused, as it was for `time > T`. So is one to the time of either of two events that fire together and each add a dose to the value they read when triggered, which leaves one dose, and two if they are any time apart, and to the time of either of two whose doses set off a third event once together and twice apart. And a rate law such as `if(time() > 0.5, mod(ln(time()), 5), 0)` was refused as not finite at 0.5, though it is; it runs.
+
+- Two faults of the held engine (`switches="held"`) with events that a switch fires are fixed (#2428); the previous engine has neither. They concern a trigger that reads a switch, such as `at (X > 1.1 + 0.8*w)` with `w := piecewise(0, time >= T, 1)`, which turns true because the switch flips. The event could be skipped, or its order could depend on the output times asked for, where the switch is strict (`time > T`) and the run has something else to do at `T`, such as another switch or a dose. And where the run locates the crossing, as it does for any flow it cannot integrate in closed form, the sensitivities took the event's time as fixed, so the column of `T` came out as 0 for -0.097 in that model. The event now fires once and its time moves with the switch. A sensitivity is refused where the state reaches the threshold at the same instant, within the run's accuracy, because which of the two fires the event then depends on the direction the parameter moves.
+
+- Two faults in the sensitivities of the held engine (`switches="held"`) with several events at one instant are fixed (#2428). Where a trigger and its strict form cross the same threshold together, as `X >= a` and `X > a` do, and the first event writes `X`, the jump of the second was composed as if it read the state before both, so a column could be wrong; the previous engine refuses such a column. And a run no longer ends in a bare `ValueError` where one event raises another's priority above its own.
+
+- An event whose trigger is on its threshold at a bend is no longer lost by the held engine (`switches="held"`) (#2428); the previous engine fires it. `at (w > 0)` with `w := max(0, time - T)` never fired, nor did `min(time, T) < time`, nor a bend of a species that rises at a constant rate, as `max(0, X - a) > 0` is under an infusion. The event now fires just past the bend and its sensitivities move with it. Where another event moves the bend onto its own time (`P = time` beside `max(0, time - P) > 0`), a column that moves that event is refused; such a column was silently 0.
+
+- An event of the held engine (`switches="held"`) whose trigger reads a flag, a ramp or a count of periods now fires when the previous engine fires it (#2428). With `w := piecewise(1, time > T, 0)`, an event `at (w == 1)`, `at (w != 0)` or `at (w)` fired at the start of the run and not at `T`, with no error; `at (w > 0.5)` was right. The same happened with a value whose windows meet, with the larger of two such values, and with a flag on `floor(time) >= 3`. An event that resets the clock its own flag reads could lose its next firing. One on a value that stays at its threshold, as in `min(time, 3) == 3`, fired again at each later event. One on a wave of a species that counts time, as in `sin(a*s) >= h`, could be refused or fire without end. A trigger that is a value by itself now holds above 0.5, as in the previous engine. Where one window ends as the next opens, at the same parameter, the sensitivity to that parameter is no longer refused. If the engine still cannot place a crossing of a trigger, it now refuses the run.
+
+- The held engine (`switches="held"`) no longer hangs on a condition that multiplies two exponentials of the time, such as `(1 - exp(-t)) * (1 - exp(-0.3*t)) > c` (#2428). Building the simulator took minutes, as the search for the times where the product turns wrote out derivatives that double in length each time. It now stops at a derivative that is too long, and the run finds the crossing itself.
+
+- In the held engine (`switches="held"`), an event at the top of a wave, as `at (sin(2*pi*time/10) >= 1)`, now fires once at each top, whatever else fires close by (#2428). A sine rounds to 1 for about a hundred-millionth of a time unit either side of its top. Another event that fired within that span set the first one off too: before the top, where the two then overwrote each other's changes, or once more after it.
+
+- **The held engine (`switches="held"`) fired an event between two switches that turn together.**
+  `sin(2*pi*time/24) > 0` and `time % 24 < 12` are one day-and-night flag written two ways. Both
+  turn at 12, 24, 36, and so on, but arithmetic puts their turns a rounding error apart. An event on
+  one flag without the other, such as `day != light`, read the state between those turns and fired
+  there, up to once every 12 hours, though it never should. The same happened with a period that
+  binary numbers cannot hold exactly (`time % 0.2 < 0.1` beside `floor(time/0.1) % 2 == 0`), and
+  with a flag timed by a counter species beside one timed by the time itself. What a trigger reads
+  between switches whose order is only rounding no longer counts. A trigger that is true at one
+  exact time (`time == 24`, or `time >= 12 && time % 24 <= 12`) still fires there. (#2428)
+
+- **The held engine (`switches="held"`) could lose a switch or an event that was due at the same
+  instant as an event that reset something else.** An event that resets a counter species, or moves
+  a time that another event waits for, has the run work out its later switch times again. It started
+  from the counters as integrated, and one of those can stand a rounding error past a threshold that
+  the run had not come to yet. The switch or the event waiting there was then taken as already past.
+  A rate law such as `piecewise(1, S > 3.3, 0)` stayed off for the rest of the run, with derivatives
+  of zero, and an event on the same threshold never fired. A counter a rounding error short of a
+  threshold the run had already passed made that event fire twice. What an event does not change now
+  keeps its place at that instant. (#2428)
+
+- **The held engine (`switches="held"`) could fire an event twice where a run is cut into legs.** A
+  leg that ends where a switch turns takes that turn, and the next leg (`start="live"`) goes on from
+  there. For a switch such as `cos(2*pi*time/12) > -0.5` at 8, the time and the wave round to the
+  side before the turn, so the next leg took the turn again: `at (cos(2*pi*time/12) <= -0.5)` fired
+  once more at 8, a dose too many. An event on two flags that turn together fired at each such cut
+  although it never should. A leg now starts from what the last one left. (#2428)
+
+- **The held engine (`switches="held"`) could take a counter species across its threshold twice, or
+  not at all.** Each step of a run rounds a species that counts time, such as `S` in `-> S; r`, so
+  after thousands of steps it stands a little before or after the threshold it is due to cross.
+  Where a run was cut into legs at that point, the next leg (`start="live"`) could cross the
+  threshold a second time: an event on it fired twice, and the sensitivities were changed twice. Or
+  no leg crossed it, and the sensitivities missed the change altogether, off by as much as 100%.
+  Nothing reported this. An event on a flag such as `w := piecewise(1, S > 12, 0)` could also fire
+  twice in a run that was not cut. Each crossing now counts exactly once. (#2428)
+
+- The held engine (`switches="held"`) returned a sensitivity that holds on one side only where an event fires at the instant the state crosses a threshold and moves that state, or changes how fast it moves (#2428). With `X` reaching 1 at time 5 and an event `at (time >= 5): X = 0.6`, a rate `D*piecewise(1, X > 1, 0)` turns on for a moment if the event comes a little later, and never if it comes a little earlier, so the solution has no derivative with respect to the time of the event. The held engine refuses that column now, as it did where it found the crossing first. It no longer refuses one where the order of the two makes no difference, as where the event only adds a dose to another species or the switch changes no rate at that time. Two events a rounding error apart whose order matters are compared too, as where one waits for `time >= 3` and a switch at `time > 3` sets off the other.
+
+- The held engine (`switches="held"`) gave 0 for how the time of an event moves with the parameters where the event's trigger is flat once it has turned true, as `at (floor(X) >= 3)`, `at (max(X, 3) <= 3)` and `at (piecewise(1, X >= 3, 0) >= 1)` are (#2428). It also gave a wrong value where the trigger jumps over its threshold, as `at (piecewise(X, Y > 1, 0) >= 2)` does when `Y` passes 1, or takes a step of a rate, as `at (floor(rateOf(X)) <= 1)` does. What the event does to the sensitivities was then wrong from that time on. The held engine now finds how the time moves by looking for the crossing again with the state and the parameter moved. Where the time of the event has no derivative with respect to a parameter, because two things bring the trigger to its step at once, it refuses that parameter's column.
+
+- The held engine (`switches="held"`) could fire an event twice where its trigger takes the floor of a species that grows at a constant rate, as `at (floor(P) >= 6)` does (#2428). The step of the floor and the comparison were placed a rounding error apart, and the event fired at both in about one run of a hundred.
+
+- The held engine (`switches="held"`) refused the sensitivities of a run at about one parameter value in four where a rate law or an event reads a step of a species that grows at a constant rate, as `floor(P) >= 6` does (#2428). It took the step and the comparison, which turn at one time, for two that move differently with the parameter, on a difference of a rounding error. `floor(P/w) >= 3`, with `w` a parameter, was refused at most values.
+
+- The held engine (`switches="held"`) could refuse the sensitivities of a run where a rate law reads the step an event fires at, as `floor(X)` in a rate law beside an event `at (X >= 3)` or `at (floor(X) >= 3)` (#2428). At a relative tolerance of 1e-6 it refused about two of every three parameter values with the second trigger. It took a rounding error in the state's place on the step for a move off it. It also refused about half of them with `at (ceil(X) >= 4)` beside a rate law that bends at the same place, as `min(X, 3)` does.
+
+- The held engine (`switches="held"`) could lose a firing of an event without a word (#2428). It happened where a rate law switches at the instant the event fires, the event turns the state back from that switch, and the trigger jumps over its threshold, as `at (piecewise(X, Y < 0.6, 0) >= 2): Y = Y + 1` does beside a rate law that switches at `Y < 0.6`. The engine went on with the rate law's value from past the switch, and did not see `Y` come down to it the next time.
+
+- A forward-sensitivity run that starts on the crossing of an event's clock trigger (`at (time > tau)` run from `t = tau`) refuses each requested column that moves the crossing (`sens.refused_for_parameters`, naming the event): a parameter in the threshold and, for a trigger on a counter clock, the parameter that sets the counter's start and the counter's initial-value column. It returned dA(15)/dtau = +8.15 where `tau` a little later gives -8.15 and a little earlier makes the result jump, and 0 with `time >= tau`: the result has no derivative there. A column that does not move the crossing is kept. A run that continues, with `carry_sensitivities=True`, one that ended on the crossing has the derivative, and with `time > tau` its column now carries the fire's shift (-8.15; it was +8.15) (#2374).
+
+- A function that spells one of ExprTk's own statements is refused on the two paths that compiled it: a BioNetGen XML function under `method="nf"`, and any expression when bngsim runs without Python (the C++ and C APIs). Refused by name are a `~{...}` block, a `[*]` multi-switch, a `var` declaration, an assignment, `null`, `assert`, a `;`, the statement form `if (c) x; else y;`, and a special function such as `$f00(x, y, z)`. An assignment wrote what it named at every evaluation: `k := 5` a model's parameter, and under `method="nf"` `Atot += 1` the observable the function reads. Under `method="nf"`, `~{var v[4] := {1, 2, 3, 4}; v[n]}` read outside the vector for `n` past 3, and ended the process for a large `n`. Without Python, several statements (`1; 2`, `(1)(2) true`) kept only the last one's value; they are refused too. Python's expression printer already refused all of these, as `method="rm"` did. `if(c, x, y)`, `c ? x : y` and bracketed expressions read as before (#2338).
+
+- An ODE run no longer steps across a pole of a quotient written inside a branch of an `if` or `piecewise`. `piecewise(k*X/(1 + X), time < 100, 0) - s` ran through the pole at X = -1 and returned X(3) = -1.4e7 with no error, where the same law outside the `piecewise` was refused (`solver.pole_crossed`). The watch now reads a condition that compares two values (`< <= > >= == !=`), and an `and`, `or` or `not` of those: the run is refused where the branch holding the quotient is the one taken, and goes on where the denominator is 0 in a branch that is not. A quotient whose numerator holds an `if` or a comparison, as `(time < 100)*k*X/(1 + X)` parses, is watched too. Still not watched: a quotient under a value used as a condition, one whose denominator holds an `if`, and a condition that turns exactly at the pole (#2248).
+
+- The first `run()` of a model with an event or switch at a time threshold no longer imports SymPy to work out a threshold of plain arithmetic, such as `(20.0) - (tau)`: 0.2 to 0.8 s for one subtraction. A number, a parameter, and one `+`, `-` or `*` of two of them are worked out in exact fractions by SymPy's rule, and the value is the double SymPy gave, bit for bit; any other threshold still goes to SymPy. A condition with no call in it is also known to hold no `floor` step without parsing it. Of 211 BioModels event models, 189 imported SymPy in their first run and 33 do; for the 156 that no longer import it at all, the first run went from 0.27 s to 0.04 s (median, warm codegen cache) (#2228).
+
+- A forward-sensitivity run on a model with events and many SBML assignment rules on parameters no longer spends most of its set-up finding which of them a threshold may read: `_threshold_scope` read every rule's body and rebuilt the same name sets on every pass of its loop. On Smith_BMCSystBiol2013 (442 such rules) the two calls a run makes took 45 ms of a 128 ms warm run and take 2 ms; the scope they return is the same, entry for entry (#2222).
+
+- **The held engine (`Simulator(model, switches="held")`) no longer steps over a dose that repeats, or a smooth pulse of any other shape (issue #2060).** A dose written as a bell curve at noon each day, `exp(-((mod(time(), 24) - 12)/0.75)^2)`, was lost on most days of a run, with no error and at every tolerance: 100 days of doses came to between 1 and 3. The run stopped only on a bell curve, a `cosh` or a `tanh` of the time itself. It now stops on the way up every pulse of the time or of a counter clock, whatever its shape, one that an event moves or turns on included. One dose on a drift more than a sixteenth as steep, or one hundreds of times smaller than another in the same `if`, still gets no stop. A run with more pulses than it may stop at is refused with an error that names the rate law. `run_diffrax` places the same stops.
+
+- **The held engine builds a model whose functions share their parts in time that grows with its text (issue #2060).** Where each function reads the one before it twice, the schedule of switches was worked out from the text written out in full: about 1.5 times as long for each function more, 47 s at 32 of them, and no end in sight at 40. It now takes some milliseconds. `run_diffrax` works out the same schedule.
+
+- **More faults of the held engine at switches are fixed (issue #2060).** These gave wrong numbers, or no end to the run, with `switches="held"` in 0.21.0:
+  - A condition or a `max` that a decaying or saturating value approaches, such as `max(0, exp(-time()))` in a run to 2,000, could be read where the value rounds to the threshold. Its rate was then 0 for the whole run.
+  - A narrow window written as a square, such as `((time() - 50)/1e-6)^2 < 1`, had the wrong width.
+  - A condition such as `sqrt(X - c) < 2` was not switched where `X` passes `c`.
+  - A burst that starts from 0 where a state crosses a threshold could be stepped over.
+  - A run whose condition reads a logistic curve far from its middle could go on without end.
+
+- **The held engine no longer refuses a table with a knot on a straight stretch (issue #2058).** A table of the time or of a counter that is flat for a while, or that has three points on one line, was refused with `held.not_supported`. It now runs.
+
+- **A run on the held engine whose state comes to rest exactly on a switch's threshold now goes on at the usual cost (issue #2058).** With `if(r > 0, r, 0)` at rest at `r = 0`, rounding can move `r` from one side of 0 to the other again and again, and each time was taken for a crossing. The run then took extra steps, or was refused (`solver.chattering`, `held.slide`, or `sens.refused_for_parameters` with sensitivities).
+
+- **The held engine no longer misses crossings of a fast condition on the time, such as `sin(time()^2) > 0` (issue #2057).** Where the rates are constant the solver's steps grow long, and the run looked at only 15 instants in each, so it passed over some crossings with no warning and returned wrong values. Each such condition is now searched ahead of the run, as finely as it turns. A periodic condition, such as `sin(time()) > 0`, was right before: its crossings are worked out before the run.
+
+- **A plain run that fails just after a switch no longer says that it integrates
+  sensitivities (issue #1996).** It did on a `Model` that a sensitivity run had
+  used before, and advised leaving a parameter out of `sensitivity_params`.
+
+- **`steady_state(atol=<scalar>)` held every species to the scalar as given, so a scalar coarser than the model controlled no species' error and the solve could stop on a root of `f` that is not the steady state (issue #1957).** Under the default `criterion="scaled"`, a scalar `atol` (the call's, `set_tolerances`', or the default) is now a ceiling per species, as `run()` reads one, in `steady_state` and `steady_state_batch` alike; `atol=1e-8` is the same solve as none. BIOMD0000000609 at `atol=1e-9` now reaches its steady state by either method. Pass `bngsim.ExactAtol(...)` for the old reading; `criterion="residual"` still takes a scalar as given. A scalar `atol` that is not finite and >= 0 is now refused by name in `steady_state`, `steady_state_batch` and `set_tolerances`, where a NaN came back as a plain `converged=False`.
+
+- **The sensitivity of an event's time is now right where its trigger steps on a sum of species (issue #1804).** The time of a trigger such as `at (floor(X + 2*Y) >= 3)` was differentiated from finite differences taken across the step itself, which weighed `X` and `Y` by the widths of the differences and not by 1 and 2. The forward sensitivities of the event's time, and of everything after it, came out wrong with no warning: -5.03 for -5.75 in one small model. A trigger that steps on one species alone was already right. The previous engine now moves the state and the parameter along each column and finds the crossing again, as the held engine does. Where the time has no derivative, the run is refused by name, where it returned a number. Both engines now also get the column of a species or parameter that such a trigger adds to a much larger species. Triggers with no step in them give the same results as before. Refit a model with such an event if the fit used forward sensitivities.
+
+- **`run_diffrax` no longer steps over a narrow smooth pulse of the clock (issues #1795, #2058).** A Gaussian of area 100 centered at t = 50 left its product at 0. The run now stops at the center of each such pulse, as `Simulator.run` does. It also finds its switch times the way the held engine does, which places more of them: a condition on the sum of two counters and a counter that rises at any constant rate used to be refused, and now run. Between two switch times each condition keeps its value, so a run with a switch takes fewer steps.
+
+- **No `TypeError` from `NfsimSession.__del__` or `RuleMonkeySession.__del__` at
+  exit (issue #1696).** A script that ended with a session still alive could
+  print "Exception ignored in: ...__del__" under its own last message. The run
+  was not affected.
+
+- The held engine (`switches="held"`) no longer takes the wrong branch, with no error, where a state comes to rest on the threshold of a rate law that carries it further away past that threshold, such as a latch (part of #1451). It refuses the run as come to rest, as the previous engine does; it had taken any motion past the threshold as settling which side the state is on, where only a push back does. On two of #1451's six models, 1,436 of 3,220 runs came out up to 86% off, and 40 do now. A state that crosses slowly a threshold that does not depend on time is still answered (#1991). A run that comes to rest that close without reaching the threshold is now refused even where its answer was right, as the previous engine refuses it.
+
+- The held engine no longer misses a slow crossing after a false one (part of #1451). A step's own error could carry a state across a threshold that the rate law was still taking it away from. The run then stayed past the threshold on the rate law from before it, with no error, and never took the real crossing. A state resting 0.001 below a threshold that falls by 0.00001 per unit of time gave 6,000 for a total of 29,600. A run whose state comes to rest within the tolerance of the threshold is now refused.
+
+- **An event on a stepped clock trigger is no longer skipped in a run with
+  sensitivities.** A trigger such as `at (floor((time % 24)/6) >= 2)` or
+  `at ((time % 24.5) > 12)`, whose times only evaluating it places, was seen in
+  such a run only where a solver step happened to end while it was true. With
+  few output rows a dose was missed with nothing said: 0 for 1.653 at `t = 30`,
+  and columns of zeros. The run now ends a step just past each change of the
+  trigger, on `time` or on a counter that advances at a rate of 1, so the dose
+  is given whatever the output rows. A run without sensitivities was right and
+  takes the same steps as before. A trigger that changes more than a million
+  times in a run is refused with sensitivities too now, as it was without.
+  Rerun a fit or a sensitivity analysis whose model has such an event.
+
+- **The held engine no longer refuses a run because an amount came out of the solver a little
+  below 0 (issue #2059).** An amount that should be 0 can come out slightly negative, within the
+  solver's error. A power such as `P^2.002`, or a logarithm, has no value there. Both engines
+  take such an amount as 0 inside their steps, but with `switches="held"` a run could still stop
+  at a switch or an event, with `solver.branch_not_finite`, `run.failed` or `solver.chattering`.
+  This stopped BioModels' MODEL9811206584 as published, and MODEL0911120000 and
+  BIOMD0000000480 when a fit moved their parameters by 0.1%.
+
+- **Sensitivity runs on clones of a model are set up quickly again where there is no C compiler.**
+  With the engine that became the default in this release and the in-process compiler
+  (MIR), the derivatives of the functions were worked out again for each clone of
+  a model that had not been run itself: 1.9 s a clone for 200 functions. This is done
+  once for a model and its clones, as before, and a clone now takes 0.1 s.
+
+- **A saved row exactly on a switch in time is right on the held engine in a model that writes the clock as `time`, without its brackets.** With `F() = if(time/24>=1,1,0)` in a hand-written `.net` file, the row at t = 24 reported F = 0 where the condition holds. BNGsim's formulas take `time` for `time()`, unless the model has a parameter or observable of that name, but the held engine looked for such a switch as one of the state, and could stop a rounding before it. The species were right. Models that BioNetGen, SBML and Antimony write have `time()`, and were not affected.
+
+- **On the held engine, a model with a repeating beat no longer stops with a rate that is not
+  a number where a second beat falls at the same time (issue #2059).** With `switches="held"`,
+  where the two times differed only by rounding, a condition such as `phase >= 0`, which holds
+  before and after a new beat starts, was taken for false for that moment. A piecewise with no
+  `otherwise` then had no value, and the run was refused. BioModels' MODEL1006230027, a heart
+  paced at 135 beats a minute and then at 220, now runs.
+
+- **In the held engine (`Simulator(model, switches="held")`), a short burst that starts when a state crosses a threshold is no longer lost.** With `Y' = piecewise(1000*exp(-1000*(time - 5)), X < exp(-1), 0)`, where X falls slowly to the threshold at t = 5, Y should gain 1. At the default tolerances it gained nothing, and the run gave no message. The run read the rates in the middle and at the end of its step, where the burst was over, and took the crossing for one that changes nothing. It now reads them at the crossing too.
+
+- **The held engine (`Simulator(model, switches="held")`) gives right parameter sensitivities in more models with switches.**
+  - In a model that writes one condition in several functions, such as an epidemic model whose parameters each pick their year with `if(t < 365, ...)`, some sensitivities were approximated by finite differences and could be wrong, with only a log line as a warning. They are now exact.
+  - A rate such as `(X - Xth)^p` with 0 < p < 1 that switches on when `X` crosses `Xth` makes the sensitivity to `Xth` change infinitely fast at that instant. At small `p` the sensitivity could be 26% off, or the run could fail to end. It is now right, or refused with a message that names the parameter. At `p` of about 0.2 and less its error stays between 1e-6 and 2e-5 of its value, even at a tighter tolerance.
+  - Where a switch on the time picks when a pulse starts, and the pulse ends in such a power, the sensitivity to the pulse's length could be wrong with no warning. It is now right.
+  - The previous engine is not affected.
+
+- **The held engine (`Simulator(model, switches="held")`) no longer misses crossings of a condition on the state that turns many times while the solver takes long steps.** An example is a phase that goes round at the rate `w*Y`, where Y is a constant species: with an event on `sin(phase) > 0.3`, a run over 200 days had 42 of the 200 events. An event that shares such a condition with a rate law could also miss some of its firings where the phase slows down (40 of 196 in our test).
+
+- **In the held engine (`Simulator(model, switches="held")`), an event that could never fire because of rounding is now reported.** `at (time - 1 == 1.3)` is true at no floating-point number, and neither is `rem(time, 24) == 8.1` after the first day. Such events were skipped with no message. The run now stops with an error that names the event and says how to write it, as on the previous engine. Where a neighboring number does satisfy the equality, the event now fires. An equality such as `sqrt(time) == 2` is refused when the simulator is made.
+
+- **The held engine (`Simulator(model, switches="held")`) fires an event once for each time its condition turns true, however slowly the state crosses the threshold.** Where the state left the threshold slowly, rounding could turn the condition false and true again while the state was still on it, and the event fired each time: up to 100,000 times for one crossing of `A*B > 1` in our tests, and a delayed event with `persistent=false` could be dropped. The same happened at the start of a run that goes on from one that ended at the crossing. The condition now keeps the value it turned to until the state is clear of the threshold, also into the next run. A state set exactly on a threshold between two runs is still read as it stands. The previous engine is unchanged.
+
+- **In the held engine (`Simulator(model, switches="held")`), an event reads the condition it fires on as true.** `at (q >= limit): S = piecewise(1, q >= limit, 0)` could set 0, for the crossing is known to a rounding error and could leave `q` just short of `limit`. The assignments, the delay and the priority of an event are now read where its trigger is true. An output row at such a crossing of a species that counts at a constant rate reads the condition as it is there too. The previous engine is not affected.
+
+- **The held engine (`Simulator(model, switches="held")`) counts the events of a timer correctly where the timer stands exactly on a threshold.** A countdown `T` that runs from 2 to 0 and is set back to 2 makes `T >= 2` true for that instant alone, and an event on `T >= 2` never fired. A trigger such as `T <= 2` that turned false at the same instant as another event changed the timer's rate could stay true and miss its next event. An output row at the very time a timer reaches its threshold could show the wrong side of the event: `T >= 2` now fires at that time and `T > 2` just after it, as they do for the time itself. An output or an event on the time itself, such as `time > 24`, could show the wrong side on that row too. A run that ended at that time left the event to the next run, and it was lost if the timer was set back between the two. About one in ten of the random timer models we tried gave a wrong count, and now none does. The previous engine is unchanged.
+
+- **The held engine (`Simulator(model, switches="held")`) refuses an event that cannot hold a species at a limit.** `at (N > 3): N = 3`, where N grows, fires without end at one instant. The held engine fired it once and let N grow past 3 with no error. It now refuses the run with a `SimulationError` that names the event and says how to write the limit into the rates, as soon as N is further past 3 than the solver's error can explain. At a loose tolerance, a species that settles a little above the limit can stay within that and is not refused. The previous engine refuses such a run only where the event also changes something else, such as a counter, and is not changed.
+
+- **A run that starts very far from t = 0 gives its switches the right times, or is refused (issue #2060).** From t = 1e17 a switch on a counter clock (a species with `C' = 1`) was taken up to 16 time units from where the counter reached it. Such a run is now planned on time elapsed since its start, and gives the rows of the run from 0. A model that reads `time()` keeps the clock it is given. If it has a switch or an event, and the numbers near that time are too far apart to place it in a run that short, the run raises `UsageError` before it starts. From t = 1e15 it returned rows up to 400 times off, with no error.
+
+- **With sensitivities, the held engine no longer refuses a model for an event that only guards a state against going below zero.** Where `V` decays to 0, an event such as `at (V < 0): V = 0` fires on the solver's error alone, at a time that has no derivative, and the run was refused although the event changes nothing. It now gives the sensitivities of the model without the event. An event at such a time that does change something, such as a dose or a count, is still refused, because whether it fires is then up to the solver.
+
+- **The held engine runs a rate that divides by what its own guard tests (issue #2060).** `if(N > 0, b*S*I/N, 0)` with `N = S + I + R`, the usual way to write an infection in a population that can die out, was refused with `solver.branch_not_finite` once `N` reached 0. So were a Gompertz law, `if(S > 0, k*S*ln(K/S), 0)`, and a removal that several pools share, `if(N > 0, v*A/N, 0)`. The first two go to 0 with the quantity the guard tests, and the engine now reads that limit. A law with no limit there, such as `if(S > 0, k/S, 0)`, is still refused. Where a population dies out by a constant share, the rounding of a sum that is all but 0 no longer decides the guard: it turns off a few absolute tolerances above 0, whether it is written `N > 0`, `N >= 0`, `N != 0` or as `if(N == 0, 0, b*S*I/N)`. The previous engine returned numbers that grew without bound for some run lengths, or stopped, and still does on `switches="live"`.
+
+- **An ODE run of a model with a table function of thousands of points runs again.**
+  The engine that became the default in this release wrote a table into its copy of
+  the model as one `if()` for each point, each inside the one before. A table of
+  5,000 points was refused ("ExprTk compilation failed"), and one of 1,000 took 12 s
+  to make a `Simulator` of. The table is now searched by splitting it in two again and
+  again, so 5,000 points nest 13 deep. Making the first `Simulator` of a model takes
+  about 2 s for a table of 1,000 points and 7 s for one of 5,000, and one of a clone
+  of it less than 0.1 s. The previous engine (`switches="live"`) takes less than
+  0.1 s for either, and is the one to use where that first wait matters.
+
+- **The held engine runs a model with no species (issue #2059).** Such a model has only
+  parameters and rules, so its outputs are formulas of the time. `switches="held"` refused it.
+  It now gives the same results as the previous engine.
+
+- **In the held engine (`Simulator(model, switches="held")`), a run no longer steps across a pole of a rate law that is inside an `if`.** With `R1: -> X; piecewise(k*X/(1 + X), time < 100, 0) - s`, X falls to -1, where the rate has no value and the solution ends. The run went on and returned numbers as large as 1e16 with no error. It now stops with the error that the same law gives with no `if`, `solver.pole_crossed`. On both engines, a denominator that chooses between two values by a parameter, such as `piecewise(X, k > 5, 1)`, is now watched as well.
+
+- **In the held engine (`Simulator(model, switches="held")`), sensitivities are exact for a power that runs out in both the time and an amount**, such as `piecewise((1 - time/4 - Y)^1.5, 1 - time/4 - Y > 0, 0)`. They were approximated by finite differences. For a power below 1 the approximation was up to 12% off, with only a line in the log. That run now stops with an error, as it does for the same law written with `max`.
+
+- **The held engine (`Simulator(model, switches="held")`) gives the right sensitivities where a model stands balanced between two one-way rates (issue #2059).**
+  - BNGL models often write one signed flow as two rates, such as `max(a - b, 0)` one way and `max(b - a, 0)` the other, or the same with `if`. Where a run started at `a = b`, was put there by an event, or settled there, where an event read both rates there, or where `a` is a fixed species that equals the parameter `b`, the held engine read both rates as on, or both as off. The sensitivities were then wrong with no warning: 1.25 where 1.02 is right, in a small example. The two rates now count as the one flow they are.
+  - A run with many such pairs balanced at once, such as a row of ten compartments filled alike, is no longer refused with "too many coupled state switches".
+  - The previous engine is not affected. For the pair written with `if(a > b, ...)` and `if(a < b, ...)`, it still returns a wrong sensitivity in such a run.
+
+- **The held engine (`Simulator(model, switches="held")`) runs models whose rates have no value at the instant they switch on.**
+  - A share such as `if(A + B > 0, A/(A + B), 0)` is 0/0 while both pools are empty. A run in which the pools began to fill, at the start or at a dose, was refused. It now runs, with its sensitivities.
+  - So does the usual law of drug release, `(b/a)*((t - dose)/a)^(b - 1)*exp(-((t - dose)/a)^b)`, whose rate is infinite at the dose where `b` is less than 1.
+  - A rate whose integral is infinite, such as `1/(t - dose)`, is still refused with a message that names it. So is a release too steep for the engine to follow closely: `b` under about 0.1, or under 0.2 to 0.3 with sensitivities.
+  - The previous engine is not affected.
+
+- **The held engine (`Simulator(model, switches="held")`) no longer refuses some models that the previous engine gets right (issue #2059).**
+  - A long run could stop with "the state has come to rest on the surface" in a model whose steady state sits at the threshold of an `if`, though both sides of the `if` give the same rate there. The published model Lander2009 did this. Such a run now finishes.
+  - Parameter sensitivities are now given in that same case, where two rates that change over without a jump, such as `max(A - 1, 0)`, do so together, where one event reads what another event wrote at the same instant, where the state settles on the threshold of an event that only sets a flag, and the flag multiplies a rate that is 0 there (the published model BIOMD0000000148), and where a rate starts as a small power of the time, such as `(t - on)^0.05`.
+  - Where a net rate is split into `if(v > 0, v, 0)` and `if(v < 0, -v, 0)`, `v` is a quotient such as `A/B - 1`, and the state settles exactly at `v = 0`, the held engine still refuses the sensitivity. The previous engine returns a wrong one there with no warning.
+  - The previous engine is not affected.
+
+- **In the held engine (`Simulator(model, switches="held")`), a steady state that sits exactly on the threshold of a switch is no longer called stable when it is not.** An empty pool that makes more of itself, under a rate such as `if(S > 0, 2*S/(1 + S), 0)`, was reported as `"stable"` at 0, though any amount of `S` grows. `root_stability` and `eigenvalues` now take both sides of the threshold into account. The previous engine is not affected.
+
+- **In the held engine (`Simulator(model, switches="held")`), a state no longer stops at a value a rate law singles out with `==`.** With the rate `if(I == 4, 0, b*I)`, `I` grew to 4 and stayed there. It now goes on, as in other simulators. A pool that empties under `if(X == 0, 0, k)` still stops at 0. It now also stays there: at the next event or switch, or in a second `run`, it went on below 0. So did the pool that empties first under `if(X*Y == 0, 0, k)`, which now stops too, and so does what else is written to stop with a pool that has emptied. A variable of a rate rule, which can be negative, passes 0. The previous engine is not affected.
+
+- **In the held engine (`Simulator(model, switches="held")`), a timer that an event stops at its limit fires the event again when it is restarted.** With `at (T > 1): T = 1, on = 0` and a later event that sets `on = 1`, `T` is past its limit at once, and the event should fire again. The engine took the condition to be true still, so the event did not fire and `T` ran on. An infusion switched off that way never stopped a second time. The previous engine was right and is not changed.
+
+- **The held engine reads `atol="tracking"` wherever it asks how near a switch the state is (issue #2060).** With a tracked tolerance the solver follows a species down by up to twelve decades. The engine measured that nearness with the tolerance the run starts with. A state at rest 1e-6 above its threshold, in a run that starts at 1000, was refused as being on the threshold. It now uses the tolerance the solver has there, as the previous engine does.
+
+- **`net_to_sbml` and `write_sbml` keep the grouping of a comparison under a
+  unary plus.** `(+(a!=b))<c` compares the truth value of `a!=b` with `c`, and
+  was written as `a!=b && b<c`, with no warning.
+
+- **`method="nf"` makes the new bond of a rule that moves a bond to its first
+  reactant.** For `Z(l) + A(b!1).B(a!1) -> Z(l!1).A(b!1) + B(a)`, NFsim broke
+  the A-B bond and left out the Z-A bond, with no error, so the run lost its
+  complexes. The same rule with its reactants in the other order was right. A
+  rule that puts a molecule into a chain or a ring could lose one or both new
+  bonds. The NFsim that ships with BioNetGen 2.9.5 has the same fault. ODE, SSA and
+  RuleMonkey runs were not affected.
+
+- **A network-free run no longer warns that it rounded a seed amount that is a whole number but for rounding error.** `A0 f*N` with `f 0.57` and `N 100` works out to 56.99999999999999, and `method="nf"`, `method="rm"` and their sessions warned that the engine on its own starts one molecule lower, at 56. It starts at 57, as bngsim does. The SSA, which gave no such warning, already read an amount as the whole number it is within one part in a billion of.
+
+- **A `method="rm"` run no longer hangs, or stops on a rate it never reaches, where a rate reads `time()`.** A jump to a very large rate, such as `if(time()>5.3, 1e12, 0)`, could keep the run from ever returning, whatever its `timeout`. A falling rate such as `k*(t0 - time())*Atot` could be refused as negative though the last `A` was gone before `t0`. (richardposner/RuleMonkey#222)
+
+- **`method="rm"` and `RuleMonkeySession` now count and fire as BioNetGen's network does on several shapes they ran wrong with no error.** The vendored RuleMonkey is now 3.16.0. The numbers are 3.14.3's beside the network's, at t = 10 on our test models. A rule that binds two different patterns of one molecule type on one site ran too slowly (501 free A for 333). A `Species` observable whose relation a count of 0 satisfies, such as `R()<1`, read 0 for 2595, and so did a rate that reads it. A pattern joined only by `.` kept an old count after a change several bonds away: an observable read 0 for 158, and a rule left 22 of 200 phosphorylated for 60. A rule that makes a molecule with a repeated component set the state of the first only (0 for 200). An unchanged reactant bonded through a molecule with a choice of sites could never fire (0 for 50). A local-rate rule stalled beside a much faster molecule (1 for 317). A molecule deleted in the event that refilled its slot was still counted (65 for 112). (richardposner/RuleMonkey#215, #216, #218, #223, #226, #236, #237, #241)
+
+- **`RuleMonkeySession.set_param` and `set_params` reach a derived parameter written with `**`, `!`, `~` or `~=`.** BNG2.pl copies those operators into the XML. RuleMonkey 3.14.3 could not read them and left the parameter at the value it was loaded with, with no error, and so every rate and seed amount that reads it: with `sq = k**2` and `chain = 10*sq`, `set_param("k", 3)` left `chain` at 10 for 90. RuleMonkey 3.15.0 reads them as BNG2.pl does. A change that reaches a parameter it cannot evaluate, such as `1D3*k`, is now refused by name and sets nothing: a `ParameterError` from a session, a `SimulationError` from a `method="rm"` run. (richardposner/RuleMonkey#253)
+
+- **`method="rm"` and `RuleMonkeySession` run a rule whose unchanged reactant is joined only by a dot, instead of refusing it.** RuleMonkey 3.14.3 never fired `A(s~0) + F().G() -> A(s~1) + F().G() k`, so bngsim refused such a rule. RuleMonkey 3.15.0 fires it once per complex that holds the pattern, as BioNetGen's network and `method="nf"` do: 2426 of 4000 substrates are left on our test model. With three or more reactants, RuleMonkey still refuses a pattern whose molecules no bond joins. (richardposner/RuleMonkey#216)
+
+- **`method="rm"` and `RuleMonkeySession` work from the full value of each parameter, not the eight digits in the XML.** BNG2.pl writes `third 1/3` as 0.33333333. With `sixth 1/6` and `big` at 1e9, a function `100+(third-2*sixth)*big` ran at 90, for 100, and `if(third*3==1,100,10)` at 10, for 100, with no error. An energy pattern with such a term held 256 complexes on our test model, for the network's 151. Arrhenius rates, a table read at a parameter, `evaluate` and the derived parameters after a `set_param` are right too. `get_parameter` still gives the number in the XML. NFsim still works from the eight digits. (richardposner/RuleMonkey#267, #269)
+
+- **`method="rm"` and `RuleMonkeySession` refuse, with a `ModelError` that names the fault, BNG XML that RuleMonkey 3.14.3 misread with no error.** These are a parameter, seed amount, energy or rate constant that reads `time()`, which was read as 0; a seed molecule of an undeclared type, which could crash the process; a seed molecule with an undeclared component or state, which was made with its first declared state; a product with more copies of a component than its type declares; and an observable with an unknown quantity relation, which counted nothing. BNG2.pl writes none of them, so only hand-edited XML has one. A damaged state file is refused by `RuleMonkeySession.load_state` with a `SimulationError` that names the file and the fault. (richardposner/RuleMonkey#204, #205, #209, #218, #223, #224)
+
+- **`method="rm"` and `RuleMonkeySession` read a negative number raised to a power in BioNetGen 2.9.3's XML as BioNetGen means it.** BNG2.pl 2.9.3 leaves out the brackets and writes `(-2)^k` as `-2^k`. In a function or an energy pattern RuleMonkey read that as `-(2^k)`, with no error: `20+(-2)^k` was 16 at `k = 2`, for 24, and so was any rate that used it. It is now read as `(-2)^k`, or refused by name in an expression BNG2.pl could not have written. XML from BNG2.pl 2.9.5 and later keeps the brackets and is not affected. (richardposner/RuleMonkey#261)
+
+- **`method="rm"` and `RuleMonkeySession` refuse a number written `1D3` in a function, an energy pattern or a `value=`, with a `ModelError` that names it.** BNG2.pl takes `D`, `F` and `G` for exponent markers and copies such a number into the XML. RuleMonkey read it as 1 times `D3`, so in a model with a parameter of that name the function ran at a wrong value, with no error. `RuleMonkeySession.evaluate` refuses it with a `ParameterError`. Write `1E3`. (richardposner/RuleMonkey#267)
+
+- **A parameter change on `method="rm"` or in a `RuleMonkeySession` reaches a derived parameter that turns on a zero written `0.0`.** BNG2.pl counts such a zero as true, so with `x 0.0` and `c 5` it writes `if(x,c,7)` into the XML as 5. RuleMonkey 3.14.3 got 7 for it, and after `set_param("c", 4)` left the parameter at 5, for BNG2.pl's 4, with no error, and so every rate and seed amount that reads it. RuleMonkey 3.16.0 works such a parameter out as BNG2.pl does, and `x && y` as the BNG2.pl version named in the XML does. A `Model`, which reads the `.net`, counts `0.0` as false. A `method="rm"` run is therefore refused, with a `SimulationError` that names the parameter and both numbers, where a change you made to the model leaves the two apart: `method="ode"` would run on 7 and `"rm"` on 4. Write the zero as `0`: in a session, `set_param("x", 0)` is no change, and `x` still counts as true. A session also refuses, with a `ParameterError`, a change that reaches a parameter whose `value=` was edited by hand and no longer agrees with its `expr=`. (richardposner/RuleMonkey#258, #270)
+
+- **A `RuleMonkeySession` goes on at the right rates after `add_molecules` and after a molecule-limit stop.** A local rate that also reads a global count was not brought up to date by `add_molecules`: none of 400 molecules reacted where 220 should have. A molecule added in a deleted one's place took the deleted one's local rate. After a stop at `molecule_limit`, the next `step_to` or `simulate` used the rates from before the stop (7 of 200 left for 74). A segment of 1e-15 time units or less read the starting counts at every sample. None of these gave an error. `add_molecules` now also refuses at once a local rate it makes negative or not finite, as `add_species` does, where the next event used to. An edit refused for such a rate now ends the session until the next `initialize()`: the session used to go on with the molecules in it, so mending the parameter and calling again added them twice, with no error. (richardposner/RuleMonkey#225, #238, #239, #243, #256)
+
+- **`method="rm"` and `RuleMonkeySession` refuse a table function whose expression RuleMonkey cannot work out.** RuleMonkey dropped the whole expression and used the bare table value, with no error. Two `tfun()` calls in one function did this: `100*(tfun(...)+tfun(...))` was 5 on our test model, for 510. BNG2.pl writes only the first table of such a function into the XML, so it is now refused by name with a `ModelError` when the XML is read. Any other expression that does not compile stops the run with the error it gives in a function without a table. Give each `tfun()` a function of its own, and combine those. (richardposner/RuleMonkey#263)
+
+- **A plain run of a model with very long rate laws no longer needs gigabytes of memory.** BioModels BIOMD0000000628 (139 species) took 12 GB and 34 s to set up and run for the first time where BNGsim compiles models itself, as it does on a computer with no C compiler, and 2.4 GB and 24 s with one. The derivatives of its rate laws came to 26 million characters. Past 5 million, BNGsim now uses the finite-difference Jacobian, as it did for this model before the new ODE engine became the default: 0.3 GB and 6 s, in as many steps. It is the only one of 1,286 BioModels that this changes. A run with sensitivities still derives them all, as before. `Model.analytical_jacobian_status` says so, and `BNGSIM_JAC_DERIV_BUDGET_S=inf` keeps the analytical Jacobian.
+
 ## [0.21.0] - 2026-12-20
 
 ### Added

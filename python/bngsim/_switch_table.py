@@ -378,7 +378,7 @@ class ModelText:
                 for t in core.table_function_tables
             ),
         )
-        text = in_domain(_tables_called(text))
+        text = in_domain(_clock_called(_tables_called(text)))
         if read is not None:
             read[id(core)] = (core, text)
         return text
@@ -417,9 +417,37 @@ def _tables_called(text: ModelText) -> ModelText:
         + r")(?![A-Za-z0-9_.])(?!\s*\()"
     )
 
-    def called(t: str) -> str:
-        return bare.sub(lambda m: m[0] + "()", t)
+    return _each_text(text, lambda t: bare.sub(lambda m: m[0] + "()", t))
 
+
+#: A number, exponent included, or a name with the bracket after it. A number is read first, so
+#: the ``time`` of ``2time`` is a name, as ExprTk reads it, and that of ``x2time`` is not.
+_NUMBER_OR_NAME = re.compile(r"[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?|[A-Za-z_][A-Za-z0-9_.]*(?:\s*\()?")
+
+
+def _clock_called(text: ModelText) -> ModelText:
+    """``text`` with a bare ``time`` called: ``if(time>=5,k,0)`` as ``if(time()>=5,k,0)``. ExprTk
+    reads the two as one, unless the model has a symbol of that name, which the bare word then is
+    (#776). Left bare, the clock would be a name the model does not declare, and a switch at a
+    time would be looked for as one of the state, whose instant is known only to a rounding."""
+    if any(
+        name == "time"
+        for names in (text.functions, text.parameters, text.observables)
+        for name, _ in names
+    ):
+        return text
+
+    def called(t: str) -> str:
+        if "time" not in t:
+            return t
+        return _NUMBER_OR_NAME.sub(lambda m: "time()" if m[0] == "time" else m[0], t)
+
+    return _each_text(text, called)
+
+
+def _each_text(text: ModelText, called: Callable[[str], str]) -> ModelText:
+    """``text`` with every formula of it, a function's to an event's priority, put through
+    ``called``."""
     return replace(
         text,
         functions=tuple((n, called(t)) for n, t in text.functions),

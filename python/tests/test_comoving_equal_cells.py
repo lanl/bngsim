@@ -175,12 +175,20 @@ print(json.dumps(report))
 """
 
 # Each build below takes about 1.5 s on an M-series Mac and the whole process
-# about 3 s; CI's Macs run about four times slower.
-_BOUND_S = 60.0
+# about 3 s; CI's Macs run about four times slower, and a build under the
+# sanitizers more (sanitizers.yml sets the scale).
+_BOUND_S = 60.0 * float(os.environ.get("BNGSIM_TEST_TIMEOUT_SCALE", "").strip() or 1)
 
 
 def _build_apart(tmp_path, path: Path, reader: str, params, run: bool) -> dict:
-    env = {**os.environ, "BNGSIM_CODEGEN_CACHE_DIR": str(tmp_path / "cache")}
+    # No derivation budget: past its 20 s the build declines the analytic columns,
+    # and a busy sanitizer runner took that long (#2531). The bound above is what
+    # holds a build that does not return.
+    env = {
+        **os.environ,
+        "BNGSIM_CODEGEN_CACHE_DIR": str(tmp_path / "cache"),
+        "BNGSIM_SENS_DERIV_BUDGET_S": "inf",
+    }
     try:
         out = subprocess.run(
             [

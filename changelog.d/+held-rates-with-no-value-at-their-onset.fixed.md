@@ -1,5 +1,0 @@
-- **The held engine (`Simulator(model, switches="held")`) runs models whose rates have no value at the instant they switch on.**
-  - A share such as `if(A + B > 0, A/(A + B), 0)` is 0/0 while both pools are empty. A run in which the pools began to fill, at the start or at a dose, was refused. It now runs, with its sensitivities.
-  - So does the usual law of drug release, `(b/a)*((t - dose)/a)^(b - 1)*exp(-((t - dose)/a)^b)`, whose rate is infinite at the dose where `b` is less than 1.
-  - A rate whose integral is infinite, such as `1/(t - dose)`, is still refused with a message that names it. So is a release too steep for the engine to follow closely: `b` under about 0.1, or under 0.2 to 0.3 with sensitivities.
-  - The previous engine is not affected.

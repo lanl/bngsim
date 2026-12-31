@@ -565,6 +565,52 @@ def test_a_name_no_one_declares_is_read_as_state_and_reported():
     assert table.unresolved == frozenset({"W"})
 
 
+def test_a_bare_time_is_the_clock_unless_the_model_has_a_symbol_of_that_name():
+    """ExprTk calls a function of no arguments without its brackets, so the
+    engine reads a bare ``time`` as ``time()``, and the table reads it so too:
+    in a function, a derived parameter and each formula of an event. It is no
+    part of a longer name, and a model's own parameter or observable of that
+    name is what the bare word reads (#776)."""
+    from bngsim._bngsim_core import ModelBuilder
+
+    def text(own=None):
+        b = ModelBuilder()
+        b.add_parameter("k", 2.0)
+        b.add_parameter("x2time", 1.0)
+        b.add_parameter("time_", 1.0)
+        x = b.add_species("X", 5.0)
+        if own == "parameter":
+            b.add_parameter("time", 7.0)
+        if own == "observable":
+            b.add_observable("time", [(x, 1.0)])
+        b.add_function("f", "if(time/k>=1,x2time*time_,2time+1.5e1time+time ())")
+        b.add_event("e", "time>k", [(x, "k*time")], delay_expr="0.1*time", priority_expr="time")
+        core = b.build()
+        return core, ModelText.of(core)
+
+    core, read = text()
+    assert dict(read.functions)["f"] == (
+        "if(time()/k>=1,x2time*time_,2time()+1.5e1time()+time ())"
+    )
+    (e,) = read.events
+    assert (e.trigger, e.assignments, e.delay, e.priority) == (
+        "time()>k",
+        ((0, "k*time()"),),
+        "0.1*time()",
+        "time()",
+    )
+    # What the engine makes of it: 2*0.5 + 15*0.5 + 0.5 before 2, and 1 after.
+    assert core._eval_functions(0.5, [5.0])["f"] == 9.0
+    assert core._eval_functions(3.0, [5.0])["f"] == 1.0
+    table = read_switches(read)
+    assert {s.reads for s in table} == {"time"} and table.unresolved == frozenset()
+    for own, value in (("parameter", 1.0), ("observable", 1.0)):
+        core, read = text(own)
+        assert dict(read.functions)["f"].startswith("if(time/k>=1,")
+        assert core._eval_functions(0.5, [5.0])["f"] == value
+        assert "time" not in {s.reads for s in read_switches(read)}
+
+
 def test_a_cycle_of_functions_is_read_as_state_without_recursing():
     table = _table("f1 + 1", "f0 + 1", "if(f0 > c, 1, 0)", "if(f3 > c, 1, 0)")
     assert [s.reads for s in table] == ["state", "state"]

@@ -77,13 +77,14 @@ BNGsim provides all standard ExprTk functions plus BNG-specific extensions:
 **Time**:
 - `time()` — current simulation time (updated by CVODE/SSA at each step)
 
-`time()` is the only way to read the clock. `t` is **not** an alias for it: it
-is left free as an ordinary identifier, so that a model may name a parameter or
-observable `t` (the BNGL counter idiom `Molecules t counter()` is why), matching
-BNG2.pl. A bare `t` in an expression is that model symbol, and `t()` is the same
-symbol written as a zero-argument call — the form BNG2.pl emits and which BNGsim
-accepts for any scalar. In a model that defines no `t`, both spellings fail to
-compile rather than falling back to the clock.
+Write `time()` to read the clock. BNGsim also reads a bare `time` as the clock in a
+model that has no parameter or observable of that name, but BNG2.pl refuses such a
+model. `t` is **not** an alias for the clock: it is left free as an ordinary
+identifier, so that a model may name a parameter or observable `t` (the BNGL counter
+idiom `Molecules t counter()` is why), matching BNG2.pl. A bare `t` in an expression
+is that model symbol, and `t()` is the same symbol written as a zero-argument call —
+the form BNG2.pl emits and which BNGsim accepts for any scalar. In a model that
+defines no `t`, both spellings fail to compile rather than falling back to the clock.
 
 A model may also declare a scalar named `time` itself: BNG2.pl rejects a
 parameter named `time` but accepts an observable named `time`, and a

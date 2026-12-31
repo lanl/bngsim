@@ -31,6 +31,7 @@ from pathlib import Path
 import bngsim
 import numpy as np
 import pytest
+from bngsim import _steady_form
 
 _NETS_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "models" / "net" / "ode"
 
@@ -294,6 +295,7 @@ class TestTheKeyword:
             ss = sim.steady_state(method=method, tol=1e-9, max_time=1e6)
             assert ss.converged
             assert (ss.linear_solver, ss.klu_ordering) == ("klu", name)
+            assert _steady_form.steady_state(ss)["klu_ordering"] == name
             found[name] = np.asarray(ss.concentrations, dtype=float)
         assert np.array_equal(found["colamd"], by_variable)
         # The march alone leaves the ordering's roundoff in the root, and is the
@@ -375,6 +377,7 @@ class TestTheKeyword:
         monkeypatch.setenv("BNGSIM_KLU_ORDERING", "metis")
         refused = solve()
         assert refused.converged and refused.klu_ordering == ""
+        assert _steady_form.steady_state(refused)["klu_ordering"] is None
         assert np.array_equal(np.asarray(refused.concentrations), np.asarray(unset.concentrations))
 
     def test_a_rerun_in_the_same_ordering_has_nothing_to_say(self, monkeypatch):

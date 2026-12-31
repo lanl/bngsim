@@ -14,6 +14,8 @@ import math
 import bngsim
 import numpy as np
 import pytest
+from bngsim._expr_tree import If, Num
+from bngsim._held import _by_halves
 from bngsim._switch_table import breaking_knots
 
 # ── Which knots a table breaks at ───────────────────────────────────────────
@@ -164,6 +166,42 @@ def test_a_run_stops_only_where_a_table_breaks(tmp_path) -> None:
         t_span=(0.0, 3.0), n_points=4, rtol=1e-11, atol=1e-13
     )
     np.testing.assert_allclose(r.species, ref.species, atol=1e-6)
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 7, 8, 9, 1000])
+def test_the_piece_is_found_by_halves(n) -> None:
+    # Each leaf is reached by the branch of its number, in no more tests than halving takes.
+    tree = _by_halves([Num(str(i)) for i in range(n)], lambda j: Num(str(j)))
+    for b in {0, 1, n // 2, n - 2, n - 1} & set(range(n)):
+        node, tests = tree, 0
+        while isinstance(node, If):
+            node, tests = node.then if b >= int(node.cond.text) else node.otherwise, tests + 1
+        assert node.text == str(b)
+        assert tests <= math.ceil(math.log2(n))
+
+
+@pytest.mark.parametrize("method", ["linear", "step"])
+def test_a_table_of_thousands_of_points_runs(tmp_path, method) -> None:
+    """Oracle: the integral of the table itself. Before: one if() for each point, inside the
+    one before it, so 5000 points were "ExprTk compilation failed", and 1000 took a Simulator
+    12 s to make and ran a build with large stack frames out of stack."""
+    n = 5000 if method == "step" else 700
+    xs = np.linspace(0.0, 10.0, n)
+    ys = 2.0 + np.sin(xs)
+    area = np.sum(ys[:-1] * np.diff(xs)) if method == "step" else np.trapezoid(ys, xs)
+    data = ",".join(f"[{','.join(repr(float(v)) for v in vs)}]" for vs in (xs, ys))
+    path = tmp_path / "m.net"
+    path.write_text(
+        "begin parameters\n    1 k 1\nend parameters\n"
+        f'begin functions\n    1 F() tfun({data},time,method=>"{method}")\nend functions\n'
+        "begin species\n    1 A() 0\nend species\n"
+        "begin reactions\n    1 0 1 F\nend reactions\n"
+    )
+    sim = bngsim.Simulator(
+        bngsim.Model.from_net(str(path)), method="ode", switches="held", codegen=False
+    )
+    r = sim.run(t_span=(0.0, 10.0), n_points=3, rtol=1e-9, atol=1e-11)
+    assert r.species[-1, 0] == pytest.approx(area, rel=1e-12 if method == "step" else 1e-6)
 
 
 def test_a_table_only_a_report_reads_before_a_time_is_known(tmp_path) -> None:

@@ -502,17 +502,17 @@ class TestCostIsBounded:
 
     def test_the_rewrite_finishes_fast(self):
         expr = _pathological()
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         _remove_removable_power_denominators(expr)
-        assert time.perf_counter() - t0 < 2.0
+        assert time.process_time() - t0 < 2.0
 
     def test_a_real_derivative_prints_fast(self):
         """End to end through ``sympy_to_c``, differentiating first — the call
         shape ``_analyze_output_sens`` and the Jacobian emitters actually make."""
         deriv = sp.diff(_pathological(), _KS[0])
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         out = sympy_to_c(deriv, lambda _n: "z")
-        elapsed = time.perf_counter() - t0
+        elapsed = time.process_time() - t0
         assert out is not None
         assert elapsed < 2.0
 
@@ -535,6 +535,6 @@ class TestCostIsBounded:
         # every candidate pair is rejected — the worst case, not the lucky one.
         expr = sp.Mul(big**2, sp.Pow(b1 + b2 + x, -1), evaluate=False)
 
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         _remove_removable_power_denominators(sp.diff(expr, _KS[0]))
-        assert time.perf_counter() - t0 < 2.0
+        assert time.process_time() - t0 < 2.0

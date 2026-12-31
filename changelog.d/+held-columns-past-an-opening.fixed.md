@@ -1,5 +1,0 @@
-- **The held engine (`Simulator(model, switches="held")`) gives right parameter sensitivities in more models with switches.**
-  - In a model that writes one condition in several functions, such as an epidemic model whose parameters each pick their year with `if(t < 365, ...)`, some sensitivities were approximated by finite differences and could be wrong, with only a log line as a warning. They are now exact.
-  - A rate such as `(X - Xth)^p` with 0 < p < 1 that switches on when `X` crosses `Xth` makes the sensitivity to `Xth` change infinitely fast at that instant. At small `p` the sensitivity could be 26% off, or the run could fail to end. It is now right, or refused with a message that names the parameter. At `p` of about 0.2 and less its error stays between 1e-6 and 2e-5 of its value, even at a tighter tolerance.
-  - Where a switch on the time picks when a pulse starts, and the pulse ends in such a power, the sensitivity to the pulse's length could be wrong with no warning. It is now right.
-  - The previous engine is not affected.

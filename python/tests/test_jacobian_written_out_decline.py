@@ -80,10 +80,13 @@ def _dilution(n: int) -> str:
 
 
 def _built(n: int, **kw):
+    """The model of ``n`` rules, its Simulator, and the processor time the
+    Simulator took to make. Not the wall clock: a build of 0.05 s read 3.06 s
+    there on a CI Mac that was busy with other work."""
     model = bngsim.Model.from_sbml_string(_dilution(n))
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     sim = bngsim.Simulator(model, method="ode", **kw)
-    return model, sim, time.perf_counter() - t0
+    return model, sim, time.process_time() - t0
 
 
 def _y(sim):
@@ -118,7 +121,7 @@ def test_the_issues_model_builds_in_milliseconds_and_runs_as_fd(n):
 
 def test_the_codegen_run_builds_fast_too():
     model, sim, built = _built(18, codegen=True)
-    assert built < 30.0, built  # the C compile, not the derivation
+    assert built < 30.0, built  # the derivation took 57 s
     assert model.analytical_jacobian_decline["kind"] == "written_out"
     _fd_model, fd, _ = _built(18, jacobian="fd", codegen=True)
     np.testing.assert_allclose(_y(sim), _y(fd), rtol=1e-12, atol=0)

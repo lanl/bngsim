@@ -188,6 +188,7 @@ def test_the_inlining_does_not_fold_a_condition_past_the_cap(monkeypatch):
     def count(n):
         return {"n_lock": " + ".join(f"if(time() > {k}*d, 1, 0)" for k in range(n))}
 
+    J._compacted.cache_clear()
     J._compact_inlined(law, count(3))  # 8 branches: substituted, and folded
     assert folds
     folds.clear()

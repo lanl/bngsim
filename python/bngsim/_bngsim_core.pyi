@@ -1949,13 +1949,18 @@ class SolverOptions:
     def timeout_seconds(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
 class SolverStats:
-    klu_ordering: int
     steady_state_reached: bool
     def __init__(self) -> None:
         ...
     def __repr__(self) -> str:
         ...
     def to_dict(self) -> dict:
+        ...
+    @property
+    def klu_ordering(self) -> int:
+        ...
+    @klu_ordering.setter
+    def klu_ordering(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
     def linear_solver(self) -> int:
