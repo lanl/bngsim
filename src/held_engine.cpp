@@ -183,11 +183,15 @@ bool Loop::go_on(double tout) {
     const double next_stop = std::min(sched.next_time(), pending);
     const double target = std::min(tout, next_stop);
     AdvanceResult found;
+    // What is read again just past an instant is read at the state there, and so is a timer that
+    // turns there but for its rounding.
+    const auto same_state = [&] {
+        return target != tout && integ.where_it_restarted(target) &&
+               (target == as_written.read_again_at() || timers_turn_here());
+    };
     if (integ.time() == target) {
         // Already there.
-    } else if (integ.too_close(target)) {
-        // What is read again just past an instant is read at the state there, and so is a timer
-        // that turns there but for its rounding.
+    } else if (integ.too_close(target) || same_state()) {
         if (target == tout || (target != just_after(integ.time()) && !timers_turn_here()))
             host.in_band(integ.time(), target, integ.state());
     } else {

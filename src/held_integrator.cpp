@@ -46,6 +46,14 @@ const double *CvodeSimulator::Impl::CvodesIntegrator::sensitivities() {
     return stepped_ ? columns_->read(u_now_, state()) : columns_->data();
 }
 
+void CvodeSimulator::Impl::CvodesIntegrator::sensitivities_at(const double *x,
+                                                              std::vector<double> &s) {
+    if (stepped_ && columns_->frames().any())
+        columns_->read_on_step(u_now_, x, s);
+    else
+        Integrator::sensitivities_at(x, s);
+}
+
 bool CvodeSimulator::Impl::CvodesIntegrator::flows(double t, const double *x, double *f,
                                                    const double *s, double *fs) {
     flows_as_they_stand(t, x, f);
@@ -190,6 +198,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::reinit(double t, double u) {
     if (flag != CV_SUCCESS)
         throw std::runtime_error("CVodeReInit failed at the held run's restart at t = " +
                                  std::to_string(t) + ": flag " + std::to_string(flag));
+    CVodeSetInitStep(solver_.mem, start_.first_step(u));
     solver_.data.clock.restart(t, u);
     if (columns_)
         columns_->reinit(t);

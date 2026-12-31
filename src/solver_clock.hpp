@@ -2,9 +2,9 @@
 
 #pragma once
 
-#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace bngsim {
 
@@ -16,28 +16,31 @@ namespace bngsim {
 // The names in the held engine: `t` is a time of the run, `u` one on the solver's clock. The two
 // are the same, to the bit, until the first restart.
 //
-// The run's time at `u` is the last double at or before it. So a condition on the time, which
-// changes at a double T, changes at own(T) on the solver's clock and nowhere else, whether CVODES'
-// root finder looks for it, the screen of its steps, or the search along the run's times. A state's
-// crossing, though, is placed between two doubles of the run, and what the run restarts at there is
-// not that crossing's time but the double before it: `past_` is by how much, and it is kept.
+// The run's time at `u` is the last double at or before it, and own(T) is the first `u` that is not
+// before T, both of the exact sum. So a condition on the time, which changes at a double T, changes
+// at own(T) on the solver's clock and nowhere else, whether CVODES' root finder looks for it, the
+// screen of its steps, or the search along the run's times. A state's crossing, though, is placed
+// between two doubles of the run, and what the run restarts at there is not that crossing's time
+// but the double before it: `past_` is by how much, and it is kept.
 class SolverClock {
   public:
     // Where time `t` of the run is on the solver's clock.
-    double own(double t) const { return moved_ ? (t - origin_) - past_ : t; }
+    double own(double t) const {
+        if (!moved_ || !std::isfinite(t - origin_))
+            return moved_ ? t - origin_ : t;
+        const auto [u, rest] = sum(t, -origin_, -past_);
+        return rest > 0.0 ? std::nextafter(u, std::numeric_limits<double>::infinity()) : u;
+    }
 
     // The time of the run at `u`.
     double time(double u) const {
         if (!moved_ || !std::isfinite(u))
             return u;
         const double most = std::numeric_limits<double>::max();
-        double t = std::min(origin_ + (u + past_), most);
-        while (own(t) > u)
-            t = std::nextafter(t, -most);
-        for (double next = std::nextafter(t, most); next > t && own(next) <= u;
-             next = std::nextafter(t, most))
-            t = next;
-        return t;
+        if (!std::isfinite(u + origin_))
+            return std::copysign(most, u);
+        const auto [t, rest] = sum(u, origin_, past_);
+        return rest < 0.0 ? std::nextafter(t, -most) : t;
     }
 
     // The solver starts at 0 where it stood at `u`, at time `t` of the run.
@@ -52,6 +55,21 @@ class SolverClock {
     bool moved() const { return moved_; }
 
   private:
+    // a + b, and what is left over of the exact sum.
+    static std::pair<double, double> add(double a, double b) {
+        const double s = a + b;
+        const double b_in_s = s - a;
+        return {s, (a - (s - b_in_s)) + (b - b_in_s)};
+    }
+    // The double nearest a + b + c, and a number with the sign of what is left over.
+    static std::pair<double, double> sum(double a, double b, double c) {
+        const auto [ab, ab_rest] = add(a, b);
+        const auto [abc, abc_rest] = add(ab, c);
+        const auto [rests, least] = add(ab_rest, abc_rest);
+        const auto [s, rest] = add(abc, rests);
+        return {s, rest + least};
+    }
+
     double origin_ = 0.0;
     double past_ = 0.0;
     bool moved_ = false;

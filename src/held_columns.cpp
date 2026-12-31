@@ -256,7 +256,7 @@ bool CvodeSimulator::Impl::HeldFrames::owns(int column, double rate) const {
 // ─── HeldColumnStart ────────────────────────────────────────────────────────
 
 bool HeldColumnStart::set(double t, double u, const double *x, const double *s, const double *fs,
-                          std::exception_ptr refusal) {
+                          double off, std::exception_ptr refusal) {
     if (!wired())
         return false;
     const std::size_t m = static_cast<std::size_t>(n_) * static_cast<std::size_t>(nc_);
@@ -267,6 +267,7 @@ bool HeldColumnStart::set(double t, double u, const double *x, const double *s, 
     limit_.cols_x.assign(x, x + n_);
     limit_.cols_s.assign(s, s + m);
     limit_.cols_fs.assign(fs, fs + m);
+    limit_.cols_off = off;
     limit_.cols_refusal = std::move(refusal);
     limit_.cols_steps = 0;
     return true;
@@ -289,6 +290,7 @@ bool HeldColumnStart::open(double t, double u, const double *x,
     limit_.cols_s_start = opening.s_start;
     limit_.cols_powers = opening.powers;
     limit_.cols_past = opening.past;
+    limit_.cols_off = opening.off;
     limit_.cols_refusal = std::move(refusal);
     limit_.cols_steps = 0;
     return true;

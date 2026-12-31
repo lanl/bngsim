@@ -58,6 +58,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     double time() const override { return t_now_; }
     double *state() override { return N_VGetArrayPointer(solver_.y); }
     const double *sensitivities() override;
+    void sensitivities_at(const double *x, std::vector<double> &s) override;
 
     AdvanceResult advance(double tout, double stop) override;
     // From now on advance() returns after each step, and takes none past `tout`: for the march to
@@ -74,12 +75,15 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     bool goes_on_over(const std::vector<double> &before) override;
 
     // The band the warm path takes a row inside before its first step
-    // (near_output; issue #1501), after any restart. From a restart CVODES can
-    // step any distance, so there it is for a time the model does not move by.
+    // (near_output; issue #1501), after any restart.
+    bool where_it_restarted(double t) const override {
+        return !stepped_ && (t <= t_restart_ || in_the_band(t_restart_, t));
+    }
+    // From a restart CVODES can step any distance, but from one that is given its first step
+    // (set_first_steps) no shorter than that.
     bool too_close(double t) const override {
-        return !stepped_ &&
-               (t <= t_restart_ || (in_the_band(t_restart_, t) &&
-                                    !(solver_.data.clock.moved() && moves_by(t_restart_, t))));
+        return where_it_restarted(t) &&
+               !(solver_.data.clock.moved() && first_steps_.empty() && moves_by(t_restart_, t));
     }
 
     bool flows(double t, const double *x, double *f, const double *s, double *fs) override;
@@ -93,9 +97,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     void set_first_steps(std::vector<held::FirstStep> steps) override {
         first_steps_ = std::move(steps);
     }
-    bool set_columns_start(double t, const double *x, const double *s, const double *fs,
+    bool set_columns_start(double t, const double *x, const double *s, const double *fs, double off,
                            std::exception_ptr refusal) override {
-        return columns_ != nullptr && start_.set(t, own(t), x, s, fs, std::move(refusal));
+        return columns_ != nullptr && start_.set(t, own(t), x, s, fs, off, std::move(refusal));
     }
     bool set_columns_opening(double t, const double *x, const ColumnsOpening &opening,
                              std::exception_ptr refusal) override {

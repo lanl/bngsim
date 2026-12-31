@@ -691,6 +691,8 @@ bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
     const bool opens = open_window(integ, t, x, f, s, powers, agree, opening);
     if (!opens && all_finite(fs) && powers.slight())
         return true;
+    if (!all_finite(fs))
+        opening.off = powers.nearest();
     // The refusal of a run that cannot leave this start is of the surface, where the
     // entries that grow are infinite.
     std::vector<double> on_it = fs;
@@ -740,7 +742,7 @@ void columns_inside(Integrator &integ, Host &host, double t, const double *x,
     if (!all_finite(start))
         return;
     const std::exception_ptr refusal = refused(host, t, x, f, fs);
-    if (refusal && integ.set_columns_start(t, x, s, start.data(), refusal))
+    if (refusal && integ.set_columns_start(t, x, s, start.data(), h, refusal))
         fs = std::move(start);
 }
 

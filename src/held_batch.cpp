@@ -23,10 +23,12 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
     static const std::vector<HeldEventStop> none;
     const HeldInstant *in = stop != nullptr ? stop->instant.get() : nullptr;
     const bool flips = in != nullptr && !in->flips.empty();
+    if (stop != nullptr && stop->clocks != nullptr)
+        land_clocks(*stop->clocks, t);
     Changes now;
     std::vector<double> u_arrived;
-    // Whether `f` holds the flows as they are now.
-    bool f_read = flips && flip_plain(*stop, u_arrived, now);
+    if (flips)
+        flip_plain(*stop, u_arrived, now);
     // The flows on the rest of the step the run is inside of, as they are before the crossing.
     std::vector<double> ahead;
     bool may_go_on = false;
@@ -44,7 +46,6 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
         // switches that read it (`X > thr` beside `thr := piecewise(0.5, time >= 2, 5)`).
         if (!crossed.empty() || flips || (stop != nullptr && !has_events))
             settle(t, crossed, u_arrived.empty() ? nullptr : &u_arrived, now);
-        f_read = f_read && !now.cells && !now.has_lim;
     }
     bool fired = false;
     if (has_events) {
@@ -64,9 +65,8 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
     // Where no branch changed the right-hand side did not, and the integrator goes on past `t`
     // without a restart: a graze, or a root an ulp of the interpolant off.
     const bool changed = t < t_last && (now.rhs || now.cells || fired);
-    bool given = false; // whether the integrator is to be given `f`
-    if (changed && !(f_read && !fired && all_finite(f)))
-        given = check_flows(t, nullptr, now.has_lim ? &now.lim : nullptr);
+    // Whether the integrator is to be given `f`.
+    const bool given = changed && check_flows(t, nullptr, now.has_lim ? &now.lim : nullptr);
     if (!changed && !(stop != nullptr && stop->pulse))
         return;
     if (may_go_on && !fired && !given && !now.has_lim && integ.goes_on_over(ahead))
@@ -78,7 +78,7 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
         integ.set_restart_limit(t, integ.state(), now.lim.data());
 }
 
-bool Loop::flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes &out) {
+void Loop::flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes &out) {
     const HeldInstant &in = *stop.instant;
     const double *x = integ.state();
     if (has_roots)
@@ -90,10 +90,6 @@ bool Loop::flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes 
     integ.parameters_changed();
     out.rhs = dep_rhs || std::any_of(in.flips.begin(), in.flips.end(),
                                      [](const HeldFlip &fl) { return fl.in_rhs; });
-    if (!out.rhs || stop.clocks == nullptr)
-        return false;
-    read_landing_clocks(*stop.clocks, in.t, f);
-    return true;
 }
 
 void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<double> *u_arrived,
@@ -122,18 +118,18 @@ void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<
         integ.parameters_changed();
 }
 
-void Loop::read_landing_clocks(const HeldClocks &clocks, double t, std::vector<double> &flows) {
+bool Loop::land_clocks(const HeldClocks &clocks, double t) {
     double *x = integ.state();
-    integ.flows_as_they_stand(t, x, flows.data());
-    if (all_finite(flows))
-        return;
+    bool moved = false;
     for (std::size_t k = 0; k < clocks.species.size(); ++k) {
         const auto i = static_cast<std::size_t>(clocks.species[k]);
         const double v = clocks.at(k, t);
-        if (std::isfinite(v) && host.one_instant(x[i], v))
+        if (v != x[i] && std::isfinite(v) && host.one_instant(x[i], v)) {
             x[i] = v;
+            moved = true;
+        }
     }
-    integ.flows(t, x, flows.data());
+    return moved;
 }
 
 void Loop::after_fire(double t, int fired, Changes &out) {
