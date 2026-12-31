@@ -820,7 +820,11 @@ def test_nondifferentiable_set_matches_a_live_rederivation():
     a, b, c = sp.Symbol("A"), sp.Symbol("B"), sp.Symbol("C")
     derived = set()
     for name in ES.SYMPY_FUNC_TO_EXPRTK:
-        fn = getattr(sp, name, None) or J.engine_sympy_bindings(sp).get(name)
+        fn = (
+            getattr(sp, name, None)
+            or J.engine_sympy_bindings(sp).get(name)
+            or J.exprtk_closed_form_bindings(sp).get(name)
+        )
         assert fn is not None, f"{name} maps to no sympy object — emitter map is stale"
         # Every arity, rather than the first that builds: `Min(A)` degenerates to
         # `A` (a clean derivative) and only `Min(A, B)` shows the Heaviside, while

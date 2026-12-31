@@ -884,7 +884,7 @@ column that moves by much more than the tolerance is suspect.
 ## The fallback difference quotient
 
 BNGsim differentiates the rate laws and compiles the result. Where a rate law calls a
-function it has no derivative for, such as `factorial()` or `hypot()`, it uses CVODES'
+function it has no derivative for, such as `tgamma()` or `root()`, it uses CVODES'
 own difference quotient for the whole model. That is slower, and its columns are a
 little less accurate. Switches are handled as above on either path. `atan2()` of what a
 column moves is refused, since it jumps where the angle passes 180 degrees. Ask the

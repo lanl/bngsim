@@ -156,7 +156,7 @@ def test_a_derived_parameter_off_the_snapshot_path_still_gets_its_parameters_bac
     a = b.add_species("A", 10.0)
     bb = b.add_species("B", 0.0)
     b.add_parameter("k", 0.5)
-    b.add_parameter("kt", 0.0, "k*(1 + 0.1*erf(k))", is_expression=True)
+    b.add_parameter("kt", 0.0, "k*(1 + 0.1*tgamma(k))", is_expression=True)
     b.add_observable("Atot", [(a, 1.0)])
     b.add_function("rf", "kt*abs(Atot)")
     b.add_reaction([a], [bb], "functional", "rf")

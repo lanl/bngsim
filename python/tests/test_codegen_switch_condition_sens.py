@@ -966,16 +966,16 @@ class TestEndToEnd:
     def test_a_smooth_underivable_law_with_no_crossing_is_not_refused(self, tmp_path):
         """The over-refusal guard on the issue #56/#66 side, and the reason the
         gate keys on the crossing and not merely on 'the analytic RHS was
-        declined'. ``erf(I)`` cannot be differentiated so the analytic sensitivity
+        declined'. ``tgamma(I)`` cannot be differentiated so the analytic sensitivity
         RHS is declined, but the law branches on nothing — the difference quotient
         is a correct, slower answer to the same smooth problem, so #414 must leave
         it be."""
         sim = bngsim.Simulator(
-            _model(tmp_path, _with_law("erf(I)*beta*I")),
+            _model(tmp_path, _with_law("tgamma(I)*beta*I")),
             method="ode",
             sensitivity_params=["beta", "gamma"],
         )
-        assert not sim._codegen_provides_sens_rhs()  # erf declined the analytic RHS
+        assert not sim._codegen_provides_sens_rhs()  # tgamma declined the analytic RHS
         sim._raise_if_uncompensated_crossing_sensitivities()  # ... but no crossing, so no refusal
 
     def test_a_compensated_clock_crossing_is_not_refused(self, tmp_path):
@@ -2782,7 +2782,7 @@ class TestTheDeclineDoesNotPromiseACorrectFallback:
         from bngsim._switch_sensitivity import UncompensatedCrossingReason
 
         with caplog.at_level(logging.WARNING, logger="bngsim"):
-            _terms, reason = _decline(tmp_path, _with_law("erf(I)*beta*I"))
+            _terms, reason = _decline(tmp_path, _with_law("tgamma(I)*beta*I"))
         assert reason is not None
         assert not isinstance(reason, UncompensatedCrossingReason)
         msgs = [r.getMessage() for r in caplog.records]

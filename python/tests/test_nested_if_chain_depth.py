@@ -565,7 +565,7 @@ def test_a_source_nested_past_clangs_limit_builds_under_clang(
 
 @needs_clang
 def test_a_failed_build_is_called_the_compiled_right_hand_side(tmp_path, clang, monkeypatch):
-    # erf() has no analytic derivative here, so the build is of the right-hand
+    # tgamma() has no analytic derivative here, so the build is of the right-hand
     # side alone. A limit of 24 is below the 40 brackets of its rate law (a
     # right-nested sum, whose brackets change the rounding and so stay), and
     # above what the system headers nest (20 with _FORTIFY_SOURCE in glibc's
@@ -573,7 +573,7 @@ def test_a_failed_build_is_called_the_compiled_right_hand_side(tmp_path, clang, 
     # probe that failed too would make the failure the toolchain's.
     monkeypatch.setattr(cg._toolchain, "_verdicts", {})
     monkeypatch.setenv("CC", f"{shlex.quote(_CLANG)} -fbracket-depth=24")
-    law = "k*erf(Atot)*" + "(Atot+" * 40 + "Atot" + ")" * 40
+    law = "k*tgamma(Atot)*" + "(Atot+" * 40 + "Atot" + ")" * 40
     model = _load(tmp_path, _deep_net("1").replace("k*v_rate()", law))
     with pytest.raises(bngsim.CodegenBuildError) as err:
         _sensitivity(model)
@@ -783,7 +783,7 @@ def test_a_nan_condition_takes_the_last_link_in_the_sensitivity_too(tmp_path):
 
 def _ramp_net(gate: str) -> str:
     # A made at rate k crosses thr = 1 at t = 1/k; after the gate opens B is made
-    # at kb·(A - thr). The erf() law has no analytic derivative here, so the
+    # at kb·(A - thr). The tgamma() law has no analytic derivative here, so the
     # whole model takes CVODES' difference quotient.
     return f"""begin parameters
     1 k 1
@@ -793,7 +793,7 @@ def _ramp_net(gate: str) -> str:
 end parameters
 begin functions
     1 r() if({gate},0,if(Aobs>thr,kb*(Aobs-thr),0))
-    2 s() 0.1*erf(Cobs)
+    2 s() 0.1*tgamma(1+Cobs)
 end functions
 begin species
     1 A() 0

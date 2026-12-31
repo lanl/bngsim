@@ -174,6 +174,7 @@ SYMPY_FUNC_TO_EXPRTK: Mapping[str, str] = MappingProxyType(
         "Max": "max",
         "floor": "floor",
         "ceiling": "ceil",
+        "hypot": "hypot",
         "mratio": "mratio",
     }
 )
@@ -246,9 +247,10 @@ def to_sympy(
         (issue #1227), for callers that differentiate bends.
     closed_forms : bool
         Expand ExprTk's smooth closed-form calls (``sum``, ``avg``, ``mul``,
-        ``logn``, ``log1p``, ``expm1``, ``hypot``, ``erfc``, ``ncdf``,
-        ``deg2rad``, ``rad2deg``, ``deg2grad``, ``grad2deg``; issue #1214 /
-        #1531).
+        ``logn``, ``log1p``, ``expm1``, ``hypot``, ``asinh``, ``acosh``,
+        ``atanh``, ``cot``, ``sec``, ``csc``, ``erf``, ``erfc``, ``ncdf``,
+        ``deg2rad``, ``rad2deg``, ``deg2grad``, ``grad2deg``; issues #1214,
+        #1531 and #2081).
     derived : bool
         Derived-parameter mode (``_codegen._prepare_derived_expr``): implies
         ``closed_forms=True``, binds ``log10``/``log2`` to SymPy's
