@@ -13,6 +13,7 @@ returned, and the expected values are closed forms.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import math
 
 import bngsim
@@ -264,21 +265,24 @@ def test_a_state_too_small_for_hypot_is_on_the_corner(tmp_path):
         _slope_of_p(_model(tmp_path, x0=1e-170), ["x0"])
 
 
-@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8, 1e-10])
-@pytest.mark.parametrize("end", [1e3, 1e4, 1e6])
-def test_a_species_that_runs_out(tmp_path, end, rtol):
+def test_a_species_that_runs_out(tmp_path):
     """X = e^{-t/2} never is 0, and dP/dks goes to 1/kd² = 4, but the solver takes X as low as
-    1e-200. There the column is refused, and it was 0. The columns that run out with X are not."""
+    1e-200 in some runs. There the column of ks is refused, and it was 0. In the others it is
+    right, and so are the columns that run out with X in every one."""
+    right = 0
+    for end, rtol in itertools.product([1e3, 1e4, 1e6], [1e-4, 1e-6, 1e-8, 1e-10]):
 
-    def at_the_end(name):
-        sim = _sim(_model(tmp_path, x0=1), [name])
-        run = sim.run(t_span=(0, end), n_points=5, rtol=rtol, atol=1e-10)
-        return np.asarray(run.sensitivities)[-1, 2, 0]
+        def at_the_end(name, end=end, rtol=rtol):
+            sim = _sim(_model(tmp_path, x0=1), [name])
+            run = sim.run(t_span=(0, end), n_points=5, rtol=rtol, atol=1e-10)
+            return np.asarray(run.sensitivities)[-1, 2, 0]
 
-    for name in ("kd", "x0"):
-        assert at_the_end(name) == pytest.approx(0, abs=1e-6)
-    with contextlib.suppress(Refused):
-        assert at_the_end("ks") == pytest.approx(4, rel=1e-3)
+        for name in ("kd", "x0"):
+            assert at_the_end(name) == pytest.approx(0, abs=1e-6)
+        with contextlib.suppress(Refused):
+            assert at_the_end("ks") == pytest.approx(4, rel=1e-3)
+            right += 1
+    assert right >= 4  # 8 of the 12 on the machine this was written on
 
 
 # ─── A steady state ──────────────────────────────────────────────────────────
