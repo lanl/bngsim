@@ -957,12 +957,17 @@ def _rebuild(n: Node, kids: list[Node]) -> Node:
     return n
 
 
+_RECIPROCAL_OF = {"sec": "cos", "csc": "sin", "cot": "tan"}
+
+
 def _normalize_node(node: Node) -> Node:
     """Normalize syntactic variants so downstream algebra has one canonical shape:
     - ``pow(a, b)`` -> ``Arith('^', a, b)``
     - ``ln(u)`` -> ``Func('log', (u,))``
     - ``Const('true')`` / ``Const('false')`` -> ``1`` / ``0`` (C-printable!)
     - ``sum``/``mul``/``avg`` -> arithmetic
+    - ``sec(u)`` -> ``1/cos(u)``, and ``csc`` and ``cot`` likewise, whose sign
+      changes at each pole the division's schedule finds
     - an exponent written as arithmetic, ``u^(1/2)`` -> ``u^0.5``
     - ``equal(a, b)`` / ``not_equal(a, b)`` kept as-is (handled elsewhere)
     """
@@ -979,6 +984,8 @@ def _normalize_node(node: Node) -> Node:
                 return _pow(kids[0], kids[1])
             if n.name == "ln" and len(kids) == 1:
                 return Func("log", (kids[0],))
+            if n.name in _RECIPROCAL_OF and len(kids) == 1:
+                return _div(_ONE, _func(_RECIPROCAL_OF[n.name], kids[0]))
             if n.name == "sum" and kids:
                 acc = kids[0]
                 for k in kids[1:]:

@@ -589,8 +589,11 @@ double CvodeSimulator::Impl::HeldColumnsHost::spread_of_turn(MovedTrigger &trigg
 
 // ─── The derivative of what an event assigns ────────────────────────────────
 
-// By differences, as run() takes them (issues #767, #915), about the state and the branches
-// the fire's values were read at, which the model is left off until restore().
+// About the state and the branches the fire's values were read at, which the model is left off
+// until restore(). Differences across that point, as run() takes them (issues #767, #915), say
+// whether the value is smooth there, and dual numbers give the derivative itself where they can
+// (issue #2096). `X = p` came back 1.0000000000437586 for 1 from the difference alone, at every
+// tolerance.
 class CvodeSimulator::Impl::HeldColumnsHost::FireDerivative {
   public:
     FireDerivative(HeldColumnsHost &host, const Event &event, const held::HeldEventFireInfo &info,
@@ -641,9 +644,14 @@ class CvodeSimulator::Impl::HeldColumnsHost::FireDerivative {
     }
     Difference difference(const Value &v, const std::function<double(double)> &value_at, double h,
                           double moved, bool check, bool widen) const;
+    // `d`, with the exact derivative in place of the difference where there is one.
+    Difference exact(const Value &v, Difference d, NetworkModel::DualDirection along, int idx,
+                     double h) const;
     Difference in_species(const Value &v, int j, bool check);
     Difference in_parameter(const Value &v, int idx);
     Difference in_time(const Value &v);
+    // The parameters `expr` reads through the volume of a species given as an amount.
+    void add_volumes(int expr, std::unordered_set<int> &parameters) const;
 
     void refuse_a_second_resize(std::size_t a, const std::vector<char> &assigned_before);
     [[noreturn]] void refuse_not_smooth(const Value &v, const std::string &in);
@@ -747,6 +755,27 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::difference(
     return {finite_or_zero(d), smooth};
 }
 
+// The parameters stand at the run's own values, and the state is read from x_. The dual evaluation
+// has to give the value that the run assigned, and a derivative as near the difference as the test
+// for smoothness asks of the value: where it does not, it left out something that the difference
+// saw, which then stands.
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
+CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::exact(const Value &v, Difference d,
+                                                             NetworkModel::DualDirection along,
+                                                             int idx, double h) const {
+    double value = 0.0;
+    double slope = 0.0;
+    if (!d.smooth ||
+        !model_.dual_expression_derivative(v.expr, t_, x_.data(), along, idx, &value, &slope))
+        return d;
+    const double eps = std::numeric_limits<double>::epsilon();
+    const double rounding = 16.0 * eps * v.reach;
+    const double apart = kAssignedSmoothRelTol * std::max(std::fabs(slope), std::fabs(d.d));
+    if (std::fabs(value - v.here) <= rounding && std::fabs(slope - d.d) <= apart + rounding / h)
+        d.d = slope;
+    return d;
+}
+
 CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
 CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_species(const Value &v, int j,
                                                                   bool check) {
@@ -757,10 +786,10 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_species(const Value &v
         sync(t_);
         return evaluate(v);
     };
-    const Difference d = difference(v, value_at, difference_step(was, kAssignedDifferenceStep),
-                                    std::fabs(was), check, /*widen=*/true);
+    const double h = difference_step(was, kAssignedDifferenceStep);
+    const Difference d = difference(v, value_at, h, std::fabs(was), check, /*widen=*/true);
     xj = was;
-    return d;
+    return exact(v, d, NetworkModel::DualDirection::Species, j, h);
 }
 
 CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
@@ -771,11 +800,11 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_parameter(const Value 
         sync_moved_parameter(idx);
         return evaluate(v);
     };
-    const Difference d = difference(v, value_at, difference_step(was, kAssignedDifferenceStep),
-                                    std::fabs(was), /*check=*/true, /*widen=*/true);
+    const double h = difference_step(was, kAssignedDifferenceStep);
+    const Difference d = difference(v, value_at, h, std::fabs(was), /*check=*/true, /*widen=*/true);
     host_.parameter(idx) = was;
     sync_moved_parameter(idx);
-    return d;
+    return exact(v, d, NetworkModel::DualDirection::Parameter, idx, h);
 }
 
 CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::Difference
@@ -784,11 +813,42 @@ CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::in_time(const Value &v) {
         sync(t_ + offset);
         return evaluate(v);
     };
-    const Difference d =
-        difference(v, value_at, std::max(kAssignedDifferenceStep * std::fabs(t_), 1e-12),
-                   std::fabs(t_), /*check=*/true, /*widen=*/false);
+    const double h = std::max(kAssignedDifferenceStep * std::fabs(t_), 1e-12);
+    const Difference d = difference(v, value_at, h, std::fabs(t_), /*check=*/true, /*widen=*/false);
     sync(t_);
-    return d;
+    return exact(v, d, NetworkModel::DualDirection::Time, 0, h);
+}
+
+// The state is a concentration, and an observable of a species given as an amount is that
+// times the compartment's volume, which the expression does not name: `X = A` read dX/dV as
+// d[A]/dV alone.
+void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::add_volumes(
+    int expr, std::unordered_set<int> &parameters) const {
+    const NetworkModel::ReadPlan &reads = model_.kept_read_plan({expr});
+    const auto &species = model_.species();
+    const auto add = [&](const Observable &observable) {
+        for (const auto &entry : observable.entries) {
+            const auto j = static_cast<std::size_t>(entry.species_index - 1);
+            if (entry.species_index < 1 || j >= species.size() || !species[j].amount_valued)
+                continue;
+            const int volume = species[j].volume_param_idx0;
+            if (volume < 0 || !parameters.insert(volume).second)
+                continue;
+            const Parameter &p = model_.parameters()[static_cast<std::size_t>(volume)];
+            if (p.is_expression && p.evaluator_id >= 0) {
+                std::vector<int> behind;
+                model_.expression_support(p.evaluator_id, nullptr, &behind);
+                parameters.insert(behind.begin(), behind.end());
+            }
+        }
+    };
+    if (reads.full) {
+        for (const Observable &observable : model_.observables())
+            add(observable);
+    } else {
+        for (const int j : reads.observables)
+            add(model_.observables()[static_cast<std::size_t>(j)]);
+    }
 }
 
 void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::add_row(
@@ -800,7 +860,8 @@ void CvodeSimulator::Impl::HeldColumnsHost::FireDerivative::add_row(
 
     std::vector<int> reads, reads_parameters;
     model_.expression_support(expr, &reads, &reads_parameters);
-    const std::unordered_set<int> has_parameter(reads_parameters.begin(), reads_parameters.end());
+    std::unordered_set<int> has_parameter(reads_parameters.begin(), reads_parameters.end());
+    add_volumes(expr, has_parameter);
     Value v{k, expr, model_.evaluator().evaluate(expr), 0.0};
     v.reach = std::fabs(v.here);
     for (int j : reads)

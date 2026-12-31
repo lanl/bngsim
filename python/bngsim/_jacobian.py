@@ -317,6 +317,38 @@ def _unfolded_erfc(sp):
     return type("erfc", (sp.erfc,), {"eval": classmethod(_eval)})
 
 
+def _guarded_hypot(sp):
+    """sympy's ``hypot``, whose partial ``x/hypot(x, y)`` reads 0 at the origin.
+
+    ``hypot`` has a corner there, as ``abs`` has at 0, and its partial written out
+    is 0/0: a run that starts at ``X = Y = 0`` would stop at its first step on a
+    value that is not a number, where a difference across the origin gives 0
+    (issue #2081). 0 is what ``abs`` reads at its corner too. A state that is not
+    a number still gives one. Named ``hypot``, so that the printers write the
+    engine's own."""
+    from sympy.codegen.cfunctions import hypot
+    from sympy.core.function import ArgumentIndexError
+
+    def _fdiff(self, argindex=1):
+        if argindex not in (1, 2):
+            raise ArgumentIndexError(self, argindex)
+        return sp.Piecewise((sp.S.Zero, sp.Eq(self, 0)), (self.args[argindex - 1] / self, True))
+
+    return type("hypot", (hypot,), {"fdiff": _fdiff})
+
+
+def without_hypot_guard(expr):
+    """*expr* with :func:`_guarded_hypot`'s calls as sympy's own, whose partial at
+    the origin is not a number. The guard is for a rate law, where a run passes
+    the origin in an instant; an output there has no derivative to report, and
+    neither has a derived parameter, which holds still."""
+    from sympy.codegen.cfunctions import hypot
+
+    return expr.replace(
+        lambda e: isinstance(e, hypot) and type(e) is not hypot, lambda e: hypot(*e.args)
+    )
+
+
 def exprtk_closed_form_bindings(sp) -> dict:
     """``{name: callable}`` for the ExprTk calls sympy has under another name or
     not at all, each written out as ExprTk defines it (third_party/exprtk), for a
@@ -344,11 +376,18 @@ def exprtk_closed_form_bindings(sp) -> dict:
     ``erfc(-x)`` as ``2 - erfc(x)``, which cancels in the tail ``ncdf`` and a
     model's own ``erfc(-p)`` read (see :func:`_unfolded_erfc`).
 
+    ``cot``, ``sec`` and ``csc`` are ExprTk's quotients, since C has no such call
+    for a derivative to keep. ``erf`` and the inverse hyperbolic functions are
+    sympy's own. They are listed because the names here are the calls that a rate
+    law may hold (``_codegen._exprtk_call_heads``): left out, one ``erf`` put the
+    whole model's sensitivities on CVODES' difference quotient, which takes
+    millions of steps at rtol 1e-12 (issue #2081).
+
     Built once, for the reason :func:`engine_sympy_bindings` gives.
     """
     bindings = _closed_form_cache.get("bindings")
     if bindings is None:
-        from sympy.codegen.cfunctions import expm1, hypot, log2, log10
+        from sympy.codegen.cfunctions import expm1, log2, log10
 
         erfc = _unfolded_erfc(sp)
 
@@ -361,7 +400,14 @@ def exprtk_closed_form_bindings(sp) -> dict:
             "logn": lambda x, n: sp.log(x) / sp.log(n),
             "log1p": _exact_log1p(sp),
             "expm1": expm1,
-            "hypot": hypot,
+            "hypot": _guarded_hypot(sp),
+            "asinh": sp.asinh,
+            "acosh": sp.acosh,
+            "atanh": sp.atanh,
+            "cot": lambda x: 1 / sp.tan(x),
+            "sec": lambda x: 1 / sp.cos(x),
+            "csc": lambda x: 1 / sp.sin(x),
+            "erf": sp.erf,
             "erfc": erfc,
             "ncdf": lambda x: erfc(-x / sp.sqrt(2)) / 2,
             "deg2rad": lambda x: x * sp.pi / 180,
@@ -3277,6 +3323,7 @@ def differentiate_expression_output_partials(
     sym_expr = parse_to_sympy(body, symbols=_OutputSymbols(), closed_forms=True)
     if sym_expr is None:
         return None, "could not parse expression for differentiation"
+    sym_expr = without_hypot_guard(sym_expr)
 
     # Keyword-named params get a safe alias in _exprtk_to_sympy; round-trip it
     # here so the sympy symbol name resolves back to the right kind / C ref.

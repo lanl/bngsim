@@ -170,6 +170,10 @@ CASES: tuple[Case, ...] = (
     Case("erfc", CLOSED_FORMS["erfc"](x2), targets=("c",), covers=names("erfc")),
     Case("log1p", CLOSED_FORMS["log1p"](x0), targets=("c",), covers=names("log1p")),
     Case("expm1", CLOSED_FORMS["expm1"](x2), targets=("c",), covers=names("expm1")),
+    # hypot and its partial, which reads 0 at the origin and not 0/0 (issue #2081).
+    Case("hypot", CLOSED_FORMS["hypot"](x2, x0), covers=names("hypot")),
+    Case("the partial of hypot", sp.diff(CLOSED_FORMS["hypot"](x2, x0), x2)),
+    Case("the partial of hypot at its corner", sp.diff(CLOSED_FORMS["hypot"](x2, 0 * x0), x2)),
     Case("floor", sp.floor(x2), covers=names("floor")),
     Case("ceiling", sp.ceiling(x2), covers=names("ceiling")),
     Case("min", sp.Min(x0, x1), covers=names("Min")),
