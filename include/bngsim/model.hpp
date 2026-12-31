@@ -847,6 +847,24 @@ class NetworkModel {
                                    int param_idx0, double *out, DualTie tie = DualTie::Value,
                                    bool *tied = nullptr);
 
+    // One evaluation of the right-hand side at (t, conc), with the state moving
+    // along `dconc` (null: it does not), the parameter at `param_idx0` along itself
+    // (-1: none) and the time by `dt`. Into `hypots`, the calls of hypot the
+    // functions make, each taken on the side it gives (dual.hpp, issue #2538), and
+    // where asked for, into `f` the rates, into `scale` the size of the terms each
+    // is the sum of, and into `df` their derivatives, which leave out `dt`'s part.
+    // Every other tie is as the values decide it. False, writing nothing but the
+    // calls, where the model has no dual evaluation or it is not the right-hand
+    // side.
+    struct DualAlong {
+        const double *dconc = nullptr;
+        int param_idx0 = -1;
+        double dt = 0.0;
+    };
+    bool dual_rhs_along(double t, const double *conc, const DualAlong &along, DualHypots &hypots,
+                        std::vector<double> *f = nullptr, std::vector<double> *scale = nullptr,
+                        std::vector<double> *df = nullptr);
+
     // The value and the derivative of a compiled expression of the evaluator's
     // at (t, conc), along one species, one parameter (with the parameters
     // derived from it) or the time: what an event assigns, whose sensitivity

@@ -59,6 +59,7 @@
 #include "bngsim/sparse_jacobian.hpp"
 #include "bngsim/sundials_guards.hpp"
 
+#include "held_hypot_corner.hpp"
 #include "steady_march.hpp"
 
 #include <algorithm>
@@ -5906,7 +5907,11 @@ static double ss_pivot_share(const std::vector<double> &lu, int n, const std::ve
 // and its two values, and over the largest such among the species the Jacobian
 // couples it to, which is no more than a conserved total it belongs to allows
 // (the total over its coefficient, where every coefficient of the law is
-// positive) and no less than kScaleFloor of those neighbours.
+// positive) and no less than kScaleFloor of those neighbours. Nor is it taken
+// over less than what rounding leaves (kRoundingShare) of the model's largest
+// species, so that rounding is no size of its own: P made at (X - ks/kd)² has a
+// slope of 0 in X at rest, which couples it to nothing, and a run from P = 0
+// leaves it at 1e-27.
 //
 // Earlier versions took more than that. The largest concentration in the
 // model let an inert species at 1 hide a state 37% short of its steady state
@@ -6093,7 +6098,8 @@ static std::vector<double> ss_species_scales(SteadyStateRhs &rhs, const NetworkM
         double &v = scale[k];
         if (at_zero[k]) {
             const double beside = group[static_cast<size_t>(find(i))];
-            v = std::max({was[k], std::min(beside, allowed[k]), kScaleFloor * beside});
+            v = std::max(
+                {was[k], std::min(beside, allowed[k]), kScaleFloor * beside, kRoundingShare * all});
         } else {
             v = own[k];
         }
@@ -7381,6 +7387,58 @@ static void ss_refuse_where_the_side_decides(NetworkModel &model, SteadyStateRhs
     }
 }
 
+// The same of a corner that has no switch: hypot(u, v) where u and v are both 0
+// (issue #2538), whose partials read 0 there. A column that is no number is no
+// answer to refuse.
+static void ss_refuse_off_a_corner(NetworkModel &model, const SteadyStateResult &result,
+                                   const std::vector<int> &pidx, const ResidualSubspace &sub) {
+    HypotCorners corners(model);
+    if (!corners.any()) {
+        return;
+    }
+    const size_t ns = static_cast<size_t>(model.n_species());
+    const size_t np = pidx.size();
+    std::vector<double> dx(ns * np);
+    std::vector<HypotCorners::Column> columns;
+    std::vector<int> of;
+    // A species the mask leaves out has no column, whatever its rate does.
+    std::vector<double> error(ns, 0.0);
+    for (const int i : sub.excluded) {
+        error[static_cast<size_t>(i)] = std::numeric_limits<double>::infinity();
+    }
+    for (size_t p = 0; p < np; ++p) {
+        double *column = dx.data() + p * ns;
+        bool finite = true;
+        for (size_t i = 0; i < ns; ++i) {
+            column[i] = result.sensitivity[i * np + p];
+            finite = finite && std::isfinite(column[i]);
+        }
+        if (!finite) {
+            continue;
+        }
+        columns.push_back({column, pidx[p], error});
+        of.push_back(pidx[p]);
+    }
+    const HypotCorners::Found found =
+        corners.of_a_steady_state(result.concentrations.data(), columns);
+    if (found.columns.empty()) {
+        return;
+    }
+    std::string refused;
+    for (const int c : found.columns) {
+        const int p = of[static_cast<size_t>(c)];
+        refused += (refused.empty() ? "" : ", ") + model.parameters()[static_cast<size_t>(p)].name;
+    }
+    throw RunRefused{std::make_exception_ptr(SensitivityRefusedForParameters(
+        "steady_state(sensitivity_params=...): the steady state is on the corner of " +
+        corners.name(found) + ", and a change of " + refused +
+        " moves u or v. The slope of hypot there for an increase is the opposite of the one for a "
+        "decrease, so the steady state has no derivative in " +
+        refused + ". Leave " + (found.columns.size() > 1 ? "them" : "it") +
+        " out of sensitivity_params, or ask at a value that puts the steady state off the "
+        "corner."))};
+}
+
 static void
 compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResult &result,
                        const std::vector<std::string> &param_names,
@@ -7841,6 +7899,7 @@ compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResu
             return add;
         };
         ss_measure_root(rhs, result, J.data(), ns, np, column_system, sub, want_analytical);
+        ss_refuse_off_a_corner(model, result, pidx, sub);
 
         // A masked-out species was held fixed above, which is what made the
         // system solvable — but "held fixed" is not a gradient. Its row read 0
@@ -7902,6 +7961,7 @@ compute_ss_sensitivity(NetworkModel &model, SteadyStateRhs &rhs, SteadyStateResu
         column_system.unknowns = &every_species;
         column_system.forcing = [](const double *, int, int) { return 0.0; };
         ss_measure_root(rhs, result, J.data(), ns, np, column_system, sub, want_analytical);
+        ss_refuse_off_a_corner(model, result, pidx, sub);
 
         // RAII guards handle cleanup
     }
@@ -8828,7 +8888,7 @@ static void ss_refuse_on_a_slide(const SteadyStateRhs &rhs, bool newton, bool co
 // Public API
 // ---------------------------------------------------------------------------
 
-SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOptions &opts_in) {
+static SteadyStateResult ss_find(NetworkModel &model, const SteadyStateOptions &opts_in) {
     // The solvers read the criterion's floor off the options (issue #1001).
     SteadyStateOptions opts = opts_in;
 
@@ -9372,7 +9432,7 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
             waiting.jacobian = effective->jacobian;
             SsStandsBack where_the_first_rests(rhs);
             try {
-                SteadyStateResult again = find_steady_state(model, waiting);
+                SteadyStateResult again = ss_find(model, waiting);
                 const bool finite =
                     std::all_of(again.concentrations.begin(), again.concentrations.end(),
                                 [](double v) { return std::isfinite(v); });
@@ -9632,6 +9692,14 @@ SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOption
     }
 
     return result;
+}
+
+SteadyStateResult find_steady_state(NetworkModel &model, const SteadyStateOptions &opts) {
+    try {
+        return ss_find(model, opts);
+    } catch (const RunRefused &refusal) {
+        std::rethrow_exception(refusal.why);
+    }
 }
 
 } // namespace bngsim

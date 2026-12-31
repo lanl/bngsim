@@ -678,11 +678,7 @@ SteadyStateResult CvodeSimulator::steady_state_held(const SteadyStateOptions &op
     Impl::HeldMarchEngine engine(*impl_, plan_from);
     SteadyStateOptions held = opts;
     held.march_engine = &engine;
-    try {
-        return find_steady_state(impl_->model, held);
-    } catch (const RunRefused &refusal) {
-        std::rethrow_exception(refusal.why);
-    }
+    return find_steady_state(impl_->model, held);
 }
 
 } // namespace bngsim

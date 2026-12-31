@@ -451,6 +451,7 @@ bool NetworkModel::dual_evaluate_(Lane &s, double t, const double *conc, const d
         dual_sum_observables(impl, s, conc, dconc, all ? nullptr : &reads->observables);
         // evaluate_functions: one function a group, as dual_shadow_ checked.
         const auto &bindings = impl.shared->var_param_bindings;
+        DualHypots *hypots = dual_context().hypots;
         for (const auto &[func_idx, param_idx] : bindings) {
             if (!all && std::find(reads->functions.begin(), reads->functions.end(), func_idx) ==
                             reads->functions.end()) {
@@ -461,9 +462,15 @@ bool NetworkModel::dual_evaluate_(Lane &s, double t, const double *conc, const d
             if (fn.evaluator_id < 0 || id < 0 || (fn.deferred && !with_deferred)) {
                 continue;
             }
+            if (hypots != nullptr) {
+                hypots->function = func_idx;
+            }
             const D val = s.eval->evaluate(id);
             s.params[static_cast<std::size_t>(param_idx)] = val;
             s.funcs[static_cast<std::size_t>(func_idx)] = val;
+        }
+        if (hypots != nullptr) {
+            hypots->function = -1;
         }
     }
     if (functions_only) {
@@ -691,6 +698,9 @@ bool NetworkModel::dual_evaluate_seeded_(DualShadow &s, DualContext &ctx, double
         ctx.tied = tied_before;
         if (ctx.branches != nullptr) {
             ctx.branches->resize(branches_before);
+        }
+        if (ctx.hypots != nullptr) {
+            ctx.hypots->calls.clear();
         }
     }
     if (!dual_lead_lane_(s)) {
@@ -1025,6 +1035,38 @@ bool NetworkModel::dual_function_derivatives(double t, const double *conc, const
         const bool jumps =
             tie != DualTie::Value && !dual_same_value(b, v.v, std::max(std::abs(b), std::abs(v.v)));
         out[m] = std::isfinite(v.v) && !jumps ? v.d : std::numeric_limits<double>::quiet_NaN();
+    }
+    return true;
+}
+
+bool NetworkModel::dual_rhs_along(double t, const double *conc, const DualAlong &along,
+                                  DualHypots &hypots, std::vector<double> *f,
+                                  std::vector<double> *scale, std::vector<double> *df) {
+    DualShadow *s = dual_shadow_();
+    if (!s->eval) {
+        return false;
+    }
+    const bool ok = with_tie(DualTie::Value, nullptr, [&] {
+        DualContext &ctx = dual_context();
+        ctx.hypots = &hypots;
+        hypots.calls.clear();
+        // The time moves in the arguments alone, which are read off a Dual.
+        return along.dt != 0.0 ? dual_evaluate_(*s, t, conc, along.dconc, along.param_idx0, false,
+                                                false, along.dt)
+                               : dual_evaluate_seeded_(*s, ctx, t, conc, along.dconc,
+                                                       along.param_idx0, false, false);
+    });
+    if (!ok || !dual_matches_rhs_(*s, t, conc)) {
+        return false;
+    }
+    if (f != nullptr) {
+        *f = s->f;
+    }
+    if (scale != nullptr) {
+        *scale = s->gross;
+    }
+    if (df != nullptr) {
+        *df = s->df;
     }
     return true;
 }
