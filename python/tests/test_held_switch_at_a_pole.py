@@ -298,3 +298,33 @@ def test_a_condition_flat_up_to_its_pole_switches_there_and_back():
     holds = "exp(1/(Y - m)) < 2"
     got = _z("piecewise(1, Y < m, 5)", holds, 20, rtol=1e-10, atol=1e-12)
     assert got == pytest.approx(20 + 1 / (5 * math.log(2)), abs=1e-7)
+
+
+def _z2(body, t_end, tol):
+    model = bngsim.Model.from_antimony_string(
+        f"model beside; species Y, Z1, Z2; Y = 20; Z1 = 0; Z2 = 0; {body} end"
+    )
+    sim = bngsim.Simulator(model, method="ode", switches="held")
+    result = sim.run(t_span=(0, t_end), n_points=2, rtol=tol, atol=tol / 1000)
+    return result.species[-1, list(result.species_names).index("Z2")]
+
+
+@pytest.mark.parametrize("tol", [1e-4, 1e-6, 1e-8, 1e-9, 1e-10, 1e-12])
+@pytest.mark.parametrize("beside", ["Y > 7", "Y > 7.0000000000001"])
+@pytest.mark.parametrize("law", ["1/(Y - 7) > 0", "Y/(Y - 7) > 0", "atan(1/(Y - 7)) > 0"])
+def test_a_pole_crossed_just_after_another_switch(law, beside, tol):
+    """The search starts again at the other switch, a rounding before the pole: there is no way to
+    the pole to read, and it was taken for a zero."""
+    body = (
+        f"J1: Y -> ; 0.3*Y; K1: -> Z1; piecewise(1, {beside}, 2);"
+        f"K2: -> Z2; piecewise(1, {law}, 2);"
+    )
+    at = math.log(20 / 7) / 0.3
+    assert _z2(body, 6.0, tol) == pytest.approx(at + 2 * (6 - at), abs=max(1e-3, 20 * tol))
+
+
+@pytest.mark.parametrize("tol", [1e-4, 1e-6, 1e-8, 1e-9, 1e-10, 1e-12])
+@pytest.mark.parametrize("law", ["1/(Y - 7) > 0", "Y/(Y - 7) > 0", "atan(1/(Y - 7)) > 0"])
+def test_an_event_puts_the_state_on_the_pole(law, tol):
+    body = f"J1: Y -> ; 0.3*Y; K2: -> Z2; piecewise(1, {law}, 2); at (time > 1): Y = 7;"
+    assert _z2(body, 3.0, tol) == pytest.approx(5.0, abs=max(1e-3, 20 * tol))

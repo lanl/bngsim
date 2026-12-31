@@ -220,7 +220,6 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, double t_from, double t,
     };
     const double least =
         std::max(root_tol, 4.0 * std::numeric_limits<double>::epsilon() * std::fabs(t));
-    bool undecided = false;
     for (double before = 8.0 * least; t - 2.0 * before >= t_from; before *= 4.0) {
         const double size = size_at(t - before);
         if (!std::isfinite(size))
@@ -228,19 +227,18 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps(int j, double t_from, double t,
         if (size >= HeldRootRuntime::kAtAPole)
             return true;
         const double rounding = rounding_of(j, t - before);
-        if (size == 0.0 || size <= 8.0 * rounding) {
-            undecided = true;
+        if (size == 0.0 || size <= 8.0 * rounding)
             continue;
-        }
         const double size_before = size_at(t - 2.0 * before);
         if (size != size_before)
             return size > 0.9 * size_before; // NaN is not
-        undecided = true;
     }
     // The run started on the pole, or too near it to read the way there.
     if (size_at(t_from) >= HeldRootRuntime::kAtAPole)
         return true;
-    return undecided && leaps_beside(j, t);
+    // Or the way there is flat, or too short to read: another root, or an event, was just before
+    // `t`.
+    return leaps_beside(j, t);
 }
 
 bool CvodeSimulator::Impl::HeldStepScreen::near_rounding(int j, double t) {
