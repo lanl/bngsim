@@ -252,3 +252,74 @@ def test_a_law_that_ends_is_still_refused():
         bngsim.Simulator(model, method="ode", codegen=False).run(
             t_span=(0.0, 3.0), n_points=4, rtol=1e-6, atol=1e-8, timeout=60
         )
+
+
+# --- beside other species -----------------------------------------------------
+# What random models of two and three species found: each of these returned a number that was
+# wrong, with no error, on an earlier form of the guard.
+
+
+def _run_beside(body: str, t_end: float, codegen: bool, jacobian: str = "auto"):
+    model = bngsim.Model.from_antimony_string(f"model m\n {body}\nend")
+    sim = bngsim.Simulator(model, "ode", codegen=codegen, jacobian=jacobian)
+    return np.asarray(sim.run((0.0, t_end), 5).species)[-1]
+
+
+@pytest.mark.parametrize("codegen", [False, True])
+@pytest.mark.parametrize("x0, k", [(0.01, 0.151), (1.0, 6.632), (2.0, 1.01), (2.0, 7.44)])
+def test_a_pool_nothing_feeds_does_not_come_back(x0, k, codegen):
+    """X' = -k sqrt(X). A correction of exactly 0 passed for a solved step."""
+    x = _run_beside(f"species X = {x0}; J1: X -> ; {k}*X^0.5;", 10.0, codegen)
+    assert abs(x[0]) < 1e-6
+
+
+@pytest.mark.parametrize("codegen", [False, True])
+def test_a_species_drained_below_zero_keeps_its_other_rates(codegen):
+    """X' = -0.292 sqrt(X) - 0.541 Y^3 goes on below 0 by the second term, with X' = -0.541 Y^3
+    exactly there. Against the Jacobian of X = 0 it stopped at -5.67."""
+    body = "species X = 0.1, Y = 1; J1: X -> ; 0.292*sqrt(X); J2: X -> ; 0.541*Y; J3: -> Y; 0.3;"
+    # On X > 0 to t1, then X' = -0.541 (1 + 0.3 t).
+    from scipy.integrate import solve_ivp
+
+    def empties(t, x):
+        return x[0]
+
+    empties.terminal = True
+    first = solve_ivp(
+        lambda t, x: [-0.292 * max(x[0], 0.0) ** 0.5 - 0.541 * (1 + 0.3 * t)],
+        (0, 5),
+        [0.1],
+        events=empties,
+        rtol=1e-11,
+        atol=1e-13,
+    )
+    t1 = first.t_events[0][0]
+    exact = -0.541 * ((10 - t1) + 0.15 * (100 - t1**2))
+    x = _run_beside(body, 10.0, codegen)
+    assert x[0] == pytest.approx(exact, rel=1e-5)
+    assert x[1] == pytest.approx(4.0, rel=1e-7)
+
+
+@pytest.mark.parametrize("codegen", [False, True])
+@pytest.mark.parametrize("jacobian", ["auto", "fd"])
+@pytest.mark.parametrize("y0, k, a", [(0.1, 3.32, 0.75), (2.0, 6.67, 2.57)])
+def test_a_blowup_beside_an_emptied_pool_is_refused(y0, k, a, jacobian, codegen):
+    """Z' = -a (1 + Z^2) - 0.1 sqrt(Y) has no solution past its blow-up. The NaN of sqrt(Y) hid the
+    infinity of Z^2, Z was read at 0, and the run returned Z = -1.3e154."""
+    body = (
+        f"species Y = {y0}, Z = 0.1; J1: Y -> ; {k}*Y^0.5; J2: Z -> ; {a}*(1 + Z*Z);"
+        " J3: Z -> ; 0.1*Y^0.5;"
+    )
+    with pytest.raises(bngsim.SimulationError):
+        _run_beside(body, 12.0, codegen, jacobian)
+
+
+@pytest.mark.parametrize("codegen", [False, True])
+def test_a_species_read_beside_an_emptied_pool_keeps_its_value_below_zero(codegen):
+    """Y and Z circle through 0 and read nothing of X, whose law reads Z too. Below 0 by less than
+    1e6 atols, Z was read at 0 in every law wherever X's could not be read: 2.7e-4 off."""
+    circle = "J3: -> Y; 4.568*ln(1+Z); J4: Z -> ; 2.894*ln(1+Y);"
+    beside = " J1: X -> ; 2.387*X^0.3; J2: X -> ; 1.058*ln(1+Z);"
+    alone = _run_beside(f"species Y = 0.1, Z = 1; {circle}", 10.0, codegen)
+    both = _run_beside(f"species X = 1, Y = 0.1, Z = 1; {circle}{beside}", 10.0, codegen)
+    assert both[1:] == pytest.approx(alone, abs=2e-5)

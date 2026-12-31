@@ -38,9 +38,11 @@ namespace bngsim {
 // Gives *mem* the guarded solver for the state. After CVodeInit. `*starved`, where given, holds the
 // component that ran out for good, below the smallest double, or -1. `*off_y`, where given with
 // `*unread_rows`, counts the times `rhs` read the rates at another state than it was asked, and the
-// rows are those it could not read at the one asked, the last time.
+// rows are those it could not read at the one asked, the last time. `*far_off_y` counts the times
+// that other state was a far one, whose rates say nothing of the one asked.
 void guard_newton(CvodeMemGuard &mem, CVRhsFn rhs, N_Vector y, int *starved = nullptr,
-                  const long *off_y = nullptr, const std::vector<char> *unread_rows = nullptr);
+                  const long *off_y = nullptr, const long *far_off_y = nullptr,
+                  const std::vector<char> *unread_rows = nullptr);
 
 // A new run on memory that is kept: nothing the guard learned in the last one holds.
 void restart_guard(CvodeMemGuard &mem, N_Vector y);

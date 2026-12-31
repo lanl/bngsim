@@ -912,6 +912,9 @@ struct CvodeUserData {
     int starved_species = -1;
     // How often the value RHS read f at a state other than the one it was given.
     long off_y_readings = 0;
+    // Of those, the ones that read a species as 0 that is further below 0 than the solver's error
+    // puts one: over kFarOffY absolute tolerances. Its rates are of another state.
+    long far_off_y_readings = 0;
 
     // The time CVODE was last re-initialised at: a crossing the run stopped on,
     // a switch jump, a root, an event (issue #545). Written by

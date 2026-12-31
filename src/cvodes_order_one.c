@@ -13,10 +13,11 @@
 /* The state has *positive* in place of a component at or below 0 where *positive* is above 0.
  * Returns 1 where the order was dropped, 0 where it is 1 already or the rates cannot be read, and
  * -1 where a rate function failed for good. */
-int bngsim_cvodes_drop_to_order_one(void *cvode_mem, N_Vector positive) {
+int bngsim_cvodes_drop_to_order_one(void *cvode_mem, N_Vector positive, const long *far_off_y) {
     CVodeMem m = (CVodeMem)cvode_mem;
     const sunrealtype tn = m->cv_tn;
     sunrealtype *y, *p, *w;
+    const long far_before = far_off_y != NULL ? *far_off_y : 0;
     int retval = 0, is;
     sunindextype i, n;
 
@@ -35,6 +36,9 @@ int bngsim_cvodes_drop_to_order_one(void *cvode_mem, N_Vector positive) {
 
     retval = m->cv_f(m->cv_tn, m->cv_zn[0], m->cv_tempv, m->cv_user_data);
     m->cv_nfe++;
+    /* Rates of a state far from this one are no slope of it. */
+    if (retval == 0 && far_off_y != NULL && *far_off_y != far_before)
+        retval = 1;
     if (retval == 0 && m->cv_sensi)
         retval = cvSensRhsWrapper(m, m->cv_tn, m->cv_zn[0], m->cv_tempv, m->cv_znS[0], m->cv_tempvS,
                                   m->cv_ftemp, m->cv_vtemp1);

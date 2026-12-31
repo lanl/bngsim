@@ -18,7 +18,8 @@
 #include <vector>
 
 #ifdef BNGSIM_SUNDIALS_COUNTS_ROUNDOFF_STEPS // a build that has CVODES' private headers
-extern "C" int bngsim_cvodes_drop_to_order_one(void *cvode_mem, N_Vector positive);
+extern "C" int bngsim_cvodes_drop_to_order_one(void *cvode_mem, N_Vector positive,
+                                               const long *far_off_y);
 #endif
 
 namespace bngsim {
@@ -29,6 +30,8 @@ namespace {
 constexpr double kMoved = 10.0;
 // The part of what is left that a correction takes off, below which its Jacobian was far too large.
 constexpr double kTaken = 0.01;
+// Less than this part of it is the rounding of two residuals, and nothing taken off.
+constexpr double kNothing = 1e-10;
 constexpr int kRescueIterations = 50;
 constexpr double kSmallest = std::numeric_limits<double>::min();
 // A pool is empty where it holds less than this of its tolerance and is drained at any value.
@@ -67,6 +70,7 @@ struct NewtonGuard {
     void *cvode_mem = nullptr;
     int *starved = nullptr;
     const long *off_y = nullptr;
+    const long *far_off_y = nullptr;
     const std::vector<char> *unread_rows = nullptr;
     CVRhsFn rhs = nullptr; // where the solver rescues: the rates
     sunindextype n = 0;
@@ -245,7 +249,8 @@ bool unsolved(const NewtonGuard &g, const double *now, N_Vector after, N_Vector 
     const double *d = data_of(correction), *w = data_of(weights);
     for (sunindextype i = 0; i < g.n; ++i) {
         const double left = std::abs(a[i]) * w[i], taken = std::abs(b[i] - a[i]);
-        if (left > 1.0 && taken < kTaken * std::abs(a[i]) && left * std::abs(d[i]) > taken &&
+        if (left > 1.0 && taken < kTaken * std::abs(a[i]) &&
+            (taken <= kNothing * std::abs(a[i]) || left * std::abs(d[i]) > taken) &&
             moved(g, now, i))
             return true;
     }
@@ -317,7 +322,7 @@ int drop_the_order(NewtonGuard &g, N_Vector weights) {
     double *usable = data_of(g.after);
     for (sunindextype i = 0; i < g.n; ++i)
         usable[i] = last_positive[i] * w[i] < 0.1 ? last_positive[i] : 0.0;
-    return bngsim_cvodes_drop_to_order_one(g.cvode_mem, g.after);
+    return bngsim_cvodes_drop_to_order_one(g.cvode_mem, g.after, g.far_off_y);
 #else
     (void)g;
     (void)weights;
@@ -355,9 +360,12 @@ int rescue(NewtonGuard &g, N_Vector correction, N_Vector weights, double tol) {
         // The rates at y itself. CVODES' own residual reads them at the prediction plus the
         // correction, whose rounding is coarser than a root near 0.
         std::copy(y.begin(), y.end(), data_of(g.state));
+        const long far_before = g.far_off_y != nullptr ? *g.far_off_y : 0;
         int flag = g.rhs(g.t, g.state, g.rates, g.user_data);
         if (flag != 0)
             return flag < 0 ? CV_RHSFUNC_FAIL : kNoRescue;
+        if (g.far_off_y != nullptr && *g.far_off_y != far_before)
+            return kNoRescue;
         const double *f = data_of(g.rates), *z = data_of(g.history);
         for (sunindextype i = 0; i < g.n; ++i)
             step[i] =
@@ -624,13 +632,14 @@ void restart_guard(CvodeMemGuard &mem, N_Vector y) {
 }
 
 void guard_newton(CvodeMemGuard &mem, CVRhsFn rhs, N_Vector y, int *starved, const long *off_y,
-                  const std::vector<char> *unread_rows) {
+                  const long *far_off_y, const std::vector<char> *unread_rows) {
     auto g = make_guard(mem, SUNNonlinSol_Newton(y, y->sunctx), y, y);
     g->jacobian = std::make_shared<JacobianState>();
     g->jacobian->y.resize(static_cast<std::size_t>(g->n));
     g->rhs = rhs;
     g->starved = starved;
     g->off_y = off_y;
+    g->far_off_y = far_off_y;
     g->unread_rows = unread_rows;
     g->iterate.resize(static_cast<std::size_t>(g->n));
     g->positive = NVectorGuard(N_VClone(y));
