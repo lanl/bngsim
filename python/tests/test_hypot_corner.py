@@ -407,6 +407,7 @@ NESTED = [
     ("hypot(Zo,hypot(Xo,Yo))", (1, 1)),
     ("hypot(inner(),Zo)", (1, 1)),
     ("hypot(inner()-Xo,Zo)", (0, 2)),
+    ("hypot(hypot(inner()-Xo,0),Zo)", (0, 2)),
     ("hypot(Zo,Yo)+2*Xo", (2, -2)),
     ("hypot(hypot(Xo,Yo),Zo)^2", (0, 0)),
     ("hypot(inner(),Zo)-hypot(Xo,0)", (0, 0)),
@@ -454,6 +455,12 @@ def test_two_sides_that_agree_beside_partials_that_do_not(tmp_path, law):
     """P's slope is 1 on both sides of ks = 0, or -1, and 0 by the partials that read 0 there."""
     with pytest.raises(Refused, match="hypot"):
         _steady(_nested(tmp_path, law), ["ks"])
+
+
+def test_the_function_named_is_the_one_that_has_no_slope(tmp_path):
+    """inner() is on its corner too, and no rate reads it."""
+    with pytest.raises(Refused, match=r"hypot\(u, v\) in function 'rate'"):
+        _steady(_nested(tmp_path, "hypot(Xo,0)"), ["ks"])
 
 
 def test_a_hypot_that_only_a_species_left_out_is_made_by(tmp_path):
