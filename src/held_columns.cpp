@@ -255,7 +255,7 @@ bool CvodeSimulator::Impl::HeldFrames::owns(int column, double rate) const {
 
 // ─── HeldColumnStart ────────────────────────────────────────────────────────
 
-bool HeldColumnStart::set(double t, const double *x, const double *s, const double *fs,
+bool HeldColumnStart::set(double t, double u, const double *x, const double *s, const double *fs,
                           std::exception_ptr refusal) {
     if (!wired())
         return false;
@@ -263,6 +263,7 @@ bool HeldColumnStart::set(double t, const double *x, const double *s, const doub
     drop();
     limit_.cols_active = true;
     limit_.cols_t = t;
+    limit_.cols_u = u;
     limit_.cols_x.assign(x, x + n_);
     limit_.cols_s.assign(s, s + m);
     limit_.cols_fs.assign(fs, fs + m);
@@ -271,12 +272,13 @@ bool HeldColumnStart::set(double t, const double *x, const double *s, const doub
     return true;
 }
 
-bool HeldColumnStart::open(double t, const double *x, const Integrator::ColumnsOpening &opening,
-                           std::exception_ptr refusal) {
+bool HeldColumnStart::open(double t, double u, const double *x,
+                           const Integrator::ColumnsOpening &opening, std::exception_ptr refusal) {
     if (!wired())
         return false;
     drop();
     limit_.cols_t = t;
+    limit_.cols_u = u;
     limit_.cols_x.assign(x, x + n_);
     limit_.cols_window = opening.window;
     limit_.cols_on = opening.on;
@@ -306,7 +308,7 @@ void HeldColumnStart::drop() {
     limit_.cols_species.clear();
 }
 
-bool HeldColumnStart::watch(double t, const double *x, const std::vector<int> &species,
+bool HeldColumnStart::watch(double t, double u, const double *x, const std::vector<int> &species,
                             std::exception_ptr refusal) {
     if (!wired())
         return false;
@@ -316,6 +318,7 @@ bool HeldColumnStart::watch(double t, const double *x, const std::vector<int> &s
           limit_.cols_t == t && std::equal(x, x + n_, limit_.cols_x.begin()))) {
         drop();
         limit_.cols_t = t;
+        limit_.cols_u = u;
         limit_.cols_x.assign(x, x + n_);
         limit_.cols_refusal = std::move(refusal);
         limit_.cols_steps = 0;
@@ -412,9 +415,9 @@ namespace {
 
 } // namespace
 
-// What CVODES has of the columns at `t`, inside the window of an opening, as they are there
+// What CVODES has of the columns at `u`, inside the window of an opening, as they are there
 // (HeldRestartLimit::read_column). One in a frame does not go along the opening's line.
-void CvodeSimulator::Impl::HeldColumns::past_an_opening(double t) {
+void CvodeSimulator::Impl::HeldColumns::past_an_opening(double u) {
     const HeldRestartLimit *limit = solver_.data.held_restart_limit;
     if (limit == nullptr || !(limit->cols_window > 0.0))
         return;
@@ -422,48 +425,48 @@ void CvodeSimulator::Impl::HeldColumns::past_an_opening(double t) {
     for (int c = 0; c < nc_; ++c) {
         const auto uc = static_cast<std::size_t>(c);
         if (!frames.enabled || uc >= frames.plist.size() || frames.plist[uc] < 0)
-            limit->read_column(t, n_, c, N_VGetArrayPointer(sens_.yS[c]));
+            limit->read_column(u, n_, c, N_VGetArrayPointer(sens_.yS[c]));
     }
 }
 
 // Read from CVODES' interpolant as run() reads a row's. CVODES' own array is left holding
 // them, as run() leaves it, for the error floor's refresh and the carried seed.
-const double *CvodeSimulator::Impl::HeldColumns::read(double t, const double *x) {
-    if (read_at_ == t)
+const double *CvodeSimulator::Impl::HeldColumns::read(double u, const double *x) {
+    if (read_at_ == u)
         return cols_.data();
-    const int flag = CVodeGetSensDky(solver_.mem, t, 0, sens_.yS.arr);
+    const int flag = CVodeGetSensDky(solver_.mem, static_cast<sunrealtype>(u), 0, sens_.yS.arr);
     if (flag != CV_SUCCESS)
-        refuse_unread_columns(t, flag);
-    past_an_opening(t);
+        refuse_unread_columns(time_of(u), flag);
+    past_an_opening(u);
     from_cvodes(cols_);
     if (frames_.any()) {
-        f_at(t, x, f_scratch_);
+        f_at(time_of(u), x, f_scratch_);
         frames_.shift(cols_.data(), f_scratch_, -1.0);
     }
-    read_at_ = t;
+    read_at_ = u;
     return cols_.data();
 }
 
-void CvodeSimulator::Impl::HeldColumns::read_on_step(double t, const double *x,
+void CvodeSimulator::Impl::HeldColumns::read_on_step(double u, const double *x,
                                                      std::vector<double> &out) {
-    int flag = CVodeGetSensDky(solver_.mem, static_cast<sunrealtype>(t), 0, sens_.yS.arr);
+    int flag = CVodeGetSensDky(solver_.mem, static_cast<sunrealtype>(u), 0, sens_.yS.arr);
     if (flag != CV_SUCCESS) {
         sunrealtype t_s = 0.0;
         flag = CVodeGetSens(solver_.mem, &t_s, sens_.yS.arr);
     }
     if (flag != CV_SUCCESS)
-        refuse_unread_columns(t, flag);
-    past_an_opening(t);
+        refuse_unread_columns(time_of(u), flag);
+    past_an_opening(u);
     from_cvodes(out);
     if (frames_.any()) {
-        f_at(t, x, f_scratch_);
+        f_at(time_of(u), x, f_scratch_);
         frames_.shift(out.data(), f_scratch_, -1.0);
     }
 }
 
-void CvodeSimulator::Impl::HeldColumns::take(double t, std::vector<double> s) {
+void CvodeSimulator::Impl::HeldColumns::take(double u, std::vector<double> s) {
     cols_ = std::move(s);
-    read_at_ = t;
+    read_at_ = u;
 }
 
 void CvodeSimulator::Impl::HeldColumns::leave_frames() {
@@ -502,8 +505,8 @@ void CvodeSimulator::Impl::HeldColumns::hand_over_at_frame_stop(double t, const 
     frames_.enter(entries, f);
 }
 
-void CvodeSimulator::Impl::HeldColumns::hold(double t) {
-    if (CVodeGetSensDky(solver_.mem, static_cast<sunrealtype>(t), 0, sens_.yS.arr) != CV_SUCCESS) {
+void CvodeSimulator::Impl::HeldColumns::hold(double u) {
+    if (CVodeGetSensDky(solver_.mem, static_cast<sunrealtype>(u), 0, sens_.yS.arr) != CV_SUCCESS) {
         sunrealtype t_s = 0.0;
         CVodeGetSens(solver_.mem, &t_s, sens_.yS.arr);
     }
@@ -568,14 +571,14 @@ std::vector<char> CvodeSimulator::Impl::HeldColumns::in_frames(double t) const {
     return in;
 }
 
-bool CvodeSimulator::Impl::HeldColumns::rung_before(double target) const {
+bool CvodeSimulator::Impl::HeldColumns::rung_before(double u) const {
     if (rung_ >= rungs_.size())
         return false;
     sunrealtype tn = 0.0;
     double next_h = 0.0;
     CVodeGetCurrentTime(solver_.mem, &tn);
     CVodeGetCurrentStep(solver_.mem, &next_h);
-    return static_cast<double>(tn) + std::abs(next_h) < target - 1e-15;
+    return static_cast<double>(tn) + std::abs(next_h) < u - 1e-15;
 }
 
 void CvodeSimulator::Impl::HeldColumns::climb_to(double t) {
@@ -586,11 +589,11 @@ void CvodeSimulator::Impl::HeldColumns::climb_to(double t) {
         impl_.refresh_sens_error_floor(solver_.mem, t, solver_.y, solver_.data, sens_, n_);
 }
 
-void CvodeSimulator::Impl::HeldColumns::took_single_step(double t_before, double t) {
-    if (t <= t_before || ++single_steps_ >= impl_.max_steps)
+void CvodeSimulator::Impl::HeldColumns::took_single_step(double u_before, double u) {
+    if (u <= u_before || ++single_steps_ >= impl_.max_steps)
         rung_ = rungs_.size();
     else
-        climb_to(t);
+        climb_to(time_of(u));
 }
 
 } // namespace bngsim

@@ -358,14 +358,16 @@ static void refuse_a_start_too_far(NetworkModel &model, const TimeSpec &times, N
 // a restart, and those inside the gate are left to it.
 //
 // The model's time scale where CVODE's next call takes its first step since its
-// (re)init and `tout` is past the gate; 0 where it is not.
+// (re)init and `tout` is past the gate; 0 where it is not. `tout` is a time on
+// CVODE's own clock, as its first step is sized from times on that clock, and
+// the model is read at the run's time there.
 double scale_a_restart_overreaches(void *cvode_mem, NetworkModel &model, N_Vector y, double tout,
-                                   double rtol, double atol, const std::vector<double> &atol_v) {
+                                   double rtol, double atol, const std::vector<double> &atol_v,
+                                   const SolverClock &clock) {
     sunrealtype tn = 0.0;
     if (CVodeGetCurrentTime(cvode_mem, &tn) != CV_SUCCESS)
         return 0.0;
-    const double t = static_cast<double>(tn);
-    const double reach = std::max(std::fabs(t), std::fabs(tout));
+    const double reach = std::max(std::fabs(static_cast<double>(tn)), std::fabs(tout));
     if (!(reach > kFarStartFloor))
         return 0.0;
     long steps = 0;
@@ -374,19 +376,20 @@ double scale_a_restart_overreaches(void *cvode_mem, NetworkModel &model, N_Vecto
     // None, or a rate that is not finite, which the run reports itself: left
     // to the run.
     const double scale =
-        model_time_scale(model, t, N_VGetArrayPointer(y), static_cast<std::size_t>(N_VGetLength(y)),
-                         rtol, atol, atol_v);
+        model_time_scale(model, clock.time(static_cast<double>(tn)), N_VGetArrayPointer(y),
+                         static_cast<std::size_t>(N_VGetLength(y)), rtol, atol, atol_v);
     return scale > 0.0 && reach > kFarStartScales * scale ? scale : 0.0;
 }
 
 void refuse_a_restart_too_far(void *cvode_mem, NetworkModel &model, N_Vector y, double tout,
-                              double rtol, double atol, const std::vector<double> &atol_v) {
-    const double scale = scale_a_restart_overreaches(cvode_mem, model, y, tout, rtol, atol, atol_v);
+                              double rtol, double atol, const std::vector<double> &atol_v,
+                              const SolverClock &clock) {
+    const double scale =
+        scale_a_restart_overreaches(cvode_mem, model, y, tout, rtol, atol, atol_v, clock);
     if (!(scale > 0.0))
         return;
     sunrealtype tn = 0.0;
     CVodeGetCurrentTime(cvode_mem, &tn);
-    const double t = static_cast<double>(tn);
     char text[640];
     std::snprintf(text, sizeof(text),
                   "An ODE run that restarts CVODE at t = %.6g (at an event or a switch on the "
@@ -396,7 +399,7 @@ void refuse_a_restart_too_far(void *cvode_mem, NetworkModel &model, N_Vector y, 
                   "than about 2e-14 of the farther of those times, so the run fails or loses a "
                   "species' change. Add an output point nearer the restart, on the model's time "
                   "scale, or end the run sooner.",
-                  t, tout, scale);
+                  clock.time(static_cast<double>(tn)), clock.time(tout), scale);
     throw TimeSpanOutOfReach(text);
 }
 
@@ -501,9 +504,10 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
         CVodeGetCurrentStep(cvode_mem, &h_now);
         long n_steps = 0;
         CVodeGetNumSteps(cvode_mem, &n_steps);
+        const double t_stalled = data.clock.time(static_cast<double>(t_after));
         std::ostringstream msg;
         msg << "CVODE made no progress " << context << ": an entire max_steps batch advanced the "
-            << "internal time not at all, at t=" << std::setprecision(17) << t_after
+            << "internal time not at all, at t=" << std::setprecision(17) << t_stalled
             << " with step size h=" << h_now << " (after " << n_steps << " steps). Retrying "
             << "cannot help — the step size has collapsed, typically at a discontinuity such as "
             << "an if(t >= sigma) rate jump, where t + h == t. A crossing at a time bngsim can "
@@ -513,7 +517,7 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
             << "leaves the right-hand side smooth in t and applies the jump at the root, which "
             << "an output point does NOT do (CV_NORMAL interpolates output points, so a sample "
             << "time at the crossing does not bound the step that spans it).";
-        throw SolverFailure(msg.str() + sensitivity_restart_hint(t_after, data) +
+        throw SolverFailure(msg.str() + sensitivity_restart_hint(t_stalled, data) +
                                 nonfinite_witness_suffix(data),
                             "stalled");
     }
@@ -1624,9 +1628,10 @@ static const double *pole_watch_point(PoleGuardWatch &w, double t, const double 
 }
 
 // Ask the watch about y, the state at the end of the step CVODE is on, whose
-// error weights are `ewt`. False where the run is refused (here, or at a point
-// before, which nothing goes on from).
-static bool pole_watch_check(PoleGuardWatch &w, N_Vector y, N_Vector ewt) {
+// error weights are `ewt`, on CVODE's clock `clock`. False where the run is refused (here, or at a
+// point before, which nothing goes on from).
+static bool pole_watch_check(PoleGuardWatch &w, N_Vector y, N_Vector ewt,
+                             const SolverClock &clock) {
     if (!w.refusal.empty())
         return false;
     long nst = 0;
@@ -1634,7 +1639,7 @@ static bool pole_watch_check(PoleGuardWatch &w, N_Vector y, N_Vector ewt) {
     if (CVodeGetNumSteps(w.cvode_mem, &nst) != CV_SUCCESS ||
         CVodeGetCurrentTime(w.cvode_mem, &tn) != CV_SUCCESS)
         return true; // nowhere to place the point
-    const double t = static_cast<double>(tn);
+    const double t = clock.time(static_cast<double>(tn));
     const double *x = pole_watch_point(w, t, N_VGetArrayPointer(y));
     if (!w.primed || nst == 0) {
         pole_watch_prime(w, t, x);
@@ -1724,14 +1729,14 @@ static int pole_watch_weights(PoleGuardWatch &w, N_Vector y, N_Vector ewt) {
 // CVODE's error-weight function on a watched run (PoleGuardWatch): the run's
 // weights, then the watch, at each step's end. A refusal fails it.
 static int cvode_watched_ewt(N_Vector y, N_Vector ewt, void *user_data) {
-    PoleGuardWatch *watch = static_cast<CvodeUserData *>(user_data)->pole_watch;
-    if (watch == nullptr)
+    const auto *data = static_cast<const CvodeUserData *>(user_data);
+    if (data->pole_watch == nullptr)
         return -1; // no watch, and no rule to set the weights by: fail the call
-    PoleGuardWatch &w = *watch;
+    PoleGuardWatch &w = *data->pole_watch;
     const int flag = pole_watch_weights(w, y, ewt);
     if (flag != 0)
         return flag;
-    return pole_watch_check(w, y, ewt) ? 0 : -1;
+    return pole_watch_check(w, y, ewt, data->clock) ? 0 : -1;
 }
 
 // Watch a run on `cvode_mem` (user data `data`, tolerances as
@@ -2364,7 +2369,7 @@ static bool followed_below_zero(CvodeUserData *data, N_Vector y, double t, const
     if (named_slots.size() > kMaxNamed)
         named += ", ...";
     char at[64];
-    std::snprintf(at, sizeof(at), " by t=%.9g", static_cast<double>(tn - h));
+    std::snprintf(at, sizeof(at), " by t=%.9g", data->clock.time(static_cast<double>(tn - h)));
     data->below_zero_refusal =
         std::string(src) + " has no finite value where the run has carried " + named + at +
         ", and none is set to 0 there: no rounding of 0 is that far below it, and reading "
@@ -2451,7 +2456,7 @@ static bool drained_through_band(CvodeUserData *data, N_Vector y, double t, cons
     if (drained.size() > kMaxNamed)
         named += ", ...";
     char at[64];
-    std::snprintf(at, sizeof(at), " by t=%.9g", static_cast<double>(tn - h));
+    std::snprintf(at, sizeof(at), " by t=%.9g", data->clock.time(static_cast<double>(tn - h)));
     data->below_zero_refusal =
         std::string(src) + " has no finite value where the run has carried " + named + at +
         ". A slot that may be negative by design is read at 0 only within its atol of 0, "
@@ -3429,11 +3434,17 @@ static inline void check_inside_call(void *user_data, sunrealtype t) {
     }
 }
 
+// The run's time at `t` on CVODE's clock, where each callback reads the model. (The bodies below
+// take the run's time; what CVODE calls, and what calls it in CVODE's place, takes CVODE's.)
+static inline sunrealtype run_time(const void *user_data, sunrealtype t) {
+    return static_cast<const CvodeUserData *>(user_data)->clock.time(static_cast<double>(t));
+}
+
 static int cvode_rhs(sunrealtype t, N_Vector y, N_Vector ydot, void *user_data) {
     note_rhs_state(user_data, y);
     const int rc = guard_cvode_callback(user_data, [&] {
         check_inside_call(user_data, t);
-        return held_slide_rhs(t, y, ydot, user_data, cvode_rhs_body);
+        return held_slide_rhs(run_time(user_data, t), y, ydot, user_data, cvode_rhs_body);
     });
     restore_params_after_probe(static_cast<CvodeUserData *>(user_data));
     return rc;
@@ -3545,7 +3556,7 @@ static int cvode_codegen_rhs(sunrealtype t, N_Vector y, N_Vector ydot, void *use
     note_rhs_state(user_data, y);
     const int rc = guard_cvode_callback(user_data, [&] {
         check_inside_call(user_data, t);
-        return held_slide_rhs(t, y, ydot, user_data, cvode_codegen_rhs_body);
+        return held_slide_rhs(run_time(user_data, t), y, ydot, user_data, cvode_codegen_rhs_body);
     });
     restore_params_after_probe(static_cast<CvodeUserData *>(user_data));
     return rc;
@@ -3758,9 +3769,10 @@ static void capture_sens_witness(CvodeUserData *data, sunrealtype t, double *y_p
     }
 }
 
-static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vector ydot, int iS,
-                                       N_Vector yS, N_Vector ySdot, void *user_data, N_Vector tmp1,
-                                       N_Vector tmp2) {
+// `u` is the time on CVODE's clock, and `t` the run's there.
+static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype u, sunrealtype t, N_Vector y,
+                                       N_Vector ydot, int iS, N_Vector yS, N_Vector ySdot,
+                                       void *user_data, N_Vector tmp1, N_Vector tmp2) {
 
     auto *data = static_cast<CvodeUserData *>(user_data);
 
@@ -3796,7 +3808,7 @@ static int cvode_codegen_sens_rhs_body(int Ns, sunrealtype t, N_Vector y, N_Vect
     // Issue #2059: just past a surface where it is infinite and its integral is
     // not. A column in a frame has a right-hand side that is finite there.
     if (!comoving && data->held_restart_limit != nullptr)
-        data->held_restart_limit->open_column(static_cast<double>(t),
+        data->held_restart_limit->open_column(static_cast<double>(u),
                                               static_cast<int>(N_VGetLength(y)), iS, ySdot_ptr);
 
     // GH #336 captured the witness here. GH #395 makes it a recoverable error as
@@ -3918,7 +3930,8 @@ static int cvode_codegen_sens_rhs(int Ns, sunrealtype t, N_Vector y, N_Vector yd
                                   N_Vector yS, N_Vector ySdot, void *user_data, N_Vector tmp1,
                                   N_Vector tmp2) {
     return guard_cvode_callback(user_data, [&] {
-        return cvode_codegen_sens_rhs_body(Ns, t, y, ydot, iS, yS, ySdot, user_data, tmp1, tmp2);
+        return cvode_codegen_sens_rhs_body(Ns, t, run_time(user_data, t), y, ydot, iS, yS, ySdot,
+                                           user_data, tmp1, tmp2);
     });
 }
 
@@ -3987,7 +4000,8 @@ static int cvode_analytical_dense_jac(sunrealtype t, N_Vector y, N_Vector fy, SU
                                       void *user_data, N_Vector tmp1, N_Vector tmp2,
                                       N_Vector tmp3) {
     return guard_cvode_callback(user_data, [&] {
-        return cvode_analytical_dense_jac_body(t, y, fy, J, user_data, tmp1, tmp2, tmp3);
+        return cvode_analytical_dense_jac_body(run_time(user_data, t), y, fy, J, user_data, tmp1,
+                                               tmp2, tmp3);
     });
 }
 
@@ -4064,7 +4078,8 @@ static int cvode_codegen_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy
 static int cvode_codegen_dense_jac(sunrealtype t, N_Vector y, N_Vector fy, SUNMatrix J,
                                    void *user_data, N_Vector tmp1, N_Vector tmp2, N_Vector tmp3) {
     return guard_cvode_callback(user_data, [&] {
-        return cvode_codegen_dense_jac_body(t, y, fy, J, user_data, tmp1, tmp2, tmp3);
+        return cvode_codegen_dense_jac_body(run_time(user_data, t), y, fy, J, user_data, tmp1, tmp2,
+                                            tmp3);
     });
 }
 
@@ -4123,6 +4138,7 @@ static bool dq_side_point(CvodeUserData *data, sunrealtype t, N_Vector y, N_Vect
     return true;
 }
 
+// It asks for f as CVODE does, so `t` is on CVODE's clock.
 static int cvode_dense_dq_jac_body(sunrealtype t, N_Vector y, N_Vector fy, SUNMatrix J,
                                    void *user_data, N_Vector tmp1, N_Vector tmp2, N_Vector tmp3) {
     auto *data = static_cast<CvodeUserData *>(user_data);
@@ -4138,7 +4154,7 @@ static int cvode_dense_dq_jac_body(sunrealtype t, N_Vector y, N_Vector fy, SUNMa
         [&](N_Vector out) { return dq_side_point(data, t, y, out); }, &mended);
     if (mended > 0 && data->dq_debug) {
         std::fprintf(stderr, "[jac] dense DQ t=%.17g: %d entries step across a jump\n",
-                     static_cast<double>(t), mended);
+                     static_cast<double>(run_time(user_data, t)), mended);
     }
     // A side point whose right-hand side ended the call (issue #1838) ends it
     // here too: CVode returns, and the run raises what was parked.
@@ -4188,7 +4204,7 @@ static int cvode_jax_dense_jac(sunrealtype t, N_Vector y, N_Vector /*fy*/, SUNMa
     // SUNDIALS' C frames is undefined behaviour. Park it and hand CVODE the
     // unrecoverable-failure code; run() rethrows it once CVode has returned.
     try {
-        data->jax_jac_fn(static_cast<double>(t), y_ptr, jac_data, ns);
+        data->jax_jac_fn(static_cast<double>(run_time(user_data, t)), y_ptr, jac_data, ns);
     } catch (...) {
         if (!data->jax_jac_error) {
             data->jax_jac_error = std::current_exception();
@@ -4275,7 +4291,8 @@ static int cvode_analytical_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy*/,
 static int cvode_analytical_jac(sunrealtype t, N_Vector y, N_Vector fy, SUNMatrix J,
                                 void *user_data, N_Vector tmp1, N_Vector tmp2, N_Vector tmp3) {
     return guard_cvode_callback(user_data, [&] {
-        return cvode_analytical_jac_body(t, y, fy, J, user_data, tmp1, tmp2, tmp3);
+        return cvode_analytical_jac_body(run_time(user_data, t), y, fy, J, user_data, tmp1, tmp2,
+                                         tmp3);
     });
 }
 
@@ -4359,7 +4376,8 @@ static int cvode_codegen_sparse_jac_body(sunrealtype t, N_Vector y, N_Vector /*f
 static int cvode_codegen_sparse_jac(sunrealtype t, N_Vector y, N_Vector fy, SUNMatrix J,
                                     void *user_data, N_Vector tmp1, N_Vector tmp2, N_Vector tmp3) {
     return guard_cvode_callback(user_data, [&] {
-        return cvode_codegen_sparse_jac_body(t, y, fy, J, user_data, tmp1, tmp2, tmp3);
+        return cvode_codegen_sparse_jac_body(run_time(user_data, t), y, fy, J, user_data, tmp1,
+                                             tmp2, tmp3);
     });
 }
 
@@ -4514,7 +4532,8 @@ static int cvode_colored_jac_body(sunrealtype t, N_Vector y, N_Vector fy, SUNMat
 static int cvode_colored_jac(sunrealtype t, N_Vector y, N_Vector fy, SUNMatrix J, void *user_data,
                              N_Vector tmp1, N_Vector tmp2, N_Vector tmp3) {
     return guard_cvode_callback(user_data, [&] {
-        return cvode_colored_jac_body(t, y, fy, J, user_data, tmp1, tmp2, tmp3);
+        return cvode_colored_jac_body(run_time(user_data, t), y, fy, J, user_data, tmp1, tmp2,
+                                      tmp3);
     });
 }
 #endif // BNGSIM_HAS_KLU
@@ -5118,28 +5137,33 @@ constexpr long kLookWatchMost = 2000;
 // 16 after t = 1e17, is 1.6e-6 of its time scale, and its row is off by 160
 // times its tolerance. The floor sits between them.
 constexpr double kInBandScales = 1e-8;
-void refuse_an_output_inside_the_roundoff(NetworkModel &model, sunrealtype t, N_Vector y,
-                                          double out, double rtol, double atol,
-                                          const std::vector<double> &atol_v) {
-    const double now = static_cast<double>(t);
-    const double gap = out - now;
+bool moves_inside_the_roundoff(NetworkModel &model, double t, N_Vector y, double out, double rtol,
+                               double atol, const std::vector<double> &atol_v) {
+    const double gap = out - t;
     if (!(gap > 0.0))
-        return;
+        return false;
     const auto n = static_cast<std::size_t>(N_VGetLength(y));
     const double *x = N_VGetArrayPointer(y);
     std::vector<double> f(n, 0.0);
-    model.compute_derivs(now, x, f.data());
+    model.compute_derivs(t, x, f.data());
     bool moves = false;
     for (std::size_t i = 0; i < n; ++i) {
         if (!std::isfinite(f[i]) || !std::isfinite(x[i]))
-            return; // the run reports that itself, as it did
+            return false; // the run reports that itself, as it did
         const double a = i < atol_v.size() ? atol_v[i] : atol;
         moves = moves || std::fabs(f[i]) * gap > a + rtol * std::fabs(x[i]);
     }
     if (!moves)
-        return;
-    const double scale = model_time_scale(model, now, x, n, rtol, atol, atol_v);
-    if (std::isnan(scale) || (scale > 0.0 && !(gap > std::max(rtol, kInBandScales) * scale)))
+        return false;
+    const double scale = model_time_scale(model, t, x, n, rtol, atol, atol_v);
+    return !(std::isnan(scale) || (scale > 0.0 && !(gap > std::max(rtol, kInBandScales) * scale)));
+}
+
+void refuse_an_output_inside_the_roundoff(NetworkModel &model, sunrealtype t, N_Vector y,
+                                          double out, double rtol, double atol,
+                                          const std::vector<double> &atol_v) {
+    const double now = static_cast<double>(t);
+    if (!moves_inside_the_roundoff(model, now, y, out, rtol, atol, atol_v))
         return;
     char text[640];
     std::snprintf(text, sizeof(text),
@@ -5148,7 +5172,7 @@ void refuse_an_output_inside_the_roundoff(NetworkModel &model, sunrealtype t, N_
                   "%.3g apart, and CVODE steps no shorter than about twice that. The model "
                   "moves over that distance, so the row would be wrong. Start the run nearer "
                   "t = 0, where the doubles are finer, or ask for output points farther apart.",
-                  out, gap, now,
+                  out, out - now, now,
                   std::nextafter(std::fabs(now), std::numeric_limits<double>::infinity()) -
                       std::fabs(now));
     throw TimeSpanOutOfReach(text);
@@ -7554,7 +7578,8 @@ CvodeSimulator::Impl::read_segment_counters(void *cvode_mem) const {
     return c;
 }
 
-int CvodeSimulator::Impl::reinit_cvode(void *cvode_mem, sunrealtype t, N_Vector y) {
+int CvodeSimulator::Impl::reinit_cvode(void *cvode_mem, sunrealtype u, N_Vector y, sunrealtype from,
+                                       double t) {
     ++reinits;
     // Bank what this segment cost before CVodeReInit zeroes every counter
     // (cvodes.c "Initialize all the counters"), so the run's totals survive the
@@ -7568,12 +7593,12 @@ int CvodeSimulator::Impl::reinit_cvode(void *cvode_mem, sunrealtype t, N_Vector 
     void *user_data = nullptr;
     if (CVodeGetUserData(cvode_mem, &user_data) == CV_SUCCESS && user_data != nullptr &&
         static_cast<CvodeUserData *>(user_data)->keep_put_below) {
-        mark_put_below(static_cast<CvodeUserData *>(user_data), cvode_mem, t, y, false);
+        mark_put_below(static_cast<CvodeUserData *>(user_data), cvode_mem, u, y, false);
     }
-    const int flag = CVodeReInit(cvode_mem, t, y);
+    const int flag = CVodeReInit(cvode_mem, from, y);
     if (flag == CV_SUCCESS && user_data != nullptr) {
         auto *data = static_cast<CvodeUserData *>(user_data);
-        data->last_restart_t = static_cast<double>(t);
+        data->last_restart_t = t;
         // Issue #908: CVODE reads every root afresh at a restart, so a held
         // residual goes back to being shown as it is.
         if (data->state_switch_hold != nullptr) {

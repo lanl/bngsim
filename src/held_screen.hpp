@@ -40,6 +40,8 @@ struct HeldSolver {
 // for the side its branch does not hold; and, in a run with sensitivity columns, a surface
 // that jumps and that the run touches to within the tolerance without crossing, where the
 // columns have no answer.
+//
+// Its times are CVODES' (SolverClock), and the model is read at the run's time there.
 class CvodeSimulator::Impl::HeldStepScreen {
   public:
     // `sens`: the run's columns, null in a plain run. The run goes from `t0` to `t_end`.
@@ -110,7 +112,12 @@ class CvodeSimulator::Impl::HeldStepScreen {
         RootHit hit;
     };
 
-    void eval(double t, const double *x, std::vector<double> &out);
+    double run_time(double t) const { return solver_.data.clock.time(t); }
+    void eval(double t, const double *x, std::vector<double> &out) {
+        eval_there(run_time(t), x, out);
+    }
+    // The functions at `there`, a time of the run.
+    void eval_there(double there, const double *x, std::vector<double> &out);
     bool eval_at(double t);
     double g_at(int p, int j) const {
         return g_pts_[static_cast<std::size_t>(p) * static_cast<std::size_t>(m_) +

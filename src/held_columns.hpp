@@ -101,21 +101,21 @@ class CvodeSimulator::Impl::HeldFrames {
 // Issue #2377: the columns are started from inside the branch there, and issue #2407: a
 // start just past such a surface is watched (Integrator::set_columns_start and
 // watch_columns_start describe both). The start itself is in the run's HeldRestartLimit,
-// where CVODES' right-hand side reads it.
+// where CVODES' right-hand side reads it. `u` is time `t` on the solver's clock.
 class HeldColumnStart {
   public:
     HeldColumnStart(HeldRestartLimit &limit, const CvodeUserData &data, int n, int nc)
         : limit_(limit), data_(data), n_(n), nc_(nc) {}
 
-    bool set(double t, const double *x, const double *s, const double *fs,
+    bool set(double t, double u, const double *x, const double *s, const double *fs,
              std::exception_ptr refusal);
-    bool open(double t, const double *x, const Integrator::ColumnsOpening &opening,
+    bool open(double t, double u, const double *x, const Integrator::ColumnsOpening &opening,
               std::exception_ptr refusal);
-    bool watch(double t, const double *x, const std::vector<int> &species,
+    bool watch(double t, double u, const double *x, const std::vector<int> &species,
                std::exception_ptr refusal);
-    // Where the opening's straight line ends; NaN with none.
+    // Where the opening's straight line ends, on the solver's clock; NaN with none.
     double opening_end() const {
-        return limit_.cols_window > 0.0 ? limit_.cols_t + limit_.cols_window
+        return limit_.cols_window > 0.0 ? limit_.cols_u + limit_.cols_window
                                         : std::numeric_limits<double>::quiet_NaN();
     }
     // There, the state and the columns the opening has.
@@ -124,6 +124,8 @@ class HeldColumnStart {
     // does a watch on one (issue #2407). Any other is dropped, and so is an opening worked out
     // from other columns than `s`.
     void restarted(double t, const double *x, const double *s);
+    // The solver's clock starts at 0 where it stood at `u`.
+    void clock_restarted(double u) { limit_.cols_u -= u; }
 
     // Columns that CVODES fails on, or moves only by steps too small to move its clock, on
     // its way from such a start are not resolved at the tolerance. The run is refused as
@@ -163,7 +165,7 @@ class HeldColumnStart {
 // next step they are the ones handed: CVODES cannot interpolate before it has
 // stepped. A column in a frame is read as S = V − c·f, against f on the
 // branches V was integrated on; CVODES' own array (sens.yS) keeps V, as run()
-// keeps it (comoving_read_plain).
+// keeps it (comoving_read_plain). A time `u` is on the solver's clock (SolverClock).
 class CvodeSimulator::Impl::HeldColumns {
   public:
     // `rungs`: the times the error floor is refreshed at (issue #177). run() takes none
@@ -180,22 +182,22 @@ class CvodeSimulator::Impl::HeldColumns {
 
     // S as last read or handed.
     const double *data() const { return cols_.data(); }
-    // S at `t`, where the state is `x`: read from CVODES, once a time.
-    const double *read(double t, const double *x);
+    // S at `u`, where the state is `x`: read from CVODES, once a time.
+    const double *read(double u, const double *x);
     // CVODES has moved: the next read() reads.
     void unread() { read_at_ = std::numeric_limits<double>::quiet_NaN(); }
-    // S at `t` on the last step, where the state is `x`, into `out`.
-    void read_on_step(double t, const double *x, std::vector<double> &out);
-    // S at `t` is `s`.
-    void take(double t, std::vector<double> s);
+    // S at `u` on the last step, where the state is `x`, into `out`.
+    void read_on_step(double u, const double *x, std::vector<double> &out);
+    // S at `u` is `s`.
+    void take(double u, std::vector<double> s);
 
     // The columns for a restart at (t, x): `s`, S there (null: as they are), in CVODES'
     // array, in the frames that `t` calls for.
     void hand_over(double t, const double *x, const double *s);
     // As hand_over(), at the frames' own stop at `t`, with S as read there.
     void hand_over_at_frame_stop(double t, const double *x);
-    // CVODES' own array at `t` on the last step, in the frames they are in.
-    void hold(double t);
+    // CVODES' own array at `u` on the last step, in the frames they are in.
+    void hold(double u);
     // CVODES' array gets S, and every frame is left.
     void leave_frames();
     // CVODES' columns restart with its state.
@@ -218,19 +220,20 @@ class CvodeSimulator::Impl::HeldColumns {
         while (rung_ < rungs_.size() && rungs_[rung_] <= t + 1e-15)
             ++rung_;
     }
-    // Whether a rung is left, and a step from here falls short of `target`.
-    bool rung_before(double target) const;
+    // Whether a rung is left, and a step from here falls short of `u`.
+    bool rung_before(double u) const;
     // The floor is refreshed where a rung was passed on the way to `t`.
     void climb_to(double t);
-    // A single step on the way to a rung has gone from `t_before` to `t`. As run(): a step
+    // A single step on the way to a rung has gone from `u_before` to `u`. As run(): a step
     // that bought nothing, or a max_steps batch of single steps, ends the ladder.
-    void took_single_step(double t_before, double t);
+    void took_single_step(double u_before, double u);
 
   private:
     void f_at(double t, const double *x, std::vector<double> &f);
     void to_cvodes();
     void from_cvodes(std::vector<double> &out);
-    void past_an_opening(double t);
+    void past_an_opening(double u);
+    double time_of(double u) const { return solver_.data.clock.time(u); }
 
     Impl &impl_;
     const HeldSolver solver_;
@@ -239,7 +242,7 @@ class CvodeSimulator::Impl::HeldColumns {
     int nc_;
     HeldFrames frames_;
     std::vector<double> cols_;
-    // The time cols_ was last read from CVODES at.
+    // The time cols_ was last read from CVODES at, on its clock.
     double read_at_ = std::numeric_limits<double>::quiet_NaN();
     std::vector<double> f_scratch_;
     std::vector<double> rungs_;

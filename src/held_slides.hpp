@@ -160,7 +160,8 @@ class HeldSlides final : public held::Slides {
                            N_Vector tmp1, N_Vector tmp2, N_Vector tmp3);
     static int project_fn(sunrealtype t, N_Vector y, N_Vector corr, sunrealtype eps, N_Vector err,
                           void *user_data);
-    int jacobian(double t, N_Vector y, SUNMatrix J, N_Vector tmp1, N_Vector tmp2, N_Vector tmp3);
+    // `u` is on the solver's clock.
+    int jacobian(double u, N_Vector y, SUNMatrix J, N_Vector tmp1, N_Vector tmp2, N_Vector tmp3);
     void read_weight_gradients(double t, N_Vector y, SUNMatrix J);
     int project(double t, N_Vector y, N_Vector corr);
     static int setup_fn(SUNLinearSolver ls, SUNMatrix A);

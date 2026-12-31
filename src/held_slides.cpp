@@ -774,7 +774,7 @@ int HeldSlides::jacobian_fn(sunrealtype t, N_Vector y, N_Vector /*fy*/, SUNMatri
                             void *user_data, N_Vector tmp1, N_Vector tmp2, N_Vector tmp3) {
     return guard_cvode_callback(user_data, [&] {
         auto *data = static_cast<CvodeUserData *>(user_data);
-        return data->held_slides->jacobian(t, y, J, tmp1, tmp2, tmp3);
+        return data->held_slides->jacobian(static_cast<double>(t), y, J, tmp1, tmp2, tmp3);
     });
 }
 
@@ -813,8 +813,9 @@ void transpose_times(SUNMatrix J, const std::vector<double> &v, std::vector<doub
 
 } // namespace
 
-int HeldSlides::jacobian(double t, N_Vector y, SUNMatrix J, N_Vector tmp1, N_Vector tmp2,
+int HeldSlides::jacobian(double u, N_Vector y, SUNMatrix J, N_Vector tmp1, N_Vector tmp2,
                          N_Vector tmp3) {
+    const double t = solver_.data.clock.time(u);
     const double *x = N_VGetArrayPointer(y);
     int rc = read_flows(t, y, body());
     if (rc != 0)
@@ -825,7 +826,7 @@ int HeldSlides::jacobian(double t, N_Vector y, SUNMatrix J, N_Vector tmp1, N_Vec
     matrix_.assign(count, 0.0);
     rc = each_corner(t, x, [&, values = values, count = count](std::size_t c) {
         SUNMatZero(J);
-        const int failed = solver_.data.jac_fn(t, y, f_[c], J, &solver_.data, tmp1, tmp2, tmp3);
+        const int failed = solver_.data.jac_fn(u, y, f_[c], J, &solver_.data, tmp1, tmp2, tmp3);
         if (failed != 0)
             return failed;
         const double weight = weight_of_corner(c);
@@ -940,7 +941,8 @@ int HeldSlides::solve(SUNMatrix A, N_Vector x, N_Vector b, sunrealtype tol) {
 int HeldSlides::project_fn(sunrealtype t, N_Vector y, N_Vector corr, sunrealtype /*eps*/,
                            N_Vector /*err*/, void *user_data) {
     return guard_cvode_callback(user_data, [&] {
-        return static_cast<CvodeUserData *>(user_data)->held_slides->project(t, y, corr);
+        auto *data = static_cast<CvodeUserData *>(user_data);
+        return data->held_slides->project(data->clock.time(static_cast<double>(t)), y, corr);
     });
 }
 

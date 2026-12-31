@@ -36,12 +36,12 @@ CvodeSimulator::Impl::HeldStepScreen::HeldStepScreen(Impl &impl, const HeldSolve
 
 // CVODES' own differencing moves a parameter to read a column's right-hand side, so a run
 // with columns puts the parameters back first.
-void CvodeSimulator::Impl::HeldStepScreen::eval(double t, const double *x,
-                                                std::vector<double> &out) {
+void CvodeSimulator::Impl::HeldStepScreen::eval_there(double there, const double *x,
+                                                      std::vector<double> &out) {
     evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     if (sens_ != nullptr)
         impl_.restore_nominal_params(*sens_);
-    roots_.eval_all_cvode(impl_.model, t, x, out.data());
+    roots_.eval_all_cvode(impl_.model, there, x, out.data());
 }
 
 void CvodeSimulator::Impl::HeldStepScreen::end_at(double t, const double *x) {
@@ -113,7 +113,7 @@ void CvodeSimulator::Impl::HeldStepScreen::eval_on_polynomials(double t) {
             v = v * dt + *c++;
         x_read_[static_cast<std::size_t>(i)] = v;
     }
-    roots_.eval_all_from_read_species(impl_.model, t, x_read_.data(), g_tmp_.data());
+    roots_.eval_all_from_read_species(impl_.model, run_time(t), x_read_.data(), g_tmp_.data());
 }
 
 // How far a root of function `j` is narrowed: to the root tolerance, or, where it reads the
@@ -175,8 +175,9 @@ double CvodeSimulator::Impl::HeldStepScreen::rounding_of(int j, double t) {
     std::vector<int> species;
     std::vector<double> gx;
     double gt = 0.0;
-    held_eval_root_grad(impl_.model, &roots_, surface, t, x, species, gx, gt);
-    const double rounding = held_rounding_g(x, species, gx, gt * t);
+    const double there = run_time(t);
+    held_eval_root_grad(impl_.model, &roots_, surface, there, x, species, gx, gt);
+    const double rounding = held_rounding_g(x, species, gx, gt * there);
     return std::isfinite(rounding) ? rounding : 0.0;
 }
 
@@ -259,7 +260,7 @@ bool CvodeSimulator::Impl::HeldStepScreen::goes_with_its_slope(int j, int direct
     std::vector<int> species;
     std::vector<double> gx;
     double slope = 0.0;
-    held_eval_root_grad(impl_.model, &roots_, surface, t, x.data(), species, gx, slope);
+    held_eval_root_grad(impl_.model, &roots_, surface, run_time(t), x.data(), species, gx, slope);
     if (CVodeGetDky(solver_.mem, static_cast<sunrealtype>(t), 1, dky_) != CV_SUCCESS)
         return false;
     const double *flow = N_VGetArrayPointer(dky_);
@@ -292,7 +293,8 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps_beside(int j, double t) {
     std::vector<int> species;
     std::vector<double> gx;
     double gt = 0.0;
-    held_eval_root_grad(impl_.model, &roots_, surface, t, x.data(), species, gx, gt);
+    const double there = run_time(t);
+    held_eval_root_grad(impl_.model, &roots_, surface, there, x.data(), species, gx, gt);
     const held::Tolerances tol = solver_.tolerances();
     const auto size_off = [&](double times) {
         std::vector<double> off = x;
@@ -302,7 +304,8 @@ bool CvodeSimulator::Impl::HeldStepScreen::leaps_beside(int j, double t) {
                 std::max(std::ldexp(std::fabs(x[i]), -44), std::ldexp(tol.at(i, x[i]), -10));
             off[i] += (gx[k] < 0.0 ? -times : times) * by;
         }
-        eval(t + (gt < 0.0 ? -times : times) * std::ldexp(std::fabs(t), -44), off.data(), g_tmp_);
+        eval_there(there + (gt < 0.0 ? -times : times) * std::ldexp(std::fabs(there), -44),
+                   off.data(), g_tmp_);
         return std::fabs(g_tmp_[static_cast<std::size_t>(j)]);
     };
     for (int doublings = 0; doublings < 44; doublings += 4) { // to a sixteenth of the state
@@ -547,16 +550,22 @@ void CvodeSimulator::Impl::HeldStepScreen::screen_on_the_clock(int j, bool with_
     const double side = g0 > 0.0 ? 1.0 : g0 < 0.0 ? -1.0 : 0.0;
     if (side != 0.0 && !roots_.is_crossing_root(j, -side))
         return;
-    auto found = clock_.first(j, t_a_, t_b_, side, root_tol_);
-    for (int p = 1; p <= last_ && !(found && found->t <= t_at(p)); ++p)
+    // The search is along the run's times, and what it finds is one of them.
+    const double to = run_time(t_b_);
+    const double narrowest = std::max(
+        root_tol_, held::kHeldRootTolUlps * std::numeric_limits<double>::epsilon() * std::fabs(to));
+    auto found = clock_.first(j, run_time(t_a_), to, side, narrowest);
+    for (int p = 1; p <= last_ && !(found && found->t <= run_time(t_at(p))); ++p)
         if (clock_.is_off(j, side, g_at(p, j)))
-            found = clock_.between(j, t_at(p - 1), g_at(p - 1, j), t_at(p), g_at(p, j), side,
-                                   root_tol_);
+            found = clock_.between(j, run_time(t_at(p - 1)), g_at(p - 1, j), run_time(t_at(p)),
+                                   g_at(p, j), side, narrowest);
     evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
-    if (!found ||
-        (found->t >= t_b_ - 2.0 * root_tol_ && !with_end && !(side != 0.0 && flat_at_the_end(j))))
+    if (!found)
         return;
-    add(j, found->t, side != 0.0 ? (side > 0.0 ? -1 : +1) : found->g > 0.0 ? +1 : -1);
+    const double at = solver_.data.clock.own(found->t);
+    if (at >= t_b_ - 2.0 * root_tol_ && !with_end && !(side != 0.0 && flat_at_the_end(j)))
+        return;
+    add(j, at, side != 0.0 ? (side > 0.0 ? -1 : +1) : found->g > 0.0 ? +1 : -1);
 }
 
 // A surface that jumps, whose function comes down to `g_min` at `t_min` and does not
@@ -583,7 +592,8 @@ void CvodeSimulator::Impl::HeldStepScreen::near_miss(int j, double t_min, double
     std::vector<int> species;
     std::vector<double> gx;
     double gt = 0.0;
-    held_eval_root_grad(impl_.model, &roots_, surface, t_min, x, species, gx, gt, evaluated);
+    held_eval_root_grad(impl_.model, &roots_, surface, run_time(t_min), x, species, gx, gt,
+                        evaluated);
     if (root.grad_complete)
         evaluated_at_ = t_min;
     const double tol_g = held_root_tol_g(root, solver_.tolerances(), x, species, gx);
@@ -592,7 +602,7 @@ void CvodeSimulator::Impl::HeldStepScreen::near_miss(int j, double t_min, double
     evaluated_at_ = std::numeric_limits<double>::quiet_NaN();
     const auto n = static_cast<std::size_t>(n_);
     std::vector<double> f(n, 0.0);
-    derivs_as_stepped(solver_.data, t_min, x, f.data());
+    derivs_as_stepped(solver_.data, run_time(t_min), x, f.data());
     crossing::Sum rate;
     rate.value = gt;
     rate.scale = std::fabs(gt);
@@ -620,7 +630,7 @@ void CvodeSimulator::Impl::HeldStepScreen::near_miss(int j, double t_min, double
         std::min(std::max(root_tol_, 0.1 * (t_b_ - t_a_)),
                  std::max(root_tol_, held::kHeldRestBand * (tol_g / std::fabs(rate.value))));
     const auto rate_beside = [&](double way) {
-        const double t = t_min + way * dt;
+        const double t = run_time(t_min + way * dt);
         std::vector<double> xs(n), fs(n, 0.0), gxs;
         std::vector<int> sp;
         for (std::size_t i = 0; i < n; ++i)

@@ -12,6 +12,7 @@
 #include "held_screen.hpp"
 #include "integrator.hpp"
 
+#include <cmath>
 #include <exception>
 #include <functional>
 #include <limits>
@@ -29,9 +30,13 @@ namespace bngsim {
 // engine's numbers to the bit. Settings are the caller's; counters are CVODES' own, banked
 // across restarts by reinit_cvode and read by record_solver_stats.
 //
+// CVODES' time starts at 0 at each restart (SolverClock, issue #1836). In here `t` is a time of
+// the run, and `u` one of CVODES': every step, root and stop is told on CVODES' clock, and the
+// loop is told the run's time there.
+//
 // With no roots, each stretch is CVODES' own CV_NORMAL. With roots (issue #2055), CVODES is
 // stepped one step at a time, and each step is screened (HeldStepScreen) before the run
-// moves past it. CVODES then stands ahead of the run, at t_internal_: a row before that is
+// moves past it. CVODES then stands ahead of the run, at u_internal_: a row before that is
 // read from the last step, and a root the run has not reached yet is kept (pending_).
 //
 // With a watch (issue #2489), CVODES is stepped one step at a time too, and the watch is
@@ -43,6 +48,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     CvodesIntegrator(Impl &impl, const HeldSolver &solver, WallClockBudget &budget, double t0,
                      double t_end, HeldRootRuntime *roots, const std::vector<double> *branches,
                      std::unique_ptr<HeldColumns> columns);
+    ~CvodesIntegrator() override { solver_.data.clock = {}; }
+    CvodesIntegrator(const CvodesIntegrator &) = delete;
+    CvodesIntegrator &operator=(const CvodesIntegrator &) = delete;
 
     int size() const override { return n_; }
     int columns() const override { return columns_ ? columns_->count() : 0; }
@@ -66,9 +74,12 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     bool goes_on_over(const std::vector<double> &before) override;
 
     // The band the warm path takes a row inside before its first step
-    // (near_output; issue #1501), after any restart.
+    // (near_output; issue #1501), after any restart. From a restart CVODES can
+    // step any distance, so there it is for a time the model does not move by.
     bool too_close(double t) const override {
-        return !stepped_ && (t <= t_restart_ || t - t_restart_ < near_output(t_restart_, t));
+        return !stepped_ &&
+               (t <= t_restart_ || (in_the_band(t_restart_, t) &&
+                                    !(solver_.data.clock.moved() && moves_by(t_restart_, t))));
     }
 
     bool flows(double t, const double *x, double *f, const double *s, double *fs) override;
@@ -84,15 +95,15 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     }
     bool set_columns_start(double t, const double *x, const double *s, const double *fs,
                            std::exception_ptr refusal) override {
-        return columns_ != nullptr && start_.set(t, x, s, fs, std::move(refusal));
+        return columns_ != nullptr && start_.set(t, own(t), x, s, fs, std::move(refusal));
     }
     bool set_columns_opening(double t, const double *x, const ColumnsOpening &opening,
                              std::exception_ptr refusal) override {
-        return columns_ != nullptr && start_.open(t, x, opening, std::move(refusal));
+        return columns_ != nullptr && start_.open(t, own(t), x, opening, std::move(refusal));
     }
     bool watch_columns_start(double t, const double *x, const std::vector<int> &species,
                              std::exception_ptr refusal) override {
-        return columns_ != nullptr && start_.watch(t, x, species, std::move(refusal));
+        return columns_ != nullptr && start_.watch(t, own(t), x, species, std::move(refusal));
     }
     void refuse_unresolved_start() override { start_.refuse_if_unresolved(); }
     const HeldRestartLimit *restart_limit_ptr() const { return &restart_limit_; }
@@ -111,20 +122,54 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     bool columns_at_rest(double tol);
 
   private:
+    // A time to go to. Where the run has no such time (the end of an opening, which can be over
+    // before the run's next double), `t` is nan.
+    struct Goal {
+        double t = 0.0;
+        double u = 0.0;
+    };
+    // Time `t` of the run on CVODES' clock: where the run stands, if `t` is the time it stands at.
+    double own(double t) const { return t == t_now_ ? u_now_ : solver_.data.clock.own(t); }
+    double time_of(double u) const { return solver_.data.clock.time(u); }
+    double time_of(const Goal &goal) const { return std::isnan(goal.t) ? time_of(goal.u) : goal.t; }
+    Goal goal_at(double t) const { return {t, own(t)}; }
+    // The nearer of the two step_toward() was given.
+    const Goal &target() const { return stop_.u < row_.u ? stop_ : row_; }
+    // The next stop, or the run's end: no row, but where one is past both.
+    Goal horizon() const {
+        const Goal last = std::isfinite(stop_.u) ? stop_ : goal_at(t_end_);
+        return last.u < target().u ? target() : last;
+    }
+    // Whether `u`, on CVODES' last step, comes after target().
+    bool past_the_target(double u) const {
+        return u > target().u || time_of(u) > time_of(target());
+    }
+    void stand_at(const Goal &goal) {
+        t_now_ = time_of(goal);
+        u_now_ = goal.u;
+    }
+    // Whether `t` is so soon after `from` that CVODES, with the run's clock, could not step there,
+    // and whether the state in CVODES' vector moves over that distance.
+    static bool in_the_band(double from, double t) { return t - from < near_output(from, t); }
+    bool moves_by(double from, double t) const {
+        return moves_inside_the_roundoff(impl_.model, from, solver_.y, t, solver_.rtol,
+                                         solver_.atol, solver_.atol_v);
+    }
+
     // A step CVODES took to `end`. With `at_root`, it stopped at a root of its own on the
-    // way there, at `t_root`; with `at_stop`, at the stop, which `end` can be a few
+    // way there, at `u_root`; with `at_stop`, at the stop, which `end` can be a few
     // doubles short of.
     struct Step {
         double end;
         double length;
         double root_tol;
         bool at_root;
-        double t_root;
+        double u_root;
         bool at_stop;
     };
-    // A root at `t` and the run there, the columns only in a run that has them.
+    // A root at `u` and the run there, the columns only in a run that has them.
     struct Root {
-        double t = 0.0;
+        double u = 0.0;
         double root_tol = 0.0;
         std::vector<RootHit> hits;
         std::vector<double> x;
@@ -138,58 +183,63 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // The columns' own next stop: the frames', or the end of an opening
     // (set_columns_opening), where their right-hand side bends. Not past time() when
     // there is none.
-    double columns_stop() const;
-    void take_columns_stop(double at);
-    // Takes the first of the steps set_first_steps() gave that ends short of `target`.
-    void take_first_step(double target);
-    AdvanceResult step_toward(double tout, double stop) {
+    Goal columns_stop() const;
+    void take_columns_stop(const Goal &at);
+    // Takes the first of the steps set_first_steps() gave that ends short of `t`.
+    void take_first_step(double t);
+    // To the nearer of `row` and `stop`: target(). CVODES is given `stop`, and steps over the row.
+    AdvanceResult step_toward(const Goal &row, const Goal &stop) {
+        row_ = row;
+        stop_ = stop;
         if (screen_)
-            return step_to_rooted(tout, stop);
-        return watch_ ? step_to_watched(tout, stop) : step_to(tout, stop);
+            return step_to_rooted();
+        return watch_ ? step_to_watched() : step_to();
     }
 
     // With no roots.
-    AdvanceResult step_to(double tout, double stop);
-    void refuse_an_output_outside_the_step(double t) const;
+    AdvanceResult step_to();
+    void refuse_an_output_outside_the_step(double u) const;
     // The same with a watch: the steps step_to() has CVODES take, one at a time.
-    AdvanceResult step_to_watched(double tout, double stop);
-    void take_watched_step(double target, int &standing_still);
+    AdvanceResult step_to_watched();
+    void take_watched_step(int &standing_still);
 
-    // With a watch. Whether it starts to hold after t_watched_ and by `to`, on CVODES' last
+    // With a watch. Whether it starts to hold after u_watched_ and by `to`, on CVODES' last
     // step, and before the row and `instant`, where the loop asks: the run then stands there.
     // It is asked up to `to` from here on.
     bool stops_by(double to, double instant);
-    bool stops_by(double to) { return watch_ && stops_by(to, next_instant_); }
+    bool stops_by(double to) { return watch_ && stops_by(to, own(next_instant_)); }
     static AdvanceResult stopped() { return AdvanceResult{AdvanceOutcome::Stopped, {}, 0.0}; }
-    // The state at `t` on CVODES' last step, or at its end.
-    const double *state_on_step(double t);
+    // The state at `u` on CVODES' last step, or at its end.
+    const double *state_on_step(double u);
 
     // Counts a step that ended at `end`: too many in a row that do not move the time are
     // refused.
     void count_a_step(bool moved, double end, int &standing_still);
 
     // With roots.
-    AdvanceResult step_to_rooted(double tout, double stop);
-    Step take_step(double target, double horizon, bool ladder, int &standing_still);
+    AdvanceResult step_to_rooted();
+    Step take_step(bool ladder, int &standing_still);
     std::optional<Root> root_on(const Step &step);
     std::optional<Root> root_on_the_rest(double root_tol);
     void screened_to_the_end();
-    void screened_to(double t);
-    Root root_at(double t, std::vector<RootHit> hits, double root_tol, const double *x);
-    AdvanceResult deliver(Root root, double target);
+    void screened_to(double u);
+    Root root_at(double u, std::vector<RootHit> hits, double root_tol, const double *x);
+    // The run stands on `root`, or, where target() comes first, there, and the root is kept.
+    AdvanceResult deliver(Root root);
     AdvanceResult stand_on(Root root);
-    AdvanceResult row_at(double target);
-    // The same with the state at `read_at`, where a time within rounding of `target` stands for it.
-    AdvanceResult row_at(double target, double read_at);
+    // The run stands at target(), at the end of CVODES' last step or before it.
+    AdvanceResult row_at_target() { return row_at_target(target().u); }
+    // The same with the state at `read_at`, where a time within rounding of it stands for it.
+    AdvanceResult row_at_target(double read_at);
     void go_on_from_the_end_of_the_step();
-    // Whether the end of CVODES' last step is far enough past `t` for CVODES to tell the two apart.
-    bool ends_past(double t) const;
-    // A root of the last step was stood on or passed at `t`: that of `hit`, or one that leaves no
+    // Whether the end of CVODES' last step is far enough past `u` for CVODES to tell the two apart.
+    bool ends_past(double u) const;
+    // A root of the last step was stood on or passed at `u`: that of `hit`, or one that leaves no
     // branch.
-    void count_a_crossing(const RootHit &hit, double t);
+    void count_a_crossing(const RootHit &hit, double u);
     struct Crossings;
-    bool came_back(Crossings &c, const RootHit &hit, double t, double gap);
-    // How many times one root may be crossed in a stretch of `length` from t_internal_: by the
+    bool came_back(Crossings &c, const RootHit &hit, double u, double gap);
+    // How many times one root may be crossed in a stretch of `length` from u_internal_: by the
     // shorter of the two times between its last crossings, and by more than that, in proportion,
     // once it has not been crossed for longer than the longer of them.
     double crossings_in(double length) const;
@@ -201,15 +251,17 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // history. False where it has to restart there.
     bool pass_the_root();
 
-    void set_stop(double stop);
+    void set_stop();
     void check_budget() {
         if (budget_.active())
             budget_.check();
     }
-    [[noreturn]] void fail(int flag, double target);
-    void reinit(double t);
-    void begin_at(double t);
-    bool reached_where_it_stands(double target, double horizon);
+    [[noreturn]] void fail(int flag);
+    // CVODES restarted where it stands at `u`, at time `t` of the run, and its clock with it.
+    void reinit(double t, double u);
+    void begin_at(double t, double u);
+    void restart_at(double t, double u, const double *x, const double *s);
+    bool reached_where_it_stands();
 
     Impl &impl_;
     const HeldSolver solver_;
@@ -224,13 +276,17 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     std::vector<held::FirstStep> first_steps_;
     HeldColumnStart start_;
 
-    // Where the run stands, where it last restarted, how far its steps have been screened,
+    // Where the run stands and where it last restarted, how far its steps have been screened,
     // and where CVODES stands, with the state there.
     double t_now_;
+    double u_now_;
     double t_restart_;
-    double t_scanned_;
-    double t_internal_;
+    double u_scanned_;
+    double u_internal_;
     std::vector<double> x_internal_;
+    // What step_toward() goes to.
+    Goal row_;
+    Goal stop_;
     // A step has been taken since the last restart.
     bool stepped_ = false;
     // CVODES stopped at a root inside its last step, and has not been restarted.
@@ -260,13 +316,13 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // The watch, how far the run has been asked, and the row and the next stop that advance()
     // was given.
     std::function<bool(double, const double *)> watch_;
-    double t_watched_;
+    double u_watched_;
     double next_row_ = std::numeric_limits<double>::infinity();
     double next_instant_ = std::numeric_limits<double>::infinity();
     NVectorGuard watched_state_;
     // Where CVODES would have returned last had step_to() called it (CV_ONE_STEP returns the end
     // of a step it has not returned yet with no step taken).
-    double t_returned_;
+    double u_returned_;
 };
 
 } // namespace bngsim

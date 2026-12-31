@@ -30,6 +30,7 @@
 #include "cvodes_roundoff_steps.hpp" // CVODES' count of its t + h == t steps
 #include "held_engine.hpp"
 #include "integrator.hpp"
+#include "solver_clock.hpp"
 
 #include <cvodes/cvodes.h>
 #include <nvector/nvector_serial.h>
@@ -985,6 +986,9 @@ struct CvodeUserData {
     // The Jacobian CVODES was given (setup_linsol_and_jac): null for none, and where it is a
     // difference quotient of the right-hand side CVODES was given.
     CVLsJacFn jac_fn = nullptr;
+    // Issue #1836: the time of the run at a time of CVODES', which each callback is called with.
+    // The two are one in every run of the previous engine.
+    SolverClock clock;
 };
 
 // A right-hand side as cvode_rhs and cvode_codegen_rhs read it on the branches the model holds:
@@ -1020,6 +1024,7 @@ struct HeldRestartLimit {
     // start counts: those of the surface the run crossed there.
     bool cols_active = false;
     double cols_t = 0.0;
+    double cols_u = 0.0; // cols_t on the solver's clock (SolverClock)
     std::vector<double> cols_x;
     std::vector<double> cols_s;
     std::vector<double> cols_fs;
@@ -1027,8 +1032,9 @@ struct HeldRestartLimit {
     long cols_steps = 0;
     std::vector<int> cols_species;
     // Issue #2059: with a window, the entries `cols_on` marks go from
-    // `cols_fs` at cols_t to `cols_end` at its end, whatever the state and the
-    // columns are (Integrator::set_columns_opening).
+    // `cols_fs` at cols_u to `cols_end` at its end, whatever the state and the
+    // columns are (Integrator::set_columns_opening). The window can be shorter
+    // than the doubles of the run are apart, so it is told on the solver's clock.
     double cols_window = 0.0;
     std::vector<char> cols_on;
     std::vector<double> cols_end;
@@ -1038,15 +1044,15 @@ struct HeldRestartLimit {
     std::vector<double> cols_powers;
     double cols_past = 0.0;
 
-    // Writes those entries of column `iS` at `t_eval`, inside the window.
-    void open_column(double t_eval, int n, int iS, double *ySdot) const {
-        if (!(cols_window > 0.0) || iS < 0 || t_eval < cols_t || t_eval >= cols_t + cols_window)
+    // Writes those entries of column `iS` at `u`, inside the window.
+    void open_column(double u, int n, int iS, double *ySdot) const {
+        if (!(cols_window > 0.0) || iS < 0 || u < cols_u || u >= cols_u + cols_window)
             return;
         const auto un = static_cast<std::size_t>(n);
         const std::size_t off = static_cast<std::size_t>(iS) * un;
         if (off + un > cols_on.size())
             return;
-        const double part = (t_eval - cols_t) / cols_window;
+        const double part = (u - cols_u) / cols_window;
         for (std::size_t i = 0; i < un; ++i)
             if (cols_on[off + i])
                 ySdot[i] = cols_fs[off + i] + part * (cols_end[off + i] - cols_fs[off + i]);
@@ -1054,9 +1060,9 @@ struct HeldRestartLimit {
 
     // Inside the window the line has another part of its integral behind it than the power
     // it stands for, and the two are one at its end alone. Moves column `iS`, as CVODES has
-    // it at `t_read`, by the difference, for a row, an event or a run's end there.
-    void read_column(double t_read, int n, int iS, double *yS) const {
-        const double q = t_read - cols_t;
+    // it at `u`, by the difference, for a row, an event or a run's end there.
+    void read_column(double u, int n, int iS, double *yS) const {
+        const double q = u - cols_u;
         if (!(cols_window > 0.0) || !(q > 0.0) || !(q < cols_window))
             return;
         const auto un = static_cast<std::size_t>(n);
@@ -1446,9 +1452,11 @@ struct ObsSensTerm;
 #pragma GCC visibility push(hidden)
 #endif
 double scale_a_restart_overreaches(void *cvode_mem, NetworkModel &model, N_Vector y, double tout,
-                                   double rtol, double atol, const std::vector<double> &atol_v);
+                                   double rtol, double atol, const std::vector<double> &atol_v,
+                                   const SolverClock &clock = {});
 void refuse_a_restart_too_far(void *cvode_mem, NetworkModel &model, N_Vector y, double tout,
-                              double rtol, double atol, const std::vector<double> &atol_v);
+                              double rtol, double atol, const std::vector<double> &atol_v,
+                              const SolverClock &clock = {});
 void refuse_a_clock_past_the_doubles(void *cvode_mem);
 void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, sunrealtype *t_ret,
                            int &flag, const char *context, CvodeUserData &data,
@@ -1474,6 +1482,8 @@ std::string cvode_failure_message(double t, int flag, CvodeUserData &data,
 void refuse_an_output_inside_the_roundoff(NetworkModel &model, sunrealtype t, N_Vector y,
                                           double out, double rtol, double atol,
                                           const std::vector<double> &atol_v);
+bool moves_inside_the_roundoff(NetworkModel &model, double t, N_Vector y, double out, double rtol,
+                               double atol, const std::vector<double> &atol_v);
 double stop_root_value(const StopRoot &root, double t, const double *x, const NetworkModel &model,
                        std::vector<double> &stack);
 void validate_stop_roots(const SolverOptions &opts, int n_state, int n_obs);
@@ -1651,7 +1661,12 @@ struct CvodeSimulator::Impl {
     // The one way to re-initialize CVODE mid-run: banks the closing segment's
     // counters before CVodeReInit zeroes them (issue #182), then re-inits.
     // Returns CVodeReInit's flag so each caller keeps its own error message.
-    int reinit_cvode(void *cvode_mem, sunrealtype t, N_Vector y);
+    int reinit_cvode(void *cvode_mem, sunrealtype t, N_Vector y) {
+        return reinit_cvode(cvode_mem, t, y, t, static_cast<double>(t));
+    }
+    // The same where CVODE stands at `u` and goes on from `from`, both times of its own, and the
+    // run's time there is `t` (SolverClock).
+    int reinit_cvode(void *cvode_mem, sunrealtype u, N_Vector y, sunrealtype from, double t);
 
     // Cached codegen library + resolved symbols (GH #77). dlopen + dlsym +
     // dlclose on every run() is the dominant fixed per-run overhead on the
