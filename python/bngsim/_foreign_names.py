@@ -715,6 +715,19 @@ FOREIGN_NAMES: tuple[ForeignName, ...] = tuple(
         )
         for method in ("run_batch", "run_replicates", "parameter_scan", "bifurcate", "run_until")
     ]
+    # Issue #2352: output_step_interval is run()'s alone for now, likewise.
+    + [
+        ForeignName(
+            f"Simulator.{method}",
+            "output_step_interval",
+            "",
+            f"{method}() takes no output_step_interval yet: sim.run(..., "
+            "output_step_interval=n) writes a row every n firings of one SSA or PSA run, "
+            "between the rows at its grid's times. n_points= sets the rows of the grid.",
+            "bngsim",
+        )
+        for method in ("run_batch", "run_replicates", "parameter_scan", "bifurcate", "run_until")
+    ]
     # ── Patterns: for the agent guide only ───────────────────────────────
     #
     # Habits whose error cannot name bngsim's call without slowing calls that

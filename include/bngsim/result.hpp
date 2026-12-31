@@ -135,6 +135,12 @@ struct SsaDiagnostics {
     // went to its end time, and on every other backend.
     std::string ended_by;
 
+    // Issue #2352 — the rows the run wrote at firings, between its grid's
+    // rows (SsaSimulator::run's output_step_interval). The result holds them
+    // beside the grid's rows, each at its firing's time. 0 for a run without
+    // the argument, and on every other backend.
+    std::int64_t n_output_step_rows = 0;
+
     // ─── GH #15 — PSA partial-scaling diagnostics ──────────────────────────────
     // Populated only when the run used partial scaling (poplevel > 1); left at the
     // defaults (false / 0 / empty) under exact SSA and every non-SSA backend.
@@ -360,6 +366,21 @@ class Result {
     // whole interval in one solve; this drops the rows the caller did not ask
     // for. Must satisfy ``0 <= begin <= end <= n_times()``.
     void keep_rows(int begin, int end);
+
+    // Rows a run writes between the rows of its grid (issue #2352, an SSA or
+    // PSA run's output_step_interval). The run writes such a row where it
+    // writes its next grid row, then moves it out: ``move_row_out`` appends
+    // row ``k`` of every recorded buffer to ``rows``, as a row that reports
+    // the time ``t``, and fills row ``k`` with zeros again, as ``allocate``
+    // left it. ``rows`` holds nothing but those rows. ``merge_rows`` then puts
+    // them among this result's: row ``i`` of ``rows`` goes before the row
+    // that was this result's row ``before[i]`` (after its last row where
+    // ``before[i]`` is ``n_times()`` or more), in their own order.
+    // ``before`` holds one index for each row of ``rows`` and does not
+    // decrease. Together the rows must be fewer than an ``int`` counts
+    // (``std::length_error``).
+    void move_row_out(int k, double t, Result &rows);
+    void merge_rows(Result &&rows, const std::vector<int> &before);
 
     // ─── Export (convenience, not core) ──────────────────────────────────────
     // BNG .gdat format. Function headers are always bare (no "()") and

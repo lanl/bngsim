@@ -192,6 +192,7 @@ class Model:
         "_want_output_sens",
         "_output_sens_analysis",
         "_output_sens_family",
+        "_output_sens_texts",
         "_table_function_bindings",
         "_sole_species_map",
         "_named_conc_states",
@@ -313,6 +314,10 @@ class Model:
         # of its clones have made them, for the next of them to take. One dict,
         # which ``clone`` hands on.
         self._output_sens_family: dict[tuple, dict] = {}
+        # Of a held copy (``_held.held_model``), the laws it has in place of the model's, if
+        # any: its analyses are in the memo above of the model it was made from, and are told
+        # from that model's, and from another copy's, by these.
+        self._output_sens_texts: tuple | None = None
         # Issue #979: ``(names, bindings)``, what each table function is read
         # over, as ``codegen_data()`` last gave it for that list of names
         # (``_codegen._table_function_bindings``).
@@ -2035,6 +2040,7 @@ class Model:
         # clones made after, so that cloning a model that was never run does
         # not start each clone from nothing.
         m._output_sens_family = self._output_sens_family
+        m._output_sens_texts = self._output_sens_texts
         # What the table functions are read over is the clone's too. A model
         # that has tables and was never asked is asked here, once, and not by
         # each of its clones in turn (a model with none is not asked at all).

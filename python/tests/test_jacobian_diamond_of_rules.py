@@ -73,6 +73,30 @@ def test_the_inlined_law_is_the_collected_sum():
     assert J._inline_functions(law, funcs) == "k*(121393*S+75025.0)"
 
 
+def test_a_law_is_collected_once_for_all_that_is_derived_from_it(monkeypatch):
+    """Each derivation asks again: a table of 400 points was read nine times. The answer is of the
+    law and the functions it reaches, and work that gave up is done again."""
+    law = "k*r25"
+    funcs = {"r0": "S", "r1": "S + 1", **{f"r{i}": f"r{i - 1} + r{i - 2}" for i in range(2, 26)}}
+    read = []
+    real = J.parse_to_sympy
+    monkeypatch.setattr(J, "parse_to_sympy", lambda t: read.append(t) or real(t))
+    J._compacted.cache_clear()
+    first = J._compact_inlined_outcome(law, funcs)
+    assert first[0] is not None and first[1]
+    n = len(read)
+    assert J._compact_inlined_outcome(law, {**funcs, "unread": "7"}) == first
+    assert len(read) == n
+    other = J._compact_inlined_outcome(law, {**funcs, "r1": "S + 2"})
+    assert other[0] not in (None, first[0])
+
+    monkeypatch.setattr(J, "parse_to_sympy", lambda t: None)
+    J._compacted.cache_clear()
+    assert J._compact_inlined_outcome(law, funcs) == (None, False)
+    monkeypatch.setattr(J, "parse_to_sympy", real)
+    assert J._compact_inlined_outcome(law, funcs) == first
+
+
 def test_a_short_law_is_written_out_as_before():
     """Below the length nothing changes, character for character."""
     law, funcs = _context(6)

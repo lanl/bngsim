@@ -200,18 +200,14 @@ def test_the_terms_kept_for_one_table_are_not_another_tables(tmp_path, monkeypat
     assert len(list(kept.iterdir())) == 2
 
 
-@pytest.mark.parametrize("n, kept", [(110, True), (1000, False)], ids=["short", "long"])
-def test_only_terms_too_long_to_derive_as_text_count_to_the_limit(tmp_path, monkeypatch, n, kept):
-    """The interpreter compiles the table once for each term that reads it. A network whose
-    terms are each short keeps its Jacobian however many there are, as with the table as
-    text."""
-    monkeypatch.setattr(_jacobian, "_WRITTEN_TABLES_LIMIT", 1000)
-    model = held_model(_model(tmp_path, n, "k*t*Atot")).model
+def test_terms_too_long_with_the_tables_written_in_are_declined(tmp_path, monkeypatch):
+    """The interpreter compiles the text of a table in each term that reads it, so the
+    limit on the derivatives together counts it."""
+    monkeypatch.setattr(_jacobian, "_DERIVATIVES_TEXT_LIMIT", 1000)
+    model = held_model(_model(tmp_path, 150, "k*t*Atot")).model
     assert _tables(model).names
-    assert model.prepare_analytical_jacobian() == kept, model.analytical_jacobian_status
-    if not kept:
-        assert model.analytical_jacobian_decline["kind"] == "written_out"
-        assert "with their tables written out" in model.analytical_jacobian_decline["reason"]
+    assert not model.prepare_analytical_jacobian()
+    assert model.analytical_jacobian_decline["kind"] == "derivatives_too_long"
 
 
 def _compiler() -> bool:

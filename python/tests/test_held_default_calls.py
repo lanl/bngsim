@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import sys
 from fractions import Fraction
 from pathlib import Path
 
 import bngsim
 import numpy as np
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _codegen_backend import selected_codegen_backend  # noqa: E402
 
 
 def _compiler() -> bool:
@@ -41,7 +46,7 @@ def _model(text: str) -> bngsim.Model:
 def test_codegen_false_interprets_a_model_another_simulator_compiled(data_dir: Path, on: str):
     model = bngsim.Model.from_net(str(data_dir / "derived_rate_const.net"))
     compiled = bngsim.Simulator(model, codegen=True)
-    assert compiled.codegen_backend == "cc"
+    assert compiled.codegen_backend == selected_codegen_backend()
     other = model if on == "the model" else model.clone()
     interpreted = bngsim.Simulator(other, codegen=False)
     assert interpreted.codegen_backend == "exprtk"

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -405,6 +406,103 @@ void Result::keep_rows(int begin, int end) {
         n_times_ -= begin;
     }
     truncate(end - begin);
+}
+
+// ─── Rows between the grid's (issue #2352) ───────────────────────────────────
+
+void Result::move_row_out(int k, double t, Result &rows) {
+    if (k < 0 || k >= n_times_) {
+        throw std::out_of_range("Result::move_row_out: row " + std::to_string(k) +
+                                " is not within [0, " + std::to_string(n_times_) + ")");
+    }
+    if (rows.n_times_ >= std::numeric_limits<int>::max() - n_times_) {
+        throw std::length_error("Result::move_row_out: " + std::to_string(rows.n_times_) +
+                                " rows between the " + std::to_string(n_times_) +
+                                " of the grid are as many as one result can hold");
+    }
+    // Every per-time buffer is row-major with time leading: row k is its
+    // values [k * per_time, (k + 1) * per_time). One the run did not record is
+    // empty and stays so.
+    const auto n = static_cast<size_t>(n_times_);
+    auto move_out = [&](std::vector<double> &mine, std::vector<double> &theirs) {
+        if (mine.empty()) {
+            return;
+        }
+        const size_t per_time = mine.size() / n;
+        const auto first = mine.begin() + static_cast<std::ptrdiff_t>(k * per_time);
+        const auto last = first + static_cast<std::ptrdiff_t>(per_time);
+        theirs.insert(theirs.end(), first, last);
+        std::fill(first, last, 0.0);
+    };
+    move_out(time_, rows.time_);
+    move_out(species_, rows.species_);
+    move_out(observables_, rows.observables_);
+    move_out(expressions_, rows.expressions_);
+    move_out(sensitivities_, rows.sensitivities_);
+    move_out(sensitivities_ic_, rows.sensitivities_ic_);
+    move_out(observable_sensitivities_, rows.observable_sensitivities_);
+    move_out(expression_sensitivities_, rows.expression_sensitivities_);
+    move_out(observable_sensitivities_ic_, rows.observable_sensitivities_ic_);
+    move_out(expression_sensitivities_ic_, rows.expression_sensitivities_ic_);
+    move_out(reaction_counts_, rows.reaction_counts_);
+    move_out(reaction_integrals_, rows.reaction_integrals_);
+    rows.time_.back() = t;
+    ++rows.n_times_;
+}
+
+void Result::merge_rows(Result &&rows, const std::vector<int> &before) {
+    const int n_added = rows.n_times_;
+    if (before.size() != static_cast<size_t>(n_added)) {
+        throw std::invalid_argument("Result::merge_rows: " + std::to_string(before.size()) +
+                                    " places for " + std::to_string(n_added) + " rows");
+    }
+    if (n_added == 0) {
+        return;
+    }
+    if (n_times_ <= 0 || n_added > std::numeric_limits<int>::max() - n_times_) {
+        throw std::length_error("Result::merge_rows: " + std::to_string(n_added) +
+                                " rows cannot go among " + std::to_string(n_times_));
+    }
+    const auto n_old = static_cast<size_t>(n_times_);
+    const auto n_new = n_old + static_cast<size_t>(n_added);
+    // One buffer at a time, and the added rows' buffer freed once it is
+    // merged: the most held at once is the result and one buffer over.
+    auto merge = [&](std::vector<double> &mine, std::vector<double> &theirs) {
+        if (mine.empty()) {
+            return;
+        }
+        const size_t per_time = mine.size() / n_old;
+        std::vector<double> out;
+        out.reserve(n_new * per_time);
+        size_t i = 0; // the next added row
+        const auto add = [&](const std::vector<double> &from, size_t row) {
+            const auto first = from.begin() + static_cast<std::ptrdiff_t>(row * per_time);
+            out.insert(out.end(), first, first + static_cast<std::ptrdiff_t>(per_time));
+        };
+        for (size_t k = 0; k < n_old; ++k) {
+            for (; i < static_cast<size_t>(n_added) && before[i] <= static_cast<int>(k); ++i)
+                add(theirs, i);
+            add(mine, k);
+        }
+        for (; i < static_cast<size_t>(n_added); ++i)
+            add(theirs, i);
+        mine.swap(out);
+        std::vector<double>().swap(theirs);
+    };
+    merge(time_, rows.time_);
+    merge(species_, rows.species_);
+    merge(observables_, rows.observables_);
+    merge(expressions_, rows.expressions_);
+    merge(sensitivities_, rows.sensitivities_);
+    merge(sensitivities_ic_, rows.sensitivities_ic_);
+    merge(observable_sensitivities_, rows.observable_sensitivities_);
+    merge(expression_sensitivities_, rows.expression_sensitivities_);
+    merge(observable_sensitivities_ic_, rows.observable_sensitivities_ic_);
+    merge(expression_sensitivities_ic_, rows.expression_sensitivities_ic_);
+    merge(reaction_counts_, rows.reaction_counts_);
+    merge(reaction_integrals_, rows.reaction_integrals_);
+    rows.n_times_ = 0;
+    n_times_ = static_cast<int>(n_new);
 }
 
 // ─── SSA per-reaction event statistics (GH #616) ─────────────────────────────

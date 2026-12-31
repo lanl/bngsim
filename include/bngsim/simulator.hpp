@@ -163,10 +163,27 @@ class SsaSimulator {
     // the same seed the rows before the end are those of the run without it.
     // A blank text, one that does not compile, and one given together with
     // `stop` are refused (std::invalid_argument).
+    //
+    // `output_step_interval` (issue #2352), when set to N, has the run write
+    // a row every N firings, counted from its start, as run_network's -I: at
+    // the N-th, the 2N-th, ... firing, a row at that firing's time with the
+    // state after it (and after the events it triggers at that time), among
+    // the rows at the grid's times, in time order (a firing whose time
+    // rounds onto a grid time shares that time with the grid's row).
+    // In PSA a firing is a scaled firing; an event or a rate rule is not one.
+    // The firing a cap or a stop_if ends the run at has the one row that end
+    // gives it. A firing past the grid's last row writes none. Writing a row
+    // draws nothing and moves nothing a later draw reads: with the same seed
+    // the rows at the grid's times are those of the run without it.
+    // ssa_diagnostics().n_output_step_rows counts the rows. Not set, nothing
+    // changes. A value below 1 is refused, and so is one given together with
+    // `stop` (std::invalid_argument); rows past what a result can index are
+    // refused where they are reached (std::length_error).
     Result run(const TimeSpec &times, uint64_t seed = 42, double timeout_seconds = 0.0,
                const StopCheck &stop = StopCheck(),
                std::optional<std::int64_t> max_sim_steps = std::nullopt,
-               const std::optional<std::string> &stop_if = std::nullopt);
+               const std::optional<std::string> &stop_if = std::nullopt,
+               std::optional<std::int64_t> output_step_interval = std::nullopt);
 
     // Refuse (std::invalid_argument) a `stop_if` that run() would refuse for
     // its text, before a caller prepares a run with it.
@@ -175,12 +192,13 @@ class SsaSimulator {
     // Run PSA (Partial Scaling Algorithm) simulation.
     // poplevel = N_c, the critical population size (must be > 1).
     // Lin, Feng, Hlavacek, J. Chem. Phys. 150, 244101 (2019).
-    // `max_sim_steps` and `stop_if` as for run(); a firing is a scaled firing
-    // (one leap).
+    // `max_sim_steps`, `stop_if` and `output_step_interval` as for run(); a
+    // firing is a scaled firing (one leap).
     Result run_psa(const TimeSpec &times, uint64_t seed, double poplevel,
                    double timeout_seconds = 0.0, const StopCheck &stop = StopCheck(),
                    std::optional<std::int64_t> max_sim_steps = std::nullopt,
-                   const std::optional<std::string> &stop_if = std::nullopt);
+                   const std::optional<std::string> &stop_if = std::nullopt,
+                   std::optional<std::int64_t> output_step_interval = std::nullopt);
 
     // GH #190 — supply the path to a cc-compiled value-specialized propensity
     // .so (symbol bngsim_ssa_propensities), produced by the Python codegen
@@ -248,9 +266,11 @@ class SsaSimulator {
     // Internal: shared SSA/PSA simulation loop
     // step_cap: the firings after which the run ends; INT64_MAX for no cap.
     // stop_if_expr: the evaluator id of the run's stop_if; -1 for none.
+    // step_interval: the firings between two rows written at firings;
+    // INT64_MAX for none.
     Result run_internal(const TimeSpec &times, uint64_t seed, double poplevel,
                         double timeout_seconds, const StopCheck &stop, std::int64_t step_cap,
-                        int stop_if_expr);
+                        int stop_if_expr, std::int64_t step_interval);
 };
 
 } // namespace bngsim

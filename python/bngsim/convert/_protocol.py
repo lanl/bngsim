@@ -2016,8 +2016,14 @@ def _build_experiment(
             f"{verb}: an nf run needs t_end > t_start, not ({t_start:g}, {t_end:g}); "
             "BNG2.pl refuses it"
         )
-    # simulate_nf has no output_step_interval; run_network writes extra rows for it.
-    if "output_step_interval" in args and not nf:
+    # simulate_nf has no output_step_interval; run_network writes extra rows for
+    # it. An SSA or PSA simulate carries the key as given, and a replay runs it
+    # (issue #2352); for any other run the rows are not ones the protocol holds.
+    if (
+        "output_step_interval" in args
+        and not nf
+        and not (kind == "simulate" and method in ("ssa", "psa"))
+    ):
         reasons.append("output_step_interval writes rows between the grid's times")
     sample_times: tuple[float, ...] | None = None
     if steps_arg is None and "sample_times" in args:

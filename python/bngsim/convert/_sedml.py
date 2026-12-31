@@ -929,8 +929,9 @@ def _protocol_algorithm(exp, i: int) -> tuple[str, list[tuple[str, str]]]:
             else:
                 params.append((_KISAO_SEED, str(seed)))
     # max_sim_steps ends an SSA or PSA run at a number of firings (issue #2352),
-    # which no KiSAO parameter says.
-    for key in ("pla_config", "steady_state", "max_sim_steps"):
+    # which no KiSAO parameter says. Nor does one say output_step_interval,
+    # the rows such a run writes at its firings.
+    for key in ("pla_config", "steady_state", "max_sim_steps", "output_step_interval"):
         if key in exp.extra:
             lost.append(f"{key}=>{exp.extra[key]}")
     # Nor does one say stop_if, the condition such a run ends at, where BNG2.pl

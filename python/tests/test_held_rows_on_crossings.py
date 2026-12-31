@@ -570,3 +570,38 @@ def test_a_periodic_dose_on_a_clock_reads_the_switch_at_each_crossing_2388(rows)
     )
     res = _run(text, "held", rows)
     assert [float(v) for v in res.species["Y"]] == [float(int(t)) for t in rows]
+
+
+# ── The clock written without its brackets ──────────────────────────────────
+
+
+@pytest.mark.parametrize("clock", ["time()", "time"])
+@pytest.mark.parametrize("op, at_24", [(">=", 1.0), (">", 0.0), ("<=", 1.0), ("<", 0.0)])
+def test_a_row_on_a_switch_of_a_bare_time_reads_the_branch_it_has_there(
+    tmp_path, clock, op, at_24
+):
+    """``if(time/24 op 1, 1, 0)`` in a ``.net`` file, with a row at 24. The
+    engine reads a bare ``time`` as ``time()``, but the held engine took it for
+    a name of the state's and looked for the crossing, so the row at 24 read
+    whichever side the search had stopped on: 0 for ``>=``. The state past the
+    crossing, and its column in the switch's time, are the closed forms."""
+    path = tmp_path / "bare.net"
+    path.write_text(
+        "begin parameters\n    1 d 24\nend parameters\n"
+        f"begin functions\n    1 F() if({clock}/d{op}1,1,0)\nend functions\n"
+        "begin species\n    1 A() 0\nend species\n"
+        "begin reactions\n    1 0 1 F\nend reactions\n"
+    )
+    for params in (None, ["d"]):
+        sim = bngsim.Simulator(
+            bngsim.Model.from_net(str(path)),
+            method="ode",
+            switches="held",
+            sensitivity_params=params,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", OneSidedSensitivityWarning)
+            res = sim.run(sample_times=[0.0, 24.0, 48.0], rtol=RTOL, atol=ATOL)
+        assert res.expressions[1, 0] == at_24
+        assert res.species[2, 0] == pytest.approx(24.0, rel=1e-9)
+    assert res.sensitivities[2, 0, 0] == pytest.approx(-1.0 if ">" in op else 1.0, rel=1e-9)

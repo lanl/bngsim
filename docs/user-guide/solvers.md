@@ -360,7 +360,14 @@ pathological model cannot hang the load:
   out, the model uses the finite-difference Jacobian. The budget grows with the
   number of species, and has no limit at 20,000 species or more, where a
   finite-difference Jacobian is not practical. Set it in seconds, or to `inf`,
-  `none` or `0` for no limit.
+  `none` or `0` for no limit. The length of the terms is bounded too, because
+  compiling very long ones takes gigabytes of memory. A model uses the
+  finite-difference Jacobian if one of its rate laws is longer than 20,000
+  characters with its functions written in, or if the derivatives of its rate
+  laws are longer than 5 million characters together. A table function of the
+  time with 100 points or more counts only toward the second limit. A larger
+  budget raises the second limit, and `inf` lifts both.
+  `Model.analytical_jacobian_status` says which one a model met.
 - **`BNGSIM_SENS_DERIV_BUDGET_S`** bounds the sensitivity derivation, which
   only a sensitivity run does. It scales the same way and takes the same
   values, but it is independent. Unlike the Jacobian budget, it stays bounded at

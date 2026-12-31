@@ -330,9 +330,39 @@ def test_simulate_nf_ignores_n_output_steps_beside_n_steps():
     assert exp.n_points == 6
 
 
-def test_output_step_interval_is_lossy():
+@pytest.mark.parametrize(
+    "action",
+    [
+        'simulate({method=>"ode",t_end=>10,n_steps=>2,output_step_interval=>10})',
+        "simulate({t_end=>10,n_steps=>2,output_step_interval=>10})",
+        'simulate({method=>"pla",t_end=>10,n_steps=>2,output_step_interval=>10})',
+        'parameter_scan({method=>"ssa",parameter=>"k",par_min=>1,par_max=>2,n_scan_pts=>2,'
+        "t_end=>10,n_steps=>2,output_step_interval=>10})",
+    ],
+    ids=["ode", "no-method", "pla", "ssa-scan"],
+)
+def test_output_step_interval_is_lossy(action):
+    """The rows it adds are not ones the protocol holds for an ODE or PLA run
+    (run_network counts those runs' own steps) or for a scan's runs."""
     with pytest.raises(ConversionError, match=r"output_step_interval writes rows"):
-        _parse('simulate({method=>"ssa",t_end=>10,n_steps=>2,output_step_interval=>10})')
+        _parse(action)
+
+
+@pytest.mark.parametrize(
+    "arguments, method",
+    [
+        ('method=>"ssa"', "ssa"),
+        ('method=>"ssa",poplevel=>50', "psa"),
+        ('method=>"psa",poplevel=>50', "psa"),
+    ],
+)
+def test_an_ssa_or_psa_simulate_carries_output_step_interval(arguments, method):
+    """BNG2.pl hands the value to run_network -I as written (BNGAction.pm),
+    so the protocol holds it as written, with the grid the action gives."""
+    (exp,) = _only(f"simulate({{{arguments},t_end=>10,n_steps=>2,output_step_interval=>10}})")
+    assert exp.extra["output_step_interval"] == 10
+    assert (exp.t_span, exp.n_points) == ((0.0, 10.0), 3)
+    assert exp.approximations == ()
 
 
 def test_simulate_nf_has_no_output_step_interval():

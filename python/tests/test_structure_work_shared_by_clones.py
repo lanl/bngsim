@@ -117,6 +117,46 @@ def test_a_sensitivity_run_on_each_clone_analyzes_once(tmp_path, monkeypatch):
     np.testing.assert_allclose(columns[0][-1, 0], [2.0, 0.0], atol=1e-9)
 
 
+@pytest.mark.parametrize("switch", [False, True])
+def test_the_held_copies_of_clones_share_one_analysis(tmp_path, monkeypatch, switch):
+    """The default engine compiles a held copy of each clone. Where the code comes from the
+    in-process compiler there is no artifact whose note would answer, and each copy was
+    analyzed again: 1.9 s a clone for 200 functions. A copy with a switch has laws of its
+    own, and one without has the model's."""
+    from bngsim._codegen import output_sens_support
+    from bngsim._held import held_model
+
+    made = _analyses_made(monkeypatch)
+    base = _model(
+        tmp_path, NET.replace("rate() k", "rate() if(time()>1,k,2*k)") if switch else NET
+    )
+    first, second = (output_sens_support(held_model(base.clone()).model) for _ in range(2))
+    assert len(made) == 1
+    assert first == second == output_sens_support(base)
+    assert len(made) == 1 + switch
+
+
+def test_the_held_copies_of_clones_with_other_table_data_do_not(tmp_path, monkeypatch):
+    """A table's data are in the held copy's laws, where the copies have the same counts."""
+    from bngsim._codegen import _analyze_output_sens
+    from bngsim._held import held_model
+
+    net = (
+        "begin parameters\n    1 k 1\nend parameters\n"
+        "begin functions\n    1 f() k*tfun([0,1,2],[1,1,1],time)\nend functions\n"
+        "begin species\n    1 X() 0\nend species\n"
+        "begin reactions\n    1 0 1 f\nend reactions\n"
+    )
+    made = _analyses_made(monkeypatch)
+    base = _model(tmp_path, net)
+    other = base.clone()
+    (table,) = other._core.table_function_names
+    other.add_table_function(table, times=[0.0, 1.0, 2.0], values=[5.0, 5.0, 5.0])
+    one, two = (_analyze_output_sens(held_model(m).model) for m in (base, other))
+    assert one is not two
+    assert len(made) == 2
+
+
 def test_the_support_map_of_a_clone_is_that_of_the_model_loaded_again(tmp_path):
     """Control. What a clone is served is what a model loaded from the same
     text computes for itself."""

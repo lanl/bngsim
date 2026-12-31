@@ -13719,7 +13719,11 @@ def _output_sens_analysis_key(core, model=None) -> tuple:
     key (:func:`_sens_budget_cache_tag`): an expiry changes which functions come
     back supported, so an analysis made under one budget must not be served to a
     caller that set another.
+
+    A held copy has laws of its own under the counters another copy may have, so
+    they are in its key.
     """
+    texts = getattr(model, "_output_sens_texts", None)
     return (
         core.n_species,
         core.n_parameters,
@@ -13728,6 +13732,7 @@ def _output_sens_analysis_key(core, model=None) -> tuple:
         _table_function_bindings(core, model),
         tuple(bool(x) for x in core.param_is_expression),
         _sens_budget_cache_tag(),
+        *(() if texts is None else (texts,)),
     )
 
 

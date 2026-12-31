@@ -677,6 +677,7 @@ def test_a_written_out_decline_the_measure_gave_up_on_is_not_kept(failure, monke
             raise RecursionError
         return None
 
+    J._compacted.cache_clear()  # another test may have measured this law
     monkeypatch.setattr(J, "parse_to_sympy", gives_up)
     model = bngsim.Model.from_antimony_string(_diamond(12))
     model.prepare_analytical_jacobian()

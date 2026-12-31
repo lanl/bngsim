@@ -199,6 +199,7 @@ LEFT_OUT = (
     "Simulator.run(max_sim_steps)",
     "Simulator.run(max_step)",
     "Simulator.run(max_steps)",
+    "Simulator.run(output_step_interval)",
     "Simulator.run(record)",
     "Simulator.run(steady_state)",
     "Simulator.run(steady_state_tol)",

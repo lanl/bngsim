@@ -48,8 +48,12 @@ def warn_rounded_seeds(core: Any, engine: str) -> None:
     set on the model (``set_concentration``, or the state a run left) is one it
     never sees. The warning is given at the first line outside bngsim, the
     caller's, however many of bngsim's own frames lie between.
+
+    An amount within a billionth of itself of a whole number is that number, as
+    the SSA reads it: ``f*N`` at 0.57 and 100 is 56.99999999999999, which the XML has as
+    57.
     """
-    rounded = core.rounded_seed_amounts()
+    rounded = [s for s in core.rounded_seed_amounts() if abs(s[1] - s[2]) > 1e-9 * abs(s[1])]
     if not rounded:
         return
     from bngsim import _notices
