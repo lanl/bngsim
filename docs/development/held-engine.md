@@ -1082,11 +1082,32 @@ At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
      tolerance over the rest of the run. That is a slow crossing, not a rest
      (#1991). This counts only where the surface does not depend on time: one that
      moves may be on its way back. A threshold that is itself a species counts as
-     standing still, so one that swings by less than the tolerance can still give
-     a wrong answer here (left to #1451).
+     standing still, so one that swings by less than the tolerance can still mislead
+     this. The step's error control sees such a threshold move, which makes that
+     rare: 2 of 2,853 random models.
 
    A crossing can also be located where the state's own side carries it away from
    the surface. Rounding put the state there, so it is judged as a rest.
+
+   At a crossing of a surface that depends on time, or that reads `rateOf` and so
+   may, the speed there says nothing (#1451): a threshold that swings by less than
+   the tolerance goes past the state fast, and comes back.
+   `settles_on_a_moving_surface` follows the state and the surface instead, on the
+   branches held, until the state is outside the band (`way_out`). The state goes
+   on at its present speed, for as long as its flow there still points the same
+   way.
+   - It comes out on the far side: the model crosses, and the run goes on.
+   - It comes back out on its own side: the surface only touched it. The run goes
+     on, unless the far side carries the state further across. Then the touch
+     decides the rest of the run, and the solver's error decides the touch.
+   - It does not come out in the time left, counted from the output row before: a
+     rest, unless the far side pushes the state back.
+
+   Only the surface that is crossed is judged so. At the crossing of another, a
+   state that has just gone over this one would be doubted again.
+
+   A touch that the solver steps over is not seen, and not refused. How deep it
+   goes is known only to the run's error (contract D14).
 4. **No needless restart**: when a grazing touch or 1-ulp bounce changes no
    branch slot, the integrator does not restart CVODES and steps smoothly past
    the touch. Nor does it where the crossing changes the flows by next to nothing
