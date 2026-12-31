@@ -1209,6 +1209,9 @@ settles at the pole, as Y at `m` in `1/(Y - m) < 0`: rounding takes it over, and
 flow, which is what is asked, does not (`RestOnSurface::rests_at_a_leap`).
 Within rounding of the pole the way there is all noise, and the residual is read with
 the state moved off the surface instead (`HeldStepScreen::leaps_beside`).
+Where another crossing, or an event, came just before, there is no way there to read. The
+crossing is then read off the surface too, but only if the residual's slope along the flow
+goes against its change of sign: two ordinary thresholds may be as close together.
 
 A residual that is infinite reads as 1e150 with the same sign, so a step or a row that
 ends on the pole itself does not stop the search.
