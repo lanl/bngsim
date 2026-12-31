@@ -99,15 +99,25 @@ void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns(double t,
     throw SensitivityRefusedForParameters(msg.str());
 }
 
-void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns_off_corners(double t, const double *x,
+void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns_off_corners(double t, double ran,
+                                                                       const double *x,
                                                                        const double *s) {
     if (!corners_.any())
         return;
     restore_nominal();
+    const auto n = static_cast<std::size_t>(n_);
     std::vector<HypotCorners::Column> columns;
-    for (int c = 0; c < sens_.n_total; ++c)
-        columns.push_back({s + static_cast<std::size_t>(c) * static_cast<std::size_t>(n_),
-                           c < sens_.n_p ? sens_.param_indices[static_cast<std::size_t>(c)] : -1});
+    for (int c = 0; c < sens_.n_total; ++c) {
+        const auto j = static_cast<std::size_t>(c);
+        const double *column = s + j * n;
+        // What adds up to a tolerance of the column at the most is in the solver's error: a column
+        // that ran out with u, as that of its rate of decay does.
+        const sunrealtype *atol_s = N_VGetArrayPointer(sens_.abstolS.arr[c]);
+        std::vector<double> error(n);
+        for (std::size_t i = 0; i < n; ++i)
+            error[i] = (solver_.tol.rtol * std::fabs(column[i]) + atol_s[i]) / ran;
+        columns.push_back({column, c < sens_.n_p ? sens_.param_indices[j] : -1, std::move(error)});
+    }
     const HypotCorners::Found found = corners_.of_a_run(t, x, columns, solver_.tol.rtol);
     impl_.sync_model_at(t, x, n_);
     if (found.columns.empty())

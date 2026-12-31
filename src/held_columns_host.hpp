@@ -59,7 +59,8 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
         one_sided_.push_back({t, columns, std::vector<int>(columns.size(), 1)});
     }
     const std::vector<Result::OneSidedSwitch> &one_sided() const { return one_sided_; }
-    void refuse_columns_off_corners(double t, const double *x, const double *s) override;
+    void refuse_columns_off_corners(double t, double ran, const double *x,
+                                    const double *s) override;
 
     // ── Rooted surfaces ─────────────────────────────────────────────────────
 

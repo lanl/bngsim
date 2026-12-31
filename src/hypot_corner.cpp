@@ -21,8 +21,12 @@ namespace {
 // not move it: what is left of u = X - ks/kd at rest, where ks moves both terms alike, by
 // the solve for a steady state's columns, or by a run's at a tight tolerance.
 constexpr double kColumnStill = 1e-6;
-// And at any other, so many of its relative tolerances, which the columns' errors add up to.
+// And at another tolerance, so many of its relative tolerances, which the columns' errors add up to.
 constexpr double kColumnStillTolerances = 100.0;
+
+// A u or v that is no larger is 0, and one that moves no faster stays. hypot squares them, and
+// has no digits left of a square of 1e-162: well above that, for the partials lose theirs first.
+constexpr double kNothing = 1e-150;
 
 bool calls_hypot(const std::string &text) {
     static const std::string name = "hypot";
@@ -44,18 +48,26 @@ double weight(double irrational, std::size_t i) {
     return 2.0 * (turns - std::floor(turns)) - 1.0;
 }
 
-// Whether two sides give different slopes. One that is no number on either says nothing.
-bool differ(const std::vector<double> &a, const std::vector<double> &b) {
+// Whether two sides give slopes that differ by more than `error`. One that is no number on
+// either says nothing.
+bool differ(const std::vector<double> &a, const std::vector<double> &b,
+            const std::vector<double> &error) {
     for (std::size_t i = 0; i < a.size(); ++i)
-        if (a[i] != b[i] && !(std::isnan(a[i]) && std::isnan(b[i])))
+        if (!(std::fabs(a[i] - b[i]) <= (error.empty() ? 0.0 : error[i])) &&
+            !(std::isnan(a[i]) && std::isnan(b[i])))
             return true;
     return false;
 }
 
-// Whether `call` moves u and v by no more than the part `part` of the terms, whose sizes are
-// those of `terms`.
+// Whether a sum `v` is 0 to the part `part` of its terms, whose size is `terms`.
+bool none(double v, double terms, double part) {
+    return std::fabs(v) <= std::max(part * terms, kNothing);
+}
+
+// Whether `call` moves neither u nor v, to the part `part` of the terms whose sizes are those of
+// `terms`.
 bool still(const DualHypots::Call &call, const DualHypots::Call &terms, double part) {
-    return std::fabs(call.du) <= part * terms.du && std::fabs(call.dv) <= part * terms.dv;
+    return none(call.du, terms.du, part) && none(call.dv, terms.dv, part);
 }
 
 } // namespace
@@ -122,7 +134,7 @@ HypotCorners::Found HypotCorners::of_a_run(double t, const double *x,
     const Calls at = calls(t, x, {}, &f, &scale);
     std::vector<std::size_t> on;
     for (std::size_t k = 0; k < at.size(); ++k)
-        if (at[k].u == 0.0 && at[k].v == 0.0)
+        if (none(at[k].u, 0.0, 0.0) && none(at[k].v, 0.0, 0.0))
             on.push_back(k);
     if (on.empty())
         return {};
@@ -144,7 +156,8 @@ HypotCorners::Found HypotCorners::of_a_steady_state(const double *x,
     const Calls terms = sizes(0.0, x, x, -1);
     std::vector<std::size_t> on;
     for (std::size_t k = 0; k < at.size(); ++k)
-        if (still({0.0, at[k].u, 0.0, at[k].v}, terms[k], held::kHeldOnToRounding))
+        if (none(at[k].u, terms[k].du, held::kHeldOnToRounding) &&
+            none(at[k].v, terms[k].dv, held::kHeldOnToRounding))
             on.push_back(k);
     return columns_off(0.0, x, on, columns, kColumnStill);
 }
@@ -159,7 +172,8 @@ HypotCorners::Found HypotCorners::columns_off(double t, const double *x,
         const Calls terms = sizes(t, x, columns[j].dx, columns[j].param_idx0);
         const auto has_a_corner = [&](std::size_t k) {
             return !still(moved[k], terms[k], part) &&
-                   differ(slopes(t, x, along, k, 1), slopes(t, x, along, k, -1));
+                   differ(slopes(t, x, along, k, 1), slopes(t, x, along, k, -1),
+                          columns[j].error);
         };
         const auto k = std::find_if(on.begin(), on.end(), has_a_corner);
         if (k == on.end())

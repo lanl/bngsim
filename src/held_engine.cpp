@@ -106,7 +106,7 @@ void Loop::refuse_columns_off_corners(double t) {
     if (nc == 0 || host.one_instant(t_arrived, t))
         return;
     t_arrived = t;
-    host.columns().refuse_columns_off_corners(t, integ.state(), integ.sensitivities());
+    host.columns().refuse_columns_off_corners(t, t - t0, integ.state(), integ.sensitivities());
 }
 
 void Loop::note_jump(double t, bool alone, const std::vector<double> &before) {

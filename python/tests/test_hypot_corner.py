@@ -253,6 +253,35 @@ def test_an_event_that_takes_the_state_off_the_corner_ends_a_rest():
     assert _p_after_event(["to"], 0.0, 1.0, [0, 4]) == pytest.approx([want], rel=1e-8)
 
 
+def test_a_state_too_small_for_hypot_is_on_the_corner(tmp_path):
+    """hypot is √(u² + v²), whose squares are 0 from 1e-162 down, and with them its partials.
+    X decays from x0, so dP/dx0 is t e^{-t/2} at every x0 above 0."""
+    want = [2 * math.exp(-1), 4 * math.exp(-2)]
+    slope = _slope_of_p(_model(tmp_path, x0=1e-120), ["x0"])
+    assert slope[1:, 0] == pytest.approx(want, rel=1e-8)
+    with pytest.raises(Refused, match="hypot"):
+        _slope_of_p(_model(tmp_path, x0=1e-170), ["x0"])
+
+
+@pytest.mark.parametrize("rtol", [1e-4, 1e-6, 1e-8, 1e-10])
+@pytest.mark.parametrize("end", [1e3, 1e4, 1e6])
+def test_a_species_that_runs_out(tmp_path, end, rtol):
+    """X = e^{-t/2} never is 0, and dP/dks goes to 1/kd² = 4, but the solver takes X as low as
+    1e-200. There the column is refused, and it was 0. The columns that run out with X are not."""
+
+    def at_the_end(name):
+        sim = _sim(_model(tmp_path, x0=1), [name])
+        run = sim.run(t_span=(0, end), n_points=5, rtol=rtol, atol=1e-10)
+        return np.asarray(run.sensitivities)[-1, 2, 0]
+
+    for name in ("kd", "x0"):
+        assert at_the_end(name) == pytest.approx(0, abs=1e-6)
+    try:
+        assert at_the_end("ks") == pytest.approx(4, rel=1e-3)
+    except Refused:
+        pass
+
+
 # ─── A steady state ──────────────────────────────────────────────────────────
 
 
@@ -296,6 +325,27 @@ def test_a_steady_state_on_the_corner_with_a_conserved_total(tmp_path):
     model = bngsim.Model.from_net(net)
     with pytest.raises(Refused, match=r"hypot\(u, v\) in function 'rate'.* kf moves u or v"):
         _steady(model, ["kf"])
+
+
+def test_a_steady_state_whose_columns_leave_the_corner_by_rounding(tmp_path):
+    """A = B = 2 at rest, and ka moves them alike, so X = 0 stays. The columns of A and B are
+    1/0.7 and 3/2.1, a last digit apart, and that is all the column of X is."""
+    net = tmp_path / "m.net"
+    net.write_text(
+        "begin parameters\n 1 ka 1.4\n 2 kd 0.7\n 3 k3 2.1\n 4 kc 1\nend parameters\n"
+        "begin functions\n 1 rate() hypot(Xo,0)\n 2 feedB() 3*ka\n 3 feedX() kc*(Ao-Bo)\n"
+        "end functions\n"
+        "begin species\n 1 A() 2\n 2 B() 2\n 3 X() 0\n 4 P() 0\nend species\n"
+        "begin reactions\n 1 0 1 ka\n 2 1 0 kd\n 3 0 2 feedB\n 4 2 0 k3\n 5 0 3 feedX\n"
+        " 6 3 0 kd\n 7 0 4 rate\n 8 4 0 kd\nend reactions\n"
+        "begin groups\n 1 Ao 1\n 2 Bo 2\n 3 Xo 3\nend groups\n"
+    )
+    result = bngsim.Simulator(bngsim.Model.from_net(net), method="ode").steady_state(
+        sensitivity_params=["ka"]
+    )
+    column = np.asarray(result.sensitivity)[:, 0]
+    assert column[:2] == pytest.approx([1 / 0.7, 1 / 0.7])
+    assert np.abs(column[2:]).max() < 1e-14
 
 
 # ─── A model whose exact derivatives cannot be read ──────────────────────────

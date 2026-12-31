@@ -6,6 +6,10 @@
 // That is right for a state that leaves the corner at once, which is on it for no time.
 // A state that stays there has a sensitivity column that is wrong for as long as the
 // column moves u or v, and is owed a refusal (contract G9, D12).
+//
+// hypot is √(u² + v²) as ExprTk computes it, whose squares are 0 from 1e-162 down. A species
+// that runs out gets there in a long run, and the partials read 0 on it from then on. That is
+// the corner too.
 #pragma once
 
 #include "bngsim/model.hpp"
@@ -22,10 +26,13 @@ class HypotCorners {
     // Whether a function of the model calls hypot. Where none does, nothing below is asked.
     bool any() const { return caller_ >= 0; }
 
-    // A sensitivity column: how the state moves with it, and its parameter, or -1.
+    // A sensitivity column: how the state moves with it, and its parameter, or -1. Where the
+    // rates' two slopes along it differ by no more than `error`, for each species, they are the
+    // same. Empty is 0.
     struct Column {
         const double *dx;
         int param_idx0;
+        std::vector<double> error;
     };
     // What the state at (t, x) is told of: the columns that take it off a corner and have
     // no derivative there, and the function whose call has the corner.
@@ -33,9 +40,9 @@ class HypotCorners {
         std::vector<int> columns;
         int function = -1;
     };
-    // Of a state a run has come to. It is on a corner where u and v are both exactly 0,
-    // which is where the partials read 0, and stays where its flow does not move them. One
-    // that settles beside a corner is on one side of it, and its columns are that side's.
+    // Of a state a run has come to. It is on a corner where the partials read 0, and stays
+    // where its flow does not move u or v. One that settles beside a corner, a rounding off it,
+    // is on one side of it, and its columns are that side's.
     Found of_a_run(double t, const double *x, const std::vector<Column> &columns, double rtol);
     // Of a steady state, which is on a corner where u and v are 0 to rounding.
     Found of_a_steady_state(const double *x, const std::vector<Column> &columns);
