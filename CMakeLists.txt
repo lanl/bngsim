@@ -933,6 +933,7 @@ set(BNGSIM_SOURCES
     src/result.cpp
     src/bngsim_api.cpp
     src/steady_state.cpp
+    src/newton_guard.cpp
     src/dense_eigenvalues.cpp
     src/lapack_dense_linsol.cpp
     src/mir_jit_cache.cpp
@@ -941,8 +942,8 @@ set(BNGSIM_SOURCES
 # CVODES' count of the steps too small to move its clock (issue #1837), read
 # through the fetched source's private header. Only that one file sees it.
 if(BNGSIM_SUNDIALS_PRIVATE_INCLUDE_DIRS)
-    list(APPEND BNGSIM_SOURCES src/cvodes_roundoff_steps.c)
-    set_source_files_properties(src/cvodes_roundoff_steps.c PROPERTIES
+    list(APPEND BNGSIM_SOURCES src/cvodes_roundoff_steps.c src/cvodes_order_one.c)
+    set_source_files_properties(src/cvodes_roundoff_steps.c src/cvodes_order_one.c PROPERTIES
         INCLUDE_DIRECTORIES "${BNGSIM_SUNDIALS_PRIVATE_INCLUDE_DIRS}")
 endif()
 

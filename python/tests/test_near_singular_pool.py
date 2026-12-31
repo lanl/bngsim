@@ -1,0 +1,150 @@
+"""A pool that runs out under an outflow steep at 0 (issue #1630).
+
+S is fed at `kin` and leaves at ``Vmax*E*S^h/(Kh^h + S^h)`` with a small h. It falls until the two
+balance, at ``Kh*(x/(1 - x))^(1/h)`` with ``x = kin/(Vmax*E)``: 2.5e-70 for h = 0.01, and 1.9e-301
+for the issue's h = 0.001. On its way the law's derivative goes from 1 to 1e68. CVODES kept a
+Jacobian from there, whose Newton corrections are almost nothing, and took its own predictor for
+the solution: a run came back with S = 1e60 and only a notice. Where it did not, the predictor
+landed below 0, where the power is not a number, and the run stopped, stalled or never returned.
+
+The oracle is the balance above, the mass balance ``S + P = S(0) + kin*t``, and, for the
+sensitivity columns, the derivative of the balance.
+"""
+
+from __future__ import annotations
+
+import math
+
+import bngsim
+import numpy as np
+import pytest
+
+_LAW = "Vmax*(S_obs^(h-1))/((Kh^h)+(S_obs^h))"
+_SPELLINGS = {
+    "no condition": _LAW,
+    "S == 0": f"if(S_obs == 0, 0, {_LAW})",
+    "0 != S": f"if(0 != S_obs, {_LAW}, 0)",
+    "S > 0": f"if(S_obs > 0, {_LAW}, 0)",
+}
+_NET = """begin parameters
+    1 Vmax {vmax}
+    2 Kh {kh}
+    3 h {h}
+    4 kin {kin}
+end parameters
+begin species
+    1 S() {s0}
+    2 P() 0
+    3 E() 3
+end species
+begin functions
+    1 f() {law}
+end functions
+begin reactions
+    1 1,3 2,3 f
+    2 0 1 kin
+end reactions
+begin groups
+    1 S_obs 1
+end groups
+"""
+_TOLERANCES = [(1e-4, 1e-6), (1e-6, 1e-8), (1e-8, 1e-8), (1e-10, 1e-12)]
+
+
+def _model(tmp_path, law=_LAW, h=0.01, kin=0.5, s0=0.1, vmax=1.0, kh=2.0):
+    path = tmp_path / "pool.net"
+    path.write_text(_NET.format(law=law, h=h, kin=kin, s0=s0, vmax=vmax, kh=kh))
+    return bngsim.Model.from_net(str(path))
+
+
+def _balance(h, kin, vmax=1.0, kh=2.0):
+    x = kin / (3 * vmax)
+    return kh * math.exp(math.log(x / (1 - x)) / h)
+
+
+def _run(model, rtol, atol, **kwargs):
+    kwargs.setdefault("codegen", False)
+    kwargs.setdefault("switches", "held")
+    return bngsim.Simulator(model, method="ode", **kwargs).run(
+        t_span=(0.0, 5.0), n_points=6, rtol=rtol, atol=atol, timeout=60
+    )
+
+
+@pytest.mark.parametrize("tolerances", _TOLERANCES, ids=lambda t: f"rtol={t[0]:g}")
+@pytest.mark.parametrize("spelling", _SPELLINGS)
+@pytest.mark.parametrize(
+    "h, kin", [(0.001, 1.0), (0.01, 0.1), (0.01, 0.5), (0.05, 0.1), (0.1, 0.1)]
+)
+def test_the_pool_settles_at_its_balance(tmp_path, h, kin, spelling, tolerances):
+    rtol, atol = tolerances
+    result = _run(_model(tmp_path, _SPELLINGS[spelling], h=h, kin=kin), rtol, atol)
+    s, p = np.asarray(result.species)[:, :2].T
+    allowed = 100 * rtol + 100 * atol
+    assert abs(s[1:] - _balance(h, kin)).max() < allowed
+    assert abs(s + p - (0.1 + kin * np.asarray(result.time))).max() < allowed
+
+
+@pytest.mark.parametrize("codegen", [False, True])
+@pytest.mark.parametrize("spelling", _SPELLINGS)
+def test_the_issue_as_reported(tmp_path, spelling, codegen):
+    model = _model(tmp_path, _SPELLINGS[spelling], h=0.001, kin=1.0, s0=1e-6)
+    result = bngsim.Simulator(model, method="ode", codegen=codegen).run(
+        t_span=(0.0, 5.0), n_points=2, rtol=1e-10, atol=1e-12, max_steps=500, timeout=60
+    )
+    assert np.asarray(result.species)[-1][:2] == pytest.approx([0.0, 5.000001], abs=1e-9)
+    assert result.solver_stats["n_steps"] < 500
+
+
+@pytest.mark.parametrize("rtol", [1e-6, 1e-8])
+@pytest.mark.parametrize("numerator", ["S^h", "S*S^(h-1)"])
+@pytest.mark.parametrize("h, guard", [(0.01, "S != 0"), (0.1, "S != 0"), (0.1, "S > 0")])
+def test_the_same_law_in_sbml(h, guard, numerator, rtol):
+    """bngsim reads S^h at 0 where S is below it. A step was then solved below 0, and the pool
+    hopped about 0: S(5) was -0.09, 4e9 and 0.0295 for these three."""
+    model = bngsim.Model.from_antimony_string(
+        f"""model pool
+          compartment C = 1; species S in C, P in C; S = 0.1; P = 0
+          E = 3; h = {h}; Kh = 2; kin = 0.1
+          J1: S -> P; piecewise(E*{numerator}/((Kh^h)+(S^h)), {guard}, 0)
+          J2: -> S; kin
+        end"""
+    )
+    s, p = np.asarray(_run(model, rtol, rtol * 1e-2).species)[-1][:2]
+    assert (s, p) == pytest.approx((0.0, 0.6), abs=100 * rtol)
+
+
+@pytest.mark.parametrize("spelling", _SPELLINGS)
+def test_a_balance_below_the_smallest_double_is_refused(tmp_path, spelling):
+    """The balance is 1e-1463 here, so no S can stand for it. The run used not to return."""
+    assert _balance(0.001, 0.1) == 0.0
+    with pytest.raises(bngsim.SimulationError, match=r"S\(\) runs out there.*1630"):
+        _run(_model(tmp_path, _SPELLINGS[spelling], h=0.001, kin=0.1), 1e-6, 1e-8)
+
+
+@pytest.mark.parametrize("rtol", [1e-6, 1e-8])
+@pytest.mark.parametrize("h, kin", [(0.05, 0.5), (0.1, 0.1), (0.2, 0.1)])
+def test_the_columns_of_a_settled_pool(tmp_path, h, kin, rtol):
+    """At the balance P gains all that is fed, so dP/dkin = 5 - dS/dkin, and S's own column is the
+    balance's derivative."""
+    model = _model(tmp_path, h=h, kin=kin)
+    result = _run(model, rtol, rtol * 1e-2, codegen=None, sensitivity_params=["kin", "Kh"])
+    s_kin, p_kin = np.asarray(result.sensitivities)[-1, :2, 0]
+    x = kin / 3
+    balance_by_kin = _balance(h, kin) / h / (x * (1 - x)) / 3
+    assert s_kin == pytest.approx(balance_by_kin, rel=1e-3, abs=1e-5)
+    assert s_kin + p_kin == pytest.approx(5.0, abs=1e-4)
+    s_kh, p_kh = np.asarray(result.sensitivities)[-1, :2, 1]
+    assert s_kh == pytest.approx(_balance(h, kin) / 2, rel=1e-3, abs=1e-5)
+    assert s_kh + p_kh == pytest.approx(0.0, abs=1e-4)
+
+
+def test_a_law_that_ends_is_still_refused():
+    """X falls at 1 whatever X is, and ln(X) has no value past 0: there is no positive state to go
+    on from, and none is made up."""
+    model = bngsim.Model.from_antimony_string(
+        "model ends\n X = 1; Y = 0\n X' = -1 + 0*Y\n Y' = ln(X)\nend"
+    )
+    with pytest.raises(bngsim.SimulationError):
+        bngsim.Simulator(model, method="ode", codegen=False).run(
+            t_span=(0.0, 3.0), n_points=4, rtol=1e-6, atol=1e-8, timeout=60
+        )

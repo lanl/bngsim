@@ -20,6 +20,14 @@
 
 namespace bngsim {
 
+// True on a thread whose Newton solve is being rescued (src/newton_guard.cpp, issue #1630). The
+// floor is then left out for a component that is not 0: it is far above a pool that ran out, and
+// a step of its length reads nothing of how steep the rates are there.
+inline bool &dq_steps_on_own_size() {
+    static thread_local bool on = false;
+    return on;
+}
+
 // √(machine eps): the standard one-sided difference-quotient fraction, where the
 // O(h) truncation error and the O(eps/h) cancellation error meet.
 constexpr double kFdEps = 1.4901161193847656e-8;

@@ -390,6 +390,8 @@ inline int colored_fd_jacobian(const JacobianSparsity &sp, int ns, double t, con
         for (int j : group) {
             double h = ewt != nullptr ? std::max(sqrt_uround * std::abs(y[j]), min_inc / ewt[j])
                                       : sqrt_uround * std::max(std::abs(y[j]), 1.0);
+            if (y[j] != 0.0 && dq_steps_on_own_size())
+                h = sqrt_uround * std::abs(y[j]);
             h_vals[j] = h;
             y_pert[j] += h;
         }

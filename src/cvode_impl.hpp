@@ -907,6 +907,11 @@ struct CvodeUserData {
     // sensitivity-RHS callbacks, read only if the integration fails — see
     // NonFiniteWitness above.
     NonFiniteWitness nonfinite_witness;
+    // The species whose value a step's equation puts below the smallest double, or -1
+    // (src/newton_guard.cpp, issue #1630).
+    int starved_species = -1;
+    // How often the value RHS read f at a state other than the one it was given.
+    long off_y_readings = 0;
 
     // The time CVODE was last re-initialised at: a crossing the run stopped on,
     // a switch jump, a root, an event (issue #545). Written by
@@ -1971,7 +1976,7 @@ struct CvodeSimulator::Impl {
     // scale of the issue #177 sensitivity error floor.
     void setup_forward_sensitivities(const TimeSpec &times, const SolverOptions &opts, int ns,
                                      double rtol, double atol, const std::vector<double> &atol_v,
-                                     N_Vector y, void *cvode_mem, CvodeUserData &user_data,
+                                     N_Vector y, CvodeMemGuard &cvode_mem, CvodeUserData &user_data,
                                      SensitivityState &sens);
 
     // ── Sensitivity error floor (issue #177) ─────────────────────────────
