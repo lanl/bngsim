@@ -215,6 +215,24 @@ class SumTree {
 // products produced). We look up all reactions that depend on any changed
 // species, giving us the minimal set of propensities to recompute.
 
+// One list of ints per index, end to end in one block: a list is read without
+// following a pointer to it, and a network's lists are one allocation.
+struct FlatLists {
+    struct View {
+        const int *first;
+        const int *last;
+        const int *begin() const { return first; }
+        const int *end() const { return last; }
+    };
+    std::vector<std::size_t> start{0}; // list i is items[start[i]] .. items[start[i + 1]]
+    std::vector<int> items;
+
+    View operator[](int i) const {
+        const auto k = static_cast<std::size_t>(i);
+        return {items.data() + start[k], items.data() + start[k + 1]};
+    }
+};
+
 struct DependencyGraph {
     // species_to_reactions[s] = sorted list of 0-based reaction indices
     // whose propensity depends on species s (0-based).
@@ -230,7 +248,7 @@ struct DependencyGraph {
     // species_to_reactions), so it is precomputed ONCE at build() rather than
     // re-derived with a per-step std::sort + std::unique + vector inserts. The
     // SSA hot loop then reads it as a const reference — zero per-step allocation.
-    std::vector<std::vector<int>> reaction_to_affected_reactions;
+    FlatLists reaction_to_affected_reactions;
 
     // has_functional_rates: true if any reaction uses Functional rate laws
     bool has_functional_rates = false;
@@ -403,15 +421,25 @@ struct DependencyGraph {
         //    Topology is fixed for the run, so derive each sorted/deduped set once
         //    here instead of re-deriving it (clear + insert + sort + unique) every
         //    step in the hot loop.
-        reaction_to_affected_reactions.assign(nr, {});
+        std::size_t with_repeats = 0;
+        for (int r = 0; r < nr; ++r)
+            for (int s : reaction_to_affected_species[r])
+                with_repeats += species_to_reactions[s].size();
+        auto &starts = reaction_to_affected_reactions.start;
+        auto &items = reaction_to_affected_reactions.items;
+        starts.assign(1, 0);
+        starts.reserve(static_cast<std::size_t>(nr) + 1);
+        items.clear();
+        items.reserve(with_repeats);
         for (int r = 0; r < nr; ++r) {
-            auto &out = reaction_to_affected_reactions[r];
+            const auto from = static_cast<std::ptrdiff_t>(items.size());
             for (int s : reaction_to_affected_species[r]) {
                 const auto &rxns = species_to_reactions[s];
-                out.insert(out.end(), rxns.begin(), rxns.end());
+                items.insert(items.end(), rxns.begin(), rxns.end());
             }
-            std::sort(out.begin(), out.end());
-            out.erase(std::unique(out.begin(), out.end()), out.end());
+            std::sort(items.begin() + from, items.end());
+            items.erase(std::unique(items.begin() + from, items.end()), items.end());
+            starts.push_back(items.size());
         }
 
         // 5. Issue #2349 — per fired reaction, the observables and function
@@ -507,11 +535,262 @@ struct DependencyGraph {
     }
 
     // GH #190 — reactions needing a propensity recompute after `fired` executes:
-    // a const reference into the table precomputed at build() (sorted, deduped),
-    // so the SSA hot loop allocates and sorts nothing per step.
-    const std::vector<int> &affected_reactions(int fired) const {
+    // a view of the list precomputed at build() (sorted, deduped), so the SSA
+    // hot loop allocates and sorts nothing per step.
+    FlatLists::View affected_reactions(int fired) const {
         return reaction_to_affected_reactions[fired];
     }
+};
+
+// ─── Mass-action rate table ──────────────────────────────────────────────────
+//
+// The propensity of a plain mass-action reaction is a rate constant, its
+// reactants' counts and a volume, multiplied together. compute_rxn_rate
+// (model.cpp) finds them through the reaction's record, over 300 bytes with its
+// lists on the heap, and through the records of its parameters and species. On
+// a network of 3,680 reactions, where a firing moves 57 propensities, reading
+// those was most of the run. The discrete loop reads them from here instead,
+// 32 bytes a reaction.
+//
+// The arithmetic is compute_rxn_rate's, in its order: the species factor is
+// multiplied out first, the rate by it, then by the volume. So a rate taken from
+// the table is the same double, and a run is the same run.
+//
+// A reaction is held only where nothing but a species count can move its rate
+// during a run. Any other reaction, and a held one whose rate is negative or not
+// a number at some state, is left to set_propensity.
+class RateTable {
+  public:
+    // Lay the table out for the model as it stands. `left_out`: reactions whose
+    // rate is held between breakpoints, which the loop re-reads itself. The
+    // state the rates are read from has one slot past the species, holding 1:
+    // what a row with fewer than two reactants reads for the missing ones.
+    void build(const NetworkModel &model, const std::vector<char> &left_out);
+
+    // How many reactions the table holds.
+    int size() const { return n_held_; }
+
+    bool holds(int r) const { return rows_[static_cast<std::size_t>(r)].first != NOT_HELD; }
+
+    // Whether a parameter the rows were made from has another value now.
+    bool stale(const std::vector<Parameter> &params) const {
+        for (const auto &[k, value] : made_from_)
+            if (!(params[static_cast<std::size_t>(k)].value == value))
+                return true;
+        return false;
+    }
+
+    // Reaction r's propensity at state x, or a NaN where the table does not hold
+    // it.
+    double rate(int r, const double *x) const {
+        const Row &w = rows_[static_cast<std::size_t>(r)];
+        if (w.first >= 0)
+            return w.k * (x[w.first] * (x[w.second] - w.offset)) * w.volume;
+        return w.first == WIDE ? wide_rate(w, x) : std::numeric_limits<double>::quiet_NaN();
+    }
+
+    // A propensity the loop can take as it is: not negative (such a reaction
+    // fires in reverse) and a number.
+    static bool plain(double a) { return a >= 0.0 && a <= std::numeric_limits<double>::max(); }
+
+    // Set the propensities of the reactions [q, last) from state x, in order, up
+    // to the first that is not plain, and return where that is. In order: a node
+    // of the sum tree is added up starting from the child set last, so another
+    // order would round it differently. Out of line, so that the loop is compiled
+    // as the few instructions it is and not as part of run_internal.
+    BNGSIM_SSA_OUT_OF_LINE const int *refresh(const int *q, const int *last, const double *x,
+                                              int *dir, SumTree &tree) const {
+        for (; q != last; ++q) {
+            const double a = rate(*q, x);
+            if (!plain(a))
+                break;
+            dir[*q] = 1;
+            tree.set(*q, a);
+        }
+        return q;
+    }
+
+  private:
+    // Two reactant slots: k * (x[first] * (x[second] - offset)) * volume.
+    // `offset` is 1/V where both are one species, the count its second molecule
+    // is drawn from being one less. Three or more reactants, or a species read as
+    // an amount in a volume other than 1, have a list of slots of their own:
+    // `first` is WIDE and `second` says which.
+    struct Row {
+        double k = 0.0; // the rate constant times the statistical factor
+        double volume = 1.0;
+        double offset = 0.0;
+        std::int32_t first = NOT_HELD;
+        std::int32_t second = 0;
+    };
+    struct Slot {
+        int species;
+        double offset; // j/V for the j-th molecule of the species
+        double scale;  // V where the species is read as an amount
+    };
+    static constexpr std::int32_t WIDE = -1;
+    static constexpr std::int32_t NOT_HELD = -2;
+
+    BNGSIM_SSA_OUT_OF_LINE double wide_rate(const Row &w, const double *x) const {
+        double factor = 1.0;
+        const auto i = static_cast<std::size_t>(w.second);
+        for (std::size_t j = wide_start_[i]; j < wide_start_[i + 1]; ++j)
+            factor *= (x[wide_[j].species] - wide_[j].offset) * wide_[j].scale;
+        return w.k * factor * w.volume;
+    }
+
+    std::vector<Row> rows_;
+    std::vector<Slot> wide_;
+    std::vector<std::size_t> wide_start_;
+    std::vector<std::pair<int, double>> made_from_; // (parameter, its value)
+    int n_held_ = 0;
+};
+
+void RateTable::build(const NetworkModel &model, const std::vector<char> &left_out) {
+    const auto &reactions = model.reactions();
+    const auto &params = model.parameters();
+    const auto &species = model.species();
+    const auto &reads = model.reaction_rate_reads();
+    const int np = static_cast<int>(params.size());
+    const int one = static_cast<int>(species.size()); // the slot that holds 1
+    rows_.assign(reactions.size(), Row{});
+    wide_.clear();
+    wide_start_.assign(1, 0);
+    made_from_.clear();
+    n_held_ = 0;
+    std::vector<char> seen(params.size(), 0);
+    const auto made_from = [&](int k) {
+        if (k < 0 || k >= np || seen[static_cast<std::size_t>(k)])
+            return;
+        seen[static_cast<std::size_t>(k)] = 1;
+        made_from_.emplace_back(k, params[static_cast<std::size_t>(k)].value);
+    };
+    for (std::size_t r = 0; r < reactions.size(); ++r) {
+        const Reaction &rxn = reactions[r];
+        const int k = rxn.rate_param_idx0;
+        if (rxn.rate_law_type != RateLawType::Elementary || !rxn.apply_species_factor ||
+            rxn.is_rate_rule_ode || rxn.ode_only || rxn.ssa_live_volume_idx0 >= 0 ||
+            !rxn.ssa_live_volume_terms.empty() || !rxn.ssa_falling_factorial.empty() ||
+            reads[r].reads_functions || left_out[r] || k < 0 || k >= np)
+            continue;
+        Row &w = rows_[r];
+        w.k = params[static_cast<std::size_t>(k)].value * rxn.stat_factor;
+        const int v = rxn.ssa_volume_param_idx0;
+        w.volume =
+            v >= 0 && v < np ? params[static_cast<std::size_t>(v)].value : rxn.ssa_volume_factor;
+        made_from(k);
+        made_from(v);
+        ++n_held_;
+        // The slots in the order compute_rxn_rate multiplies them.
+        const std::size_t from = wide_.size();
+        bool scaled = false;
+        for (const auto &[si, count] : rxn.reactant_multiplicities) {
+            const Species &sp = species[static_cast<std::size_t>(si)];
+            const double scale = sp.amount_valued ? sp.volume_factor : 1.0;
+            scaled = scaled || scale != 1.0;
+            for (int j = 0; j < count; ++j)
+                wide_.push_back(
+                    {si, j == 0 ? 0.0 : static_cast<double>(j) / sp.volume_factor, scale});
+            made_from(sp.volume_param_idx0);
+        }
+        const std::size_t n = wide_.size() - from;
+        if (scaled || n > 2) {
+            w.first = WIDE;
+            w.second = static_cast<std::int32_t>(wide_start_.size() - 1);
+            wide_start_.push_back(wide_.size());
+            continue;
+        }
+        w.first = n > 0 ? wide_[from].species : one;
+        w.second = n > 1 ? wide_[from + 1].species : one;
+        w.offset = n > 1 ? wide_[from + 1].offset : 0.0;
+        wide_.resize(from);
+    }
+}
+
+// ─── What a firing changes ───────────────────────────────────────────────────
+//
+// For each reaction, the species one firing moves, in the order the reaction
+// names them, with how many molecules it takes and gives of each. Fixed species
+// are left out. Laid out flat, for the reason the rate table is.
+class FiringChanges {
+  public:
+    struct Change {
+        double volume; // the species' volume_factor
+        std::int32_t species;
+        std::int32_t taken;
+        std::int32_t given;
+    };
+    struct View {
+        const Change *first;
+        const Change *last;
+        const Change *begin() const { return first; }
+        const Change *end() const { return last; }
+    };
+
+    // Lay the list out for the model, where it is not laid out for it already:
+    // a network's reactions and fixed species do not change, so between runs
+    // only a species' volume can.
+    void refresh(const NetworkModel &model) {
+        if (n_species_ != model.n_species() ||
+            start_.size() != static_cast<std::size_t>(model.n_reactions()) + 1 ||
+            stale(model.species()))
+            build(model);
+    }
+
+    View operator[](int r) const {
+        const auto k = static_cast<std::size_t>(r);
+        return {items_.data() + start_[k], items_.data() + start_[k + 1]};
+    }
+
+  private:
+    void build(const NetworkModel &model) {
+        const auto &species = model.species();
+        const int ns = static_cast<int>(species.size());
+        n_species_ = -1; // until it is whole
+        start_.assign(1, 0);
+        items_.clear();
+        can_move_.clear();
+        for (int si = 0; si < ns; ++si) {
+            const Species &sp = species[static_cast<std::size_t>(si)];
+            if (sp.volume_param_idx0 >= 0 && !sp.fixed)
+                can_move_.emplace_back(si, sp.volume_factor);
+        }
+        for (const Reaction &rxn : model.reactions()) {
+            const std::size_t from = items_.size();
+            const auto add = [&](int si, int taken, int given) {
+                if (si < 0 || si >= ns || species[static_cast<std::size_t>(si)].fixed)
+                    return;
+                for (std::size_t j = from; j < items_.size(); ++j)
+                    if (items_[j].species == si) {
+                        items_[j].taken += taken;
+                        items_[j].given += given;
+                        return;
+                    }
+                items_.push_back(
+                    {species[static_cast<std::size_t>(si)].volume_factor, si, taken, given});
+            };
+            for (int ri : rxn.reactant_indices)
+                add(ri - 1, 1, 0);
+            for (int pi : rxn.product_indices)
+                add(pi - 1, 0, 1);
+            start_.push_back(items_.size());
+        }
+        n_species_ = ns;
+    }
+
+    // Whether a species' volume has another value now. Asked at every row of a
+    // run with a stop condition, so it reads only the volumes that a parameter
+    // sets, the only ones that can have moved, and each once.
+    bool stale(const std::vector<Species> &species) const {
+        return std::any_of(can_move_.begin(), can_move_.end(), [&](const auto &was) {
+            return was.second != species[static_cast<std::size_t>(was.first)].volume_factor;
+        });
+    }
+
+    int n_species_ = -1; // of the model it is laid out for
+    std::vector<std::size_t> start_{0};
+    std::vector<Change> items_;
+    std::vector<std::pair<int, double>> can_move_; // (species, its volume)
 };
 
 // ─── SsaSimulator::Impl ─────────────────────────────────────────────────────
@@ -714,6 +993,13 @@ struct SsaSimulator::Impl {
     // What the last run made of them (SsaSimulator::held_triggers).
     std::vector<int> held_triggers;
     long held_reads = 0;
+    // What each reaction's firing changes, kept across runs for the reason the
+    // dependency graph is.
+    FiringChanges firing_changes;
+
+    // How many reactions the last run took from its rate table
+    // (SsaSimulator::rate_table_size).
+    int rate_table_size = 0;
 
     // GH #616 — record per-reaction firing counts and propensity integrals at
     // every output time (set_record_reaction_stats). The labels the result
@@ -797,6 +1083,7 @@ void SsaSimulator::set_piecewise_constant_triggers(const std::vector<int> &event
 
 std::vector<int> SsaSimulator::held_triggers() const { return impl_->held_triggers; }
 long SsaSimulator::held_trigger_reads() const { return impl_->held_reads; }
+int SsaSimulator::rate_table_size() const { return impl_->rate_table_size; }
 
 void SsaSimulator::set_breakpoints(const std::vector<double> &times) {
     auto &bp = impl_->breakpoints;
@@ -1125,7 +1412,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // Working arrays: species populations (0-based). conc[] holds each species
     // in its storage units, n/V, which is what rate laws, observables and the
     // recorded trajectory read. counts[] holds the molecule count n itself, which
-    // is what a firing changes (issue #692, see fire_species).
+    // is what a firing changes (see fire_reaction).
     //
     // Only a molecule count is rounded to a whole number (issue #718). The SBML
     // loader also gives a state slot to quantities that are not counts: a
@@ -1201,7 +1488,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
 
     long n_rounded = 0;
     int first_rounded = -1;
-    std::vector<double> conc(ns);
+    // conc has one slot more, which holds 1: what the rate table reads where a
+    // reaction has fewer than two reactants (RateTable).
+    std::vector<double> conc(static_cast<std::size_t>(ns) + 1, 1.0);
     std::vector<double> counts(ns);
     for (int i = 0; i < ns; ++i) {
         const auto &sp = model.species()[i];
@@ -1228,7 +1517,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     }
 
     // Propensity arrays
-    std::vector<double> propensities(nr, 0.0);    // unscaled propensities (magnitudes)
+    // Unscaled propensities (magnitudes). Not kept for a reaction the rate table
+    // holds, whose propensity is in the selection structure alone.
+    std::vector<double> propensities(nr, 0.0);
     std::vector<double> scaling_factors(nr, 1.0); // λ_r per reaction (PSA)
 
     // GH #15 — PSA partial-scaling diagnostics (accumulators; only used when
@@ -1283,51 +1574,43 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     const auto &events = model.events();
     const int n_events = static_cast<int>(events.size());
 
-    // Apply a firing's change of `dn` molecules to species si (issue #692).
+    // One firing of a reaction: every reactant down, then every product up.
     //
-    // A species is stored as n/V (V = its volume_factor), so a firing moves the
-    // stored value by dn/V. It used to add dn/V to the stored value, and every
-    // such add rounded, and the rounding walked: after 1e5 firings at V = 10 an
-    // extinct species sat at -1.9e-7 molecules, which the negative-count
-    // diagnostic reported as a crossing, and a residue of the other sign left it
-    // a propensity it could fire on. The firing now moves the count, which is a
-    // whole number held exactly, and the stored value is derived from it with
-    // the one division the old update also made. So a count n is always stored
-    // as the same double n/V, the one round_initial_population_to_storage and
-    // the falling factorial's j/V (model.cpp) form, which makes the j-th factor
-    // exactly 0 at n = j. At V = 1 (every `.net` model) the stored value is the
-    // count, and the arithmetic is the old add, bit for bit.
-    auto fire_species = [&](int si, double dn) {
-        counts[si] += dn;
-        conc[si] = counts[si] / species_list[si].volume_factor;
-    };
-    // One firing of a reaction: every reactant down, then every product up. A
-    // crossing below zero is the firing's net effect, judged after both: a
-    // reactant that is also a product (`3A -> A + B`) dips through zero between
-    // them without going there, and was reported as a crossing.
-    std::vector<std::pair<int, double>> fire_before; // (species, value before)
-    auto fire_reaction = [&](const auto &rxn, double rstep) {
-        fire_before.clear();
-        auto touch = [&](int ci, double dn) {
-            const int si = ci - 1; // 1-based → 0-based
-            if (si < 0 || si >= ns || species_list[si].fixed)
-                return;
-            bool seen = false;
-            for (const auto &entry : fire_before)
-                seen = seen || entry.first == si;
-            if (!seen)
-                fire_before.emplace_back(si, conc[si]);
-            fire_species(si, dn);
-        };
-        for (int ri : rxn.reactant_indices)
-            touch(ri, -rstep);
-        for (int pi : rxn.product_indices)
-            touch(pi, rstep);
-        for (const auto &[si, before] : fire_before) {
-            if (before >= 0.0 && conc[si] < 0.0) {
+    // A species is stored as n/V (V = its volume_factor), so a firing of dn
+    // molecules moves the stored value by dn/V. It used to add dn/V to the stored
+    // value, and every such add rounded, and the rounding walked: after 1e5
+    // firings at V = 10 an extinct species sat at -1.9e-7 molecules, which the
+    // negative-count diagnostic reported as a crossing, and a residue of the other
+    // sign left it a propensity it could fire on. The firing now moves the count,
+    // which is a whole number held exactly, and the stored value is derived from
+    // it with the one division the old update also made. So a count n is always
+    // stored as the same double n/V, the one round_initial_population_to_storage
+    // and the falling factorial's j/V (model.cpp) form, which makes the j-th
+    // factor exactly 0 at n = j. At V = 1 (every `.net` model) the stored value
+    // is the count, and the arithmetic is the old add, bit for bit.
+    //
+    // The count moves a molecule at a time: an event can leave it on a fraction,
+    // where one step by the net change would round differently. A crossing below
+    // zero is the firing's net effect, judged after both sides: a reactant that
+    // is also a product (`3A -> A + B`) dips through zero between them without
+    // going there, and was reported as a crossing.
+    FiringChanges &firing_changes = impl_->firing_changes;
+    firing_changes.refresh(model);
+    auto fire_reaction = [&](int r, double rstep) {
+        for (const auto &c : firing_changes[r]) {
+            double n = counts[c.species];
+            for (int j = 0; j < c.taken; ++j)
+                n -= rstep;
+            for (int j = 0; j < c.given; ++j)
+                n += rstep;
+            const double before = conc[c.species];
+            const double after = n / c.volume;
+            counts[c.species] = n;
+            conc[c.species] = after;
+            if (before >= 0.0 && after < 0.0) {
                 ++neg_cross_count;
                 if (first_neg_species < 0)
-                    first_neg_species = si;
+                    first_neg_species = c.species;
             }
         }
     };
@@ -1817,7 +2100,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // e^-1 of them should be). Only the held rates among `rxns` are set; the
     // model is left at the time it was at, where the rates that read the clock
     // continuously (the continuous loop's) and the triggers read it.
-    auto reread_held_rates = [&](const std::vector<int> &rxns) {
+    auto reread_held_rates = [&](const auto &rxns) {
         if (origin == 0.0 || !std::isfinite(pc_clock))
             return;
         if (std::none_of(rxns.begin(), rxns.end(), [&](int r) { return is_pc[r] != 0; }))
@@ -1830,6 +2113,45 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         model.evaluate_functions(now);
     };
 
+    // The plain mass-action rates laid out flat, for the discrete loop (see
+    // RateTable). Built below, once the loop and the held rates are chosen.
+    RateTable rate_table;
+    bool use_rate_table = false;
+    // Whether a compiled library serves the table's reactions too. Its rates
+    // read the parameters as they stood when the run began or an event last
+    // fired, so the table's then do as well, whatever a stop callback sets. A
+    // library serves every plain mass-action reaction or, on a large network,
+    // none.
+    bool table_keeps_start = false;
+    impl_->rate_table_size = 0;
+    // Laid out again where a parameter it was made from has moved.
+    auto reread_rate_table = [&]() {
+        if (use_rate_table && rate_table.stale(model.parameters()))
+            rate_table.build(model, is_pc);
+    };
+    // Set the propensities of `rxns`, in order: from the table up to the first
+    // that is not there or not plain, that one by set_propensity, and on.
+    auto set_from_table = [&](FlatLists::View rxns) {
+        const int *q = rxns.first;
+        while (q != rxns.last) {
+            if (rate_table.holds(*q)) {
+                if (use_flat_select) {
+                    const double a = rate_table.rate(*q, conc.data());
+                    if (RateTable::plain(a)) {
+                        rxn_dir[*q] = 1;
+                        flat_eff[*q++] = a;
+                        continue;
+                    }
+                } else {
+                    q = rate_table.refresh(q, rxns.last, conc.data(), rxn_dir.data(), ftree);
+                    if (q == rxns.last)
+                        break;
+                }
+            }
+            set_propensity(*q++);
+        }
+    };
+
     // Helper: recompute ALL propensities + sum-tree entries. Called after
     // an event fires (assignments can touch any species, so the dep-graph
     // narrow-update is unsafe).
@@ -1837,8 +2159,16 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         if (prop_jit_active || prop_rxn_fn)
             refresh_param_vals();   // an event may have mutated a rate parameter
         refresh_jit_propensities(); // GH #149: refill a_jit[] from current conc[]
-        for (int r = 0; r < nr; ++r)
-            set_propensity(r);
+        reread_rate_table();
+        for (int r = 0; r < nr; ++r) {
+            const double a = use_rate_table ? rate_table.rate(r, conc.data()) : -1.0;
+            if (RateTable::plain(a)) {
+                rxn_dir[r] = 1;
+                sel_set(r, a);
+            } else {
+                set_propensity(r);
+            }
+        }
         reread_held_rates(pc_rxns);
     };
 
@@ -2790,7 +3120,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         impl_->agreed_lib_path.clear();
         // The volume factors are the snapshot's, after the parameters.
         const double *volume = param_vals.data() + model.parameters().size();
-        std::vector<double> probe(conc.size());
+        std::vector<double> probe(static_cast<std::size_t>(ns));
         for (int si = 0; si < ns; ++si) {
             probe[si] = static_cast<double>(2 + (7 * si) % 11) / volume[si];
             sp_vec_ref[si].concentration = probe[si];
@@ -2833,6 +3163,24 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         !use_flat_select) {
         use_flat_select = true;
         flat_eff.assign(static_cast<std::size_t>(nr), 0.0);
+    }
+    // The table serves the discrete loop alone. The others compute more with a
+    // propensity than its value: the continuous loop integrates some, PSA scales
+    // each, reaction statistics bank each, and the events-free loop of a small
+    // model has a compiled vector of its own. It comes before a compiled rate of
+    // the same reaction, whose arithmetic is the same and which costs a call.
+    // BNGSIM_SSA_NO_RATE_TABLE=1 keeps every reaction on set_propensity, for
+    // comparison: the same seed gives the same run bit for bit.
+    {
+        const char *f = std::getenv("BNGSIM_SSA_NO_RATE_TABLE");
+        const bool off = f && f[0] != '\0' && f[0] != '0';
+        if (!off && !use_psa && !rec_stats && !cont_mode && !prop_jit_active && !ssa_fast_loop) {
+            rate_table.build(model, is_pc);
+            use_rate_table = rate_table.size() > 0;
+            impl_->rate_table_size = rate_table.size();
+            for (int r = 0; prop_rxn_fn && r < nr && !table_keeps_start; ++r)
+                table_keeps_start = rate_table.holds(r) && rxn_served[r];
+        }
     }
 
     // ─── Initial propensity computation (all reactions) ──────────────────────
@@ -2881,6 +3229,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             stop_met = true;
             n_out = next_output;
         }
+        // It may have set a parameter.
+        if (!table_keeps_start)
+            reread_rate_table();
+        firing_changes.refresh(model);
     };
     ask_stop();
 
@@ -3254,9 +3606,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         //    PSA: scale stoichiometric coefficients by 1/λ_r
         //    Per-species volume_factor: SBML loader stores values as
         //    `amount/V_c`, so each ±1 amount fire is `±1/V_c` in storage
-        //    units, taken on the count by fire_species (issue #692). Default
+        //    units, taken on the count by fire_reaction. Default
         //    volume_factor=1.0 → identical to ±1 fires.
-        const auto &rxn = reactions[selected];
         double stoich_scale = 1.0;
         if (use_psa) {
             // The leap size m_r itself: 1/(1/m) is not m for 11,867 of the
@@ -3282,7 +3633,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             if (first_reverse_rxn < 0)
                 first_reverse_rxn = selected;
         }
-        fire_reaction(rxn, dir * stoich_scale);
+        fire_reaction(selected, dir * stoich_scale);
     };
     // After a firing at the current t: refresh the propensities it affects.
     // `full`: leave every observable and function at the post-firing state, for
@@ -3321,9 +3672,13 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         // before the affected reactions read it (no-op when the fast path is off).
         refresh_jit_propensities();
 
-        const auto &affected = dep_graph.affected_reactions(selected);
-        for (int r : affected)
-            set_propensity(r);
+        const auto affected = dep_graph.affected_reactions(selected);
+        if (use_rate_table) {
+            set_from_table(affected);
+        } else {
+            for (int r : affected)
+                set_propensity(r);
+        }
         reread_held_rates(affected);
     };
 
@@ -3649,14 +4004,13 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
 
             // Execute (GH #110 sign-split firing, no non-negativity floor;
             // stoich_scale is 1 because PSA is gated out of this path).
-            const auto &rxn = reactions[selected];
             const int dir = rxn_dir[selected];
             if (dir < 0) {
                 ++reverse_fire_count;
                 if (first_reverse_rxn < 0)
                     first_reverse_rxn = selected;
             }
-            fire_reaction(rxn, static_cast<double>(dir));
+            fire_reaction(selected, static_cast<double>(dir));
             fast_last = selected;
 
             // Advance time only (see header note: no per-step set_current_time).

@@ -4951,7 +4951,10 @@ PYBIND11_MODULE(_bngsim_core, m) {
              "The events whose trigger the last run read ahead of the loop, if it passed "
              "any window on that reading; none otherwise.")
         .def("held_trigger_reads", &bngsim::SsaSimulator::held_trigger_reads,
-             "How many times the last run read those triggers ahead of the loop.");
+             "How many times the last run read those triggers ahead of the loop.")
+        .def("rate_table_size", &bngsim::SsaSimulator::rate_table_size,
+             "How many reactions the last run took from its table of plain mass-action "
+             "rates, and not from their records; 0 for a run that used none.");
 
     // ─── NfsimSimulator (conditional on BNGSIM_HAS_NFSIM) ────────────────────
     //

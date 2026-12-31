@@ -248,6 +248,10 @@ class SsaSimulator {
     // of all of them, at one time). For tests: a count, where a timing is not
     // one.
     long held_trigger_reads() const;
+    // How many reactions the last run took from its table of plain mass-action
+    // rates, and not from their records (RateTable, ssa_simulator.cpp); 0 for a
+    // run that used none. For tests: the two give the same trajectory.
+    int rate_table_size() const;
 
     // GH #616 — record, at every output time, each reaction's cumulative firing
     // count N_r(t) and integrated propensity ∫ |a_r| ds: the two accumulators a
