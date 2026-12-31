@@ -59,7 +59,7 @@
 #include "bngsim/sparse_jacobian.hpp"
 #include "bngsim/sundials_guards.hpp"
 
-#include "hypot_corner.hpp"
+#include "held_hypot_corner.hpp"
 #include "steady_march.hpp"
 
 #include <algorithm>
@@ -5907,7 +5907,11 @@ static double ss_pivot_share(const std::vector<double> &lu, int n, const std::ve
 // and its two values, and over the largest such among the species the Jacobian
 // couples it to, which is no more than a conserved total it belongs to allows
 // (the total over its coefficient, where every coefficient of the law is
-// positive) and no less than kScaleFloor of those neighbours.
+// positive) and no less than kScaleFloor of those neighbours. Nor is it taken
+// over less than what rounding leaves (kRoundingShare) of the model's largest
+// species, so that rounding is no size of its own: P made at (X - ks/kd)² has a
+// slope of 0 in X at rest, which couples it to nothing, and a run from P = 0
+// leaves it at 1e-27.
 //
 // Earlier versions took more than that. The largest concentration in the
 // model let an inert species at 1 hide a state 37% short of its steady state
@@ -6094,7 +6098,8 @@ static std::vector<double> ss_species_scales(SteadyStateRhs &rhs, const NetworkM
         double &v = scale[k];
         if (at_zero[k]) {
             const double beside = group[static_cast<size_t>(find(i))];
-            v = std::max({was[k], std::min(beside, allowed[k]), kScaleFloor * beside});
+            v = std::max(
+                {was[k], std::min(beside, allowed[k]), kScaleFloor * beside, kRoundingShare * all});
         } else {
             v = own[k];
         }

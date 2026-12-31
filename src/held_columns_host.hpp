@@ -8,10 +8,10 @@
 #include "bngsim/held.hpp"
 #include "cvode_impl.hpp"
 #include "held_engine.hpp"
+#include "held_hypot_corner.hpp"
 #include "held_roots.hpp"
 #include "held_screen.hpp"
 #include "held_turn_search.hpp"
-#include "hypot_corner.hpp"
 
 #include <cstddef>
 #include <functional>

@@ -926,7 +926,7 @@ set(BNGSIM_SOURCES
     src/held_triggers.cpp
     src/held_event_start.cpp
     src/held_columns_host.cpp
-    src/hypot_corner.cpp
+    src/held_hypot_corner.cpp
     src/value_difference.cpp
     src/smooth_term.cpp
     src/ssa_simulator.cpp

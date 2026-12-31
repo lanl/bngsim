@@ -54,8 +54,7 @@ void CvodeSimulator::Impl::HeldColumnsHost::restore_nominal() {
         impl_.model.set_branch_values(branches_);
 }
 
-std::string
-CvodeSimulator::Impl::HeldColumnsHost::listed(const std::vector<int> &which) const {
+std::string CvodeSimulator::Impl::HeldColumnsHost::listed(const std::vector<int> &which) const {
     std::string out;
     for (std::size_t k = 0; k < which.size(); ++k) {
         if (k > 0)
@@ -126,8 +125,8 @@ void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns_off_corners(double t,
     std::ostringstream msg;
     msg << std::setprecision(17) << "Forward sensitivity is refused at t = " << t
         << " for the column" << (several ? "s" : "") << " of " << listed(found.columns)
-        << ": the state rests on the corner of " << corners_.name(found)
-        << ", and a change of " << listed(found.columns)
+        << ": the state rests on the corner of " << corners_.name(found) << ", and a change of "
+        << listed(found.columns)
         << " moves u or v. The slope of hypot there for an increase is the opposite of the one "
            "for a decrease, so the solution has no derivative with respect to "
         << (several ? "them" : "it") << ". The other columns may be run without "

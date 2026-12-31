@@ -12,6 +12,7 @@ returned, and the expected values are closed forms.
 
 from __future__ import annotations
 
+import contextlib
 import math
 
 import bngsim
@@ -276,10 +277,8 @@ def test_a_species_that_runs_out(tmp_path, end, rtol):
 
     for name in ("kd", "x0"):
         assert at_the_end(name) == pytest.approx(0, abs=1e-6)
-    try:
+    with contextlib.suppress(Refused):
         assert at_the_end("ks") == pytest.approx(4, rel=1e-3)
-    except Refused:
-        pass
 
 
 # ─── A steady state ──────────────────────────────────────────────────────────
@@ -303,10 +302,10 @@ def test_a_steady_state_on_the_corner_is_refused(tmp_path, method, law, ks, x0):
 
 def test_a_steady_state_on_the_corner_keeps_its_other_columns(tmp_path):
     assert (_steady(_model(tmp_path), ["kd", "kc"]) == 0).all()
-    assert (_steady(_model(tmp_path, "hypot(Xo,Yo)^2"), ["ks"]) == 0).all()
+    assert np.abs(_steady(_model(tmp_path, "hypot(Xo,Yo)^2"), ["ks", "kd"])).max() < 1e-12
     # Written as where X rests, the corner moves with it.
     model = _model(tmp_path, "hypot(Xo-ks/kd,Yo)", ks=0.3)
-    assert np.abs(_steady(model, ["ks"])).max() < 1e-12
+    assert np.abs(_steady(model, ["ks", "kd"])).max() < 1e-12
 
 
 def test_a_steady_state_off_the_corner_is_not_refused(tmp_path):
@@ -325,6 +324,7 @@ def test_a_steady_state_on_the_corner_with_a_conserved_total(tmp_path):
     model = bngsim.Model.from_net(net)
     with pytest.raises(Refused, match=r"hypot\(u, v\) in function 'rate'.* kf moves u or v"):
         _steady(model, ["kf"])
+    assert np.abs(_steady(model, ["kd"])).max() < 1e-12
 
 
 def test_a_steady_state_whose_columns_leave_the_corner_by_rounding(tmp_path):

@@ -1,6 +1,6 @@
-// See hypot_corner.hpp.
+// See held_hypot_corner.hpp.
 
-#include "hypot_corner.hpp"
+#include "held_hypot_corner.hpp"
 
 #include "bngsim/types.hpp"
 #include "held_engine.hpp"
@@ -21,7 +21,8 @@ namespace {
 // not move it: what is left of u = X - ks/kd at rest, where ks moves both terms alike, by
 // the solve for a steady state's columns, or by a run's at a tight tolerance.
 constexpr double kColumnStill = 1e-6;
-// And at another tolerance, so many of its relative tolerances, which the columns' errors add up to.
+// And at another tolerance, so many of its relative tolerances, which the columns' errors add up
+// to.
 constexpr double kColumnStillTolerances = 100.0;
 
 // A u or v that is no larger is 0, and one that moves no faster stays. hypot squares them, and
@@ -103,7 +104,8 @@ HypotCorners::Calls HypotCorners::sizes(double t, const double *x, const double 
                                         int param_idx0) {
     std::vector<double> weighted(static_cast<std::size_t>(model_.n_species()));
     Calls out;
-    for (const double irrational : {std::sqrt(2.0), std::sqrt(3.0), std::sqrt(5.0), std::sqrt(7.0)}) {
+    for (const double irrational :
+         {std::sqrt(2.0), std::sqrt(3.0), std::sqrt(5.0), std::sqrt(7.0)}) {
         for (std::size_t i = 0; i < weighted.size(); ++i)
             weighted[i] = weight(irrational, i) * dx[i];
         const Calls sums = calls(t, x, {weighted.data(), param_idx0});
@@ -172,8 +174,7 @@ HypotCorners::Found HypotCorners::columns_off(double t, const double *x,
         const Calls terms = sizes(t, x, columns[j].dx, columns[j].param_idx0);
         const auto has_a_corner = [&](std::size_t k) {
             return !still(moved[k], terms[k], part) &&
-                   differ(slopes(t, x, along, k, 1), slopes(t, x, along, k, -1),
-                          columns[j].error);
+                   differ(slopes(t, x, along, k, 1), slopes(t, x, along, k, -1), columns[j].error);
         };
         const auto k = std::find_if(on.begin(), on.end(), has_a_corner);
         if (k == on.end())
