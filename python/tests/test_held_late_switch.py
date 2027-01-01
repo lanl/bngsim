@@ -19,7 +19,9 @@ switch is followed as closely late in a run as early in one:
 * two changes whose order matters are refused also where the doubles of the
   run are too far apart to tell their times apart;
 * an integration that fails after a late switch says what its times count
-  from.
+  from;
+* moving a switch a little moves the run a little, late or early: its first
+  step after the switch does not follow the distance to the next row.
 
 ``n_roundoff_steps`` is 0 throughout. The closed forms are in ``u``, the time
 since the late switch.
@@ -297,7 +299,8 @@ def test_a_crossing_into_a_logarithm(law, of):
     u = np.array(ROWS)
     for length in (1, 13, 17, 30, LONGEST - 4):
         on = 2.0**length
-        # The column of the first, whose slope is no integral past the crossing, is refused.
+        # The column of the first, whose slope has no integral past the crossing, is refused here
+        # at any time, with C beside X.
         for params in (None, ["sigma"]) if law.startswith("(") else (None,):
             model = _late("the time", on, f"R2: -> Z; piecewise({law}, X > 0.5, 0);")
             res = _run(model, [0.0, *(on + u)], 1e-9, params)
@@ -483,3 +486,33 @@ def test_a_state_refused_below_0_is_told_the_runs_time():
     assert told is not None, str(info.value)
     # To the 9 digits it is given in.
     assert float(told.group(1)) == pytest.approx(on + 1.0, abs=5e-3), str(info.value)
+
+
+# ── A run does not change by more than its switch does ──
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        "species on = 0; R1: -> X; 2*on - 0.5*X; E: at (time >= sigma): on = 1;",
+        "R1: -> X; piecewise(2, time >= sigma, 0) - 0.5*X;",
+    ],
+    ids=["an event", "a switch"],
+)
+def test_the_difference_of_two_runs_is_that_of_their_switch_times(made):
+    # CVODES takes its first step after the switch from how far it is to go. Counting from 0, that
+    # guess followed the distance to the next row to the last bit, and all the steps followed the
+    # guess. Two runs then differed by their errors as well, and the quotient was 1e-4 to 1e-2 off
+    # in one case of four. On the run's own time the distance was rounded away.
+    rng = np.random.default_rng(1)
+    for _ in range(60):
+        sigma = float(rng.uniform(1.0, 8.0))
+        points = int(rng.choice([11, 51, 101, 201]))
+        ends = []
+        for at in (sigma * (1 + 1e-4), sigma * (1 - 1e-4)):
+            model = _model(f"species X = 0; sigma = 1; {made}", sigma=at)
+            res = bngsim.Simulator(model, "ode").run(t_span=(0.0, 10.0), n_points=points)
+            ends.append(_of(res, "X")[-1])
+        slope = (ends[0] - ends[1]) / (2e-4 * sigma)
+        want = -2 * math.exp(-0.5 * (10.0 - sigma))
+        assert slope == pytest.approx(want, rel=1e-5), (sigma, points)

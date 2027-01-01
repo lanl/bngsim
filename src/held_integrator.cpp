@@ -730,8 +730,10 @@ bool CvodeSimulator::Impl::CvodesIntegrator::stops_by(double to, double instant)
 
 // The solver's own clock tells the shortest of steps from none, but one may be too short for the
 // state: 0.5 + 5e-17 is 0.5, so a species that moves at 1 stays where it is, and what it feeds goes
-// on as if it stood there. Such a step leaves the run's time where it was too, and is less than
-// kTooShort of what is left of the run. A few begin many a run, and kTooShortInARow end it.
+// on as if it stood there. A step is counted as one where it would leave the run's time where it
+// was too, and is less than kTooShort of what is left of the run. (One that moves the time is not,
+// though a slow species may stay where it is over it: the run gets on.) A few begin many a run,
+// and kTooShortInARow end it.
 bool CvodeSimulator::Impl::CvodesIntegrator::too_short_for_long(double from, double end,
                                                                 int steps) {
     constexpr double kTooShort = 0x1p-40;

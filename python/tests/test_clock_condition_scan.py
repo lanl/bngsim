@@ -2026,7 +2026,9 @@ _WIDE_WINDOW = [
 ]
 
 
-@pytest.mark.previous_engine("2")
+# The held engine has no stop at the edges of the first, an argument that moves
+# by seven last places of 1e9 in all: which tolerances get X right is chance.
+@pytest.mark.previous_engine("0", "2")
 @pytest.mark.parametrize("dose, run", _WIDE_WINDOW, ids=range(len(_WIDE_WINDOW)))
 def test_a_window_wider_than_its_edges_brackets_keeps_both_edges(tmp_path, dose, run):
     """X was 36.23 for 34.36, 1000 for 992.6 and 0 for 6.9e-5: no stop at

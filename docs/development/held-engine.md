@@ -629,7 +629,9 @@ contract's terms:
   is NaN a double before t\*. A few doubles past it the power is already far
   from its value on the edge, the more so the later in a run it is (#1836). A
   row on the instant, the last row of a run included, reads the clock as it was
-  moved. One instant is that engine's `one_switch_instant`, 64 ulps
+  moved. A clock is left where the run integrated it where the move would take a
+  rooted switch or trigger over its surface, or onto it: `floor((c - 1e6)^2/9)`
+  steps at c = 1000003, and the run looks for that crossing itself. One instant is that engine's `one_switch_instant`, 64 ulps
   (`kSwitchInstantUlps`), read through the host (`Host::one_instant`), as the
   plan reads a clock's rounding (`_within_clock_rounding`, #737). A clock
   further off than that is left where it is: an event or a rate has moved it
@@ -669,6 +671,13 @@ first restart, so a run with none takes the steps it took before.
   other. The checks of what comes close together (`check_order_nearby`, the events
   beside an instant, `CrossingGuard`) count the second as coming after the first.
 - A rate that reads `time()` still has steps in it, one for each double of the run.
+- CVODES guesses its first step from how far it is told to go, and the steps after it
+  follow that guess. On the run's own time the distance hardly counts. From 0 it does, to
+  its last bit, so moving a switch time a little gave other steps, and the difference
+  of two runs was the difference of their errors: 1e-4 to 1e-2 off at the default
+  tolerances, for 1e-6. So for the first step after a restart CVODES is given the distance
+  to the next stop, or to the run's end, rounded down to a power of two
+  (`held_first_step_target` in `src/held_roots.cpp`), and never that to a row (G6).
 - Near 0 the solver's clock tells the shortest step from none, but the state may not:
   0.5 + 5e-17 is 0.5. Where a rate is as steep as `(X - 0.5)^(-0.5)` is a few doubles
   past 0.5, the solver takes such steps for ever, with X where it was and the rate as

@@ -281,7 +281,8 @@ def test_without_the_event_a_state_crossing_enters_the_frame(jump, a):
     def d(h):
         return (plain(10.0 + h) - plain(10.0 - h)) / (2 * h)
 
-    want = (4 * d(5e-4) - d(1e-3)) / 3
+    # X is known to about 1e-7 past the window, so the steps are not taken smaller.
+    want = (4 * d(5e-3) - d(1e-2)) / 3
     sim = bngsim.Simulator(
         _on_a_state_crossing(10.0, jump, False, a), method="ode", sensitivity_params=["on"]
     )
