@@ -648,8 +648,8 @@ def _may_execute_last(
 
 # ─── what the run reads ──────────────────────────────────────────────────────
 # The run evaluates a trigger's threshold, a delay and a priority with its own
-# evaluator, which folds constants in its own order (`d*3*7` as `d*21`), and
-# holds a parameter an initialAssignment or a rule sets as an expression it
+# evaluator, which multiplies out an integer power (`d^6` as `d*d*d` squared),
+# and holds a parameter an initialAssignment or a rule sets as an expression it
 # evaluates the same way. So the doubles it compares are read from it, not
 # folded again here, which can differ in the last places.
 

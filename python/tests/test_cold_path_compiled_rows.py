@@ -13,10 +13,10 @@ row the interpreter records is one, a row the compiled evaluator records
 none, so a compiled cold run's count no longer grows with its rows. The rows
 are the compiled evaluator's: an event-free model records the same rows on
 either path, and an event model's compiled rows are the interpreter's to the
-tolerance the two right-hand sides agree to. ``fp := 0.1*A*3`` tells the two
-evaluators apart at a row: ExprTk folds the constants and computes
-``(0.1*3)*A``, the compiled evaluator ``(0.1*A)*3``, and the two differ in the
-last bit at about half of the rows.
+tolerance the two right-hand sides agree to. ``fp := 0*(-A)`` tells the two
+evaluators apart at a row: ExprTk drops a product with a literal zero and has
+``0``, the compiled evaluator computes it and has ``-0``. ``order := 0.1*A*3``
+is ``(0.1*A)*3`` in both.
 
 The rest check of issue #1548 reads the model at each row. A compiled row
 leaves the model as it was, so what the check's residuals read is evaluated
@@ -47,7 +47,8 @@ h := 1 + 0.5*sin(time);
 total := A + B + P;
 ratio := B/(A + 0.001);
 Q := 2*A + B;
-fp := 0.1*A*3;
+fp := 0*(-A);
+order := 0.1*A*3;
 E1: at (time > 40): A = A + 5;
 """
 # No event, and a rate law that switches on the state: a discontinuity
@@ -143,13 +144,23 @@ def _column(result, what, name):
 @pytest.mark.parametrize("codegen", [True, False], ids=["compiled", "interpreted"])
 @pytest.mark.parametrize("name", sorted(_MODELS))
 def test_each_row_is_read_by_the_runs_own_evaluator(name, codegen, monkeypatch):
-    """fp at each cold row is (0.1*A)*3 in a compiled run and (0.1*3)*A in an
-    interpreted one. Before, a compiled cold run's rows held ExprTk's."""
+    """fp at each cold row is -0 in a compiled run and 0 in an interpreted one.
+    Before, a compiled cold run's rows held ExprTk's."""
+    r, _ = _run(name, 1001, codegen=codegen, monkeypatch=monkeypatch)
+    fp = _column(r, "expressions", "fp")
+    assert np.all(fp == 0.0)
+    assert np.all(np.signbit(fp) == codegen)
+
+
+@pytest.mark.parametrize("codegen", [True, False], ids=["compiled", "interpreted"])
+@pytest.mark.parametrize("name", sorted(_MODELS))
+def test_each_row_is_computed_as_written_from_its_own_state(name, codegen, monkeypatch):
+    """order at each cold row is (0.1*A)*3 to the last bit, for the row's A."""
     r, _ = _run(name, 1001, codegen=codegen, monkeypatch=monkeypatch)
     a = _column(r, "species", "A")
-    compiled, folded = (0.1 * a) * 3.0, (0.1 * 3.0) * a
-    assert np.count_nonzero(compiled != folded) > 100  # the fingerprint reads
-    np.testing.assert_array_equal(_column(r, "expressions", "fp"), compiled if codegen else folded)
+    written, folded = (0.1 * a) * 3.0, (0.1 * 3.0) * a
+    assert np.count_nonzero(written != folded) > 100  # the order shows
+    np.testing.assert_array_equal(_column(r, "expressions", "order"), written)
 
 
 # A table function makes a model's read plan the whole model (NetworkModel::
