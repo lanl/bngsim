@@ -14,7 +14,10 @@ and nothing a run gives moves:
   on the end evaluates only those switches;
 * the model given's parameters are copied into the held copy by position,
   only those that differ; each derived parameter's pin is copied, and one
-  that follows its expression on the model given is never written.
+  that follows its expression on the model given is never written. Where the
+  core says none differs, none is read;
+* where a run ends is noted only in a model that has a side or a trigger for
+  a run that goes on from it to take over.
 
 Each run is checked to the bit against the same run on a Simulator built for
 it alone, which works its plan out, and against its closed form.
@@ -505,6 +508,108 @@ def test_copying_pins_holds_each_as_the_model_copied_from(tmp_path):
     more = _load(tmp_path, _PINS.replace("end parameters", "    4 u 1\nend parameters"), "u")
     with pytest.raises(ValueError, match="4 parameters for 3"):
         model._core._copy_param_pins_from(more._core)
+
+
+def test_a_model_says_whether_it_holds_the_parameters_of_another(tmp_path):
+    """The question a carry asks first, of a clone and the model it is of: kd = 2·k1. It is no
+    where a value differs, and where a pin does though the values tie; NaN is NaN; and a
+    parameter the other model lacks may come after its own, not the other way round. The value a
+    function last gave, in a slot bngsim made for it, is not asked about."""
+
+    def write(model, name, value):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.set_param(name, value)
+
+    model = _load(tmp_path, _PINS, "model")
+    clone = model.clone()
+    holds = clone._core._holds_the_params_of
+    assert holds(model._core)
+    write(model, "k1", 2.5)
+    assert not holds(model._core)
+    write(clone, "k1", 2.5)
+    assert holds(model._core)
+    write(model, "k1", float("nan"))
+    assert not holds(model._core)
+    write(clone, "k1", float("nan"))
+    assert holds(model._core)
+    for one in (model, clone):
+        write(one, "k1", 2.0)
+    write(model, "kd", 9.0)  # pinned at 9, and then at what 2·k1 gives
+    write(model, "k1", 4.5)
+    write(clone, "k1", 4.5)
+    assert clone.get_param("kd") == model.get_param("kd") == 9.0
+    assert not holds(model._core)
+    clone._core._copy_param_pins_from(model._core)
+    assert holds(model._core)
+
+    less = _load(tmp_path, _PINS, "less")
+    more = _load(tmp_path, _PINS.replace("end parameters", "    4 u 1\nend parameters"), "more")
+    assert more._core._holds_the_params_of(less._core)
+    assert not less._core._holds_the_params_of(more._core)
+
+    model = _load(tmp_path, _net("k1*Xobs"), "slot")
+    clone = model.clone()
+    slot = list(model._core.param_is_internal).index(True)
+    clone._core._eval_functions(0.0, [5.0, 0.0])
+    assert clone._core.get_param_values()[slot] != model._core.get_param_values()[slot]
+    assert clone._core._holds_the_params_of(model._core)
+
+
+@pytest.mark.parametrize("law", ["k1", "if(time()>c,kd,0)", "if(Xobs>0.5,kd,0)"])
+def test_a_run_moving_no_parameter_compares_none(tmp_path, monkeypatch, law):
+    """A run after which nothing is set, by the time or the state it starts from too, carries no
+    parameter: the core says each copy holds them. One set does, once."""
+    compared = []
+    written = _held_engine.HeldEngine._written
+
+    def counted(self, flags):
+        compared.append(self)
+        return written(self, flags)
+
+    monkeypatch.setattr(_held_engine.HeldEngine, "_written", counted)
+    runs = _Runs(tmp_path, _net(law, params="    4 kd 2*k1\n"))
+
+    def carries(settings=(), **kwargs):
+        before = sum(e is runs.sim._held for e in compared)
+        runs.run(settings, **kwargs)
+        return sum(e is runs.sim._held for e in compared) - before
+
+    carries()
+    assert carries() == 0
+    assert carries({"k1": 3.0}) == 1
+    assert carries() == 0
+    assert carries({"kd": 6.0}) == 0  # what 2·k1 gives, so kd still follows it
+    assert carries({"kd": 7.0}) == 1
+    assert carries({"k1": 3.5}) == 1  # pinned at 7, which 2·k1 now gives
+    assert carries(t_span=(0.0, 3.0)) == 0
+
+
+def _legs(tmp_path, text, switches):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = _load(tmp_path, text, f"legs_{switches}")
+        sim = bngsim.Simulator(model, method="ode", switches=switches)
+        first = sim.run(t_span=(0.0, 2.0), n_points=5, **EXACT)
+        model.set_concentration("X()", 3.0)
+        return sim, [_bytes(first), _bytes(sim.run(t_span=(2.0, 4.0), n_points=5, **EXACT))]
+
+
+def test_a_run_notes_where_it_ends_only_for_what_reads_it(tmp_path):
+    """Z' = k1 is a counter clock. With no switch on it a run that goes on from another has
+    nothing to take over, and where each ends is not noted: the two legs are the previous
+    engine's, to the bit. With a switch that reads the clock it is."""
+    sim, legs = _legs(tmp_path, _net("k1"), "held")
+    assert sim._held.schedule.clocks and not sim._held.slots
+    assert not sim._held.leg_ends()[1]
+    assert legs == _legs(tmp_path, _net("k1"), "live")[1]
+
+    on_the_clock = _net("k1").replace("1 0 2 f", "1 0 2 k1").replace("2 1 0 k2", "2 1 0 g")
+    on_the_clock = on_the_clock.replace(
+        "end functions", "    2 g() if(Zobs>3,k2,0)\nend functions"
+    )
+    sim, _ = _legs(tmp_path, on_the_clock, "held")
+    assert len(sim._held.leg_ends()[1]) == 2
 
 
 def test_evaluating_some_switches_gives_theirs_of_the_whole_schedule(tmp_path):
