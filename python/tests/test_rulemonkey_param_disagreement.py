@@ -272,15 +272,31 @@ def test_a_session_set_to_the_number_it_shows_does_not_move():
         assert _values(session) == LOADED
 
 
-def test_a_session_keeps_a_zero_written_with_a_point_true():
-    """``x 0.0`` set to 0 is the number it was loaded with, so no change, and
-    ``p`` goes on following ``c``. BNG2.pl's ``setParameter("x",0)`` makes ``x``
-    false and ``p`` 7. The docs say to write the zero as ``0``."""
+@LIVE
+@pytest.mark.parametrize(
+    ("changes", "moved"),
+    [
+        ([{"x": 0}], {"off": 5}),
+        ([{"x": 1}, {"x": 0}], {"off": 5}),
+        ([{"x": 0, "c": 4}], {"c": 4, "off": 4}),
+        ([{"c": 4}, {"x": 0}], {"c": 4, "off": 4}),
+    ],
+    ids=["x=0", "x=1,x=0", "x=0+c=4", "c=4,x=0"],
+)
+def test_a_zero_written_with_a_point_is_false_once_set_to_0(live, changes, moved):
+    """``x 0.0`` counts as true as loaded, and as false after ``x`` is set to 0,
+    although that is the number it was loaded with. The values are those of
+    BNG2.pl 2.9.7 after ``setParameter``. 3.16.0 left ``x`` true: ``p`` was 5,
+    and 4 with ``c`` at 4."""
+    false = {"p": 7, "chain": 14, "via": 7, "not_x": 11}
     with bngsim.RuleMonkeySession(str(XML)) as session:
-        session.set_param("x", 0)
+        if live:
+            session.initialize(seed=1)
+        for change in changes:
+            session.set_params(change)
+        assert _values(session) == pytest.approx(LOADED | false | moved, rel=1e-7, abs=1e-12)
+        session.clear_param_overrides()
         assert _values(session) == LOADED
-        session.set_params({"x": 0, "c": 4})
-        assert session.get_parameter("p") == 4
 
 
 # --------------------------------------------------------------------------- #
