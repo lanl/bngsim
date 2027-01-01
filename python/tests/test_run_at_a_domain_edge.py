@@ -62,6 +62,20 @@ def test_it_is_refused_soon_after_a_switch(at, params):
     assert caught.value.code == "solver.stalled"
 
 
+@pytest.mark.parametrize(
+    "more",
+    ["", " E: at (A > 3): C = 0;", " species W = 0; J3: -> W; piecewise(1, time > 0.1, 0);"],
+    ids=["alone", "an event that never fires", "after a switch"],
+)
+@pytest.mark.parametrize("rtol, atol", [(1e-4, 1e-6), (1e-8, 1e-8)])
+def test_it_is_refused_with_a_stop_condition(rtol, atol, more):
+    """Such a run takes its steps one at a time, and one in thirteen moves the clock."""
+    sim = _sim(f"ln(1 - A);{more}", codegen=False)
+    sim.add_stop_condition("C < -50")
+    with pytest.raises(bngsim.SimulationError, match=r"(ln|log)\("):
+        sim.run((0, 4), 5, rtol=rtol, atol=atol, timeout=_TIMEOUT)
+
+
 def test_the_message_says_how_far_the_clock_crept():
     with pytest.raises(bngsim.SimulationError, match="the rounding of its steps"):
         _sim("ln(1 - A)", jacobian="analytical", codegen=False).run((0, 4), 5, timeout=_TIMEOUT)

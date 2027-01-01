@@ -490,11 +490,10 @@ void refuse_a_stall(void *cvode_mem, const char *context, const std::string &wha
 // with the stall itself (issue #928) and the retry ends, the flag left as it
 // is.
 constexpr double kStepsNeverTaken = 1e10;
-constexpr long kCreepingSteps = 100000;
 
 // Whether `steps` steps that took the clock from `from` to `to` only crept by its rounding, with
 // `target` out of reach at that rate.
-static bool only_creeps(double from, double to, double target, long steps) {
+bool only_creeps(double from, double to, double target, long steps) {
     if (steps <= 0)
         return false;
     const double each = (to - from) / static_cast<double>(steps);

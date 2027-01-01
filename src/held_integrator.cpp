@@ -19,6 +19,8 @@
 
 namespace bngsim {
 
+static const char *const while_integrating = "while integrating to the next output point or stop";
+
 CvodeSimulator::Impl::CvodesIntegrator::CvodesIntegrator(Impl &impl, const HeldSolver &solver,
                                                          WallClockBudget &budget, double t0,
                                                          double t_end, HeldRootRuntime *roots,
@@ -29,6 +31,7 @@ CvodeSimulator::Impl::CvodesIntegrator::CvodesIntegrator(Impl &impl, const HeldS
       start_(restart_limit_, solver.data, n_, columns_ ? columns_->count() : 0), t_now_(t0),
       u_now_(t0), t_restart_(t0), u_scanned_(t0), u_internal_(t0),
       x_internal_(state(), state() + n_), u_watched_(t0), u_returned_(t0) {
+    creep_.from = t0;
     solver_.data.clock = {};
     if (roots_ != nullptr && roots_->n_cvode_roots > 0) {
         screen_.emplace(impl_, solver_, *roots_, columns_ ? &columns_->sens() : nullptr, t0, t_end);
@@ -228,6 +231,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::begin_at(double t, double u) {
     u_scanned_ = 0.0;
     u_watched_ = 0.0;
     u_returned_ = 0.0;
+    creep_ = Creep{};
     mid_step_ = false;
     forget_the_step();
     if (columns_)
@@ -651,14 +655,13 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to() {
             CVode(mem, goal_to_the_target(), solver_.y, &u_ret, one_step ? CV_ONE_STEP : CV_NORMAL);
         if (flag >= 0)
             refuse_a_clock_past_the_doubles(mem); // issue #1838
-        const char *const context = "while integrating to the next output point or stop";
-        retry_while_advancing(mem, target, solver_.y, &u_ret, flag, context, solver_.data,
-                              [this, context, from = u_now_]() mutable {
+        retry_while_advancing(mem, target, solver_.y, &u_ret, flag, while_integrating, solver_.data,
+                              [this, from = u_now_]() mutable {
                                   check_budget();
                                   sunrealtype end = 0.0;
                                   CVodeGetCurrentTime(solver_.mem, &end);
                                   if (too_short_for_long(from, end, solver_.max_steps))
-                                      refuse_a_stall(solver_.mem, context,
+                                      refuse_a_stall(solver_.mem, while_integrating,
                                                      std::to_string(too_short_) +
                                                          " steps in a row were too short to "
                                                          "move the time, or all of the state",
@@ -777,6 +780,18 @@ bool CvodeSimulator::Impl::CvodesIntegrator::too_short_for_long(double from, dou
     return too_short_ >= kTooShortInARow;
 }
 
+// Whether the clock has only crept for kCreepingSteps in a row, by the rounding of its steps, as
+// retry_while_advancing() asks of its batches (#2550). A run that takes its steps one at a time, as
+// one with a stop condition does, has no batches, and each step that is rounded up to the next
+// double sets standing_still back to 0.
+bool CvodeSimulator::Impl::CvodesIntegrator::crept_for_long(double end) {
+    if (++creep_.steps < kCreepingSteps / 10)
+        return false;
+    const bool crept = only_creeps(creep_.from, end, run_end().u, creep_.steps);
+    creep_ = Creep{end, 0, crept ? creep_.crept + creep_.steps : 0};
+    return creep_.crept >= kCreepingSteps;
+}
+
 SolverFailure CvodeSimulator::Impl::CvodesIntegrator::stalled(double t, long long steps) {
     return SolverFailure("CVODE stalled at t = " + std::to_string(t) +
                              ": step size collapsed below double precision (t + h == t) for " +
@@ -786,6 +801,11 @@ SolverFailure CvodeSimulator::Impl::CvodesIntegrator::stalled(double t, long lon
 
 void CvodeSimulator::Impl::CvodesIntegrator::count_a_step(bool moved, double end,
                                                           int &standing_still) {
+    if (crept_for_long(end))
+        refuse_a_stall(solver_.mem, while_integrating,
+                       std::to_string(creep_.crept) +
+                           " steps in a row advanced the internal time by their rounding alone",
+                       solver_.data);
     if (moved) {
         standing_still = 0;
         if (too_short_for_long(u_internal_, end, 1))

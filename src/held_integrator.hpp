@@ -223,6 +223,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // refused, and so are too many that are too short for the state to move, as `steps` from `from`
     // to `end` may be.
     bool too_short_for_long(double from, double end, int steps);
+    bool crept_for_long(double end);
     static SolverFailure stalled(double t, long long steps);
     void count_a_step(bool moved, double end, int &standing_still);
 
@@ -304,6 +305,12 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     unsigned soon_restarts_ = 0;
     // The steps in a row, up to the last, that were too short for the state to move.
     long long too_short_ = 0;
+    // The steps since the time `from`, and those in a row before it that only crept.
+    struct Creep {
+        double from = 0.0;
+        long steps = 0;
+        long crept = 0;
+    } creep_;
     // CVODES stopped at a root inside its last step, and has not been restarted.
     bool mid_step_ = false;
     std::optional<Root> pending_;
