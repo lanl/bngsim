@@ -259,18 +259,19 @@ inline ClampReading read_values(const double *v, std::size_t n) {
 // a hair below 0 (issue #1630).
 inline constexpr char kInfiniteAtItsValue = 8;
 
-inline bool put_back_candidate(double y, double out, double atol, char kept) {
-    return out == 0.0 && y < 0.0 && (y < -kPutBackAtols * atol || (kept & 1) != 0);
+inline bool put_back_candidate(double y, double out, double atol, char kept,
+                               double atols = kPutBackAtols) {
+    return out == 0.0 && y < 0.0 && (y < -atols * atol || (kept & 1) != 0);
 }
 
 // Every candidate in `out` put back at its value, but those marked needed
 // where `skip_needed`, each marked in `kept` (bit 2); how many.
 inline std::size_t put_back_all(const double *y, std::vector<double> &out,
                                 const std::vector<double> &atol, std::vector<char> &kept,
-                                bool skip_needed = false) {
+                                bool skip_needed = false, double atols = kPutBackAtols) {
     std::size_t moved = 0;
     for (std::size_t i = 0; i < out.size(); ++i) {
-        if (put_back_candidate(y[i], out[i], atol[i], kept[i]) &&
+        if (put_back_candidate(y[i], out[i], atol[i], kept[i], atols) &&
             !(skip_needed && (kept[i] & 4) != 0)) {
             out[i] = y[i];
             kept[i] = static_cast<char>(kept[i] | 2);
@@ -343,7 +344,10 @@ inline void restore_where_finite(const double *y, std::vector<double> &out,
 // first: a law that needs one slot at its value and another at 0, as
 // k*P^1.5*log(-V) does with V at -61, is 0 * -inf read with both at 0. The
 // band follows only a NaN where `band_after_infinite` is false: the run test
-// refuses an infinity the clamp leaves, as it did before (ss_eval_rhs). True
+// refuses an infinity the clamp leaves, as it did before (ss_eval_rhs). For it
+// the candidates put back first are those more than kClampNoiseAtols below 0:
+// S^P, infinite with S at 0, is a NaN at S = -1e-20, and the band after that
+// one read the infinity away (issue #1630). True
 // where a reading is finite, with `out` the state read and `read_at` left
 // there; false otherwise, and the caller reads as before.
 template <class ReadAt>
@@ -374,7 +378,8 @@ inline bool read_narrowed_into(const std::vector<char> &mask, const SlotsReadByR
     if (atol.size() != n)
         return false;
     clamp_read_nonneg_into(mask, rows, bad_row, y, out, read, spare);
-    if (put_back_all(y, out, atol, kept) == 0)
+    if (put_back_all(y, out, atol, kept, /*skip_needed=*/false,
+                     band_after_infinite ? kPutBackAtols : kClampNoiseAtols) == 0)
         return false;
     const bool finite = finite_at();
     settle_put_back(out, kept, finite);
