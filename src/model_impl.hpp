@@ -551,6 +551,7 @@ struct NetworkModel::Impl {
         std::once_flag groups_once;
         std::vector<NetworkModel::RateReads> rates;
         std::vector<NetworkModel::GroupReads> groups;
+        std::atomic<bool> rates_declined{false}; // ssa_rates_declined() (issue #2371)
     };
     std::shared_ptr<SsaReadsSlot> ssa_reads = std::make_shared<SsaReadsSlot>();
     std::uint64_t read_walk_count = 0; // the walks this instance made into a slot

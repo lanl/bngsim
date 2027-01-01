@@ -3573,6 +3573,10 @@ NetworkModel::SsaPropensityPlan NetworkModel::ssa_propensity_plan() const {
     return out;
 }
 
+bool NetworkModel::ssa_rates_declined() const { return impl_->ssa_reads->rates_declined; }
+
+void NetworkModel::note_ssa_rates_declined() const { impl_->ssa_reads->rates_declined = true; }
+
 bool NetworkModel::state_reads_clock() const {
     if (rate_laws_read_clock())
         return true;

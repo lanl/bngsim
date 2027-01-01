@@ -432,6 +432,51 @@ def test_an_edit_to_the_kernel_writer_moves_its_key(monkeypatch):
     assert before != after
 
 
+@pytest.mark.parametrize("known", [False, True], ids=["new", "loaded_again"])
+def test_a_declined_model_and_its_clones_are_not_keyed_again(known, monkeypatch):
+    """Once the writer declined a model, neither it nor a clone is keyed to be
+    told so again: the key took longer to make than the rest of the constructor
+    (issue #2371). That holds for one loaded again, whose key finds the decline."""
+    text = "species X = 0; f := 1 + sin(time); J1: => X; 2*f; J2: X => ; 0.1*X;"
+    monkeypatch.setattr(_codegen, "_SSA_RATE_DECLINED", set())
+    keyed = []
+    real = _codegen._ssa_rate_key
+    monkeypatch.setattr(_codegen, "_ssa_rate_key", lambda core: keyed.append(1) or real(core))
+    if known:
+        bngsim.Simulator(bngsim.Model.from_antimony_string(text), method="ssa")
+        keyed.clear()
+    model = bngsim.Model.from_antimony_string(text)
+    for m in (model, model, model.clone()):
+        assert bngsim.Simulator(m, method="ssa")._ssa_propensity_lib == ""
+        assert keyed == [1]
+
+
+def test_a_decline_is_forgotten_when_a_function_body_is_replaced():
+    """The decline is of the definitions: a model given a body the writer has C
+    for is compiled, and a clone made before keeps its own (issue #2371)."""
+    model = bngsim.Model.from_antimony_string(
+        "species X = 0; f := 1 + sin(time); J1: => X; 2*f; J2: X => ; 0.1*X;"
+    )
+    bngsim.Simulator(model, method="ssa")
+    clone = model.clone()
+    assert model._core.ssa_rates_declined and clone._core.ssa_rates_declined
+    assert model._core.set_function_eval_expression("f", "1.5")
+    assert not model._core.ssa_rates_declined
+    assert clone._core.ssa_rates_declined
+
+
+def test_the_kernels_key_reads_no_jacobian():
+    """Deriving the model's Jacobian leaves the key, and so the library, as it
+    was: the kernel reads none of it (issue #2371)."""
+    model = bngsim.Model.from_antimony_string(MODELS["chain"][0])
+    core = model._core
+    before, full = _codegen._ssa_rate_key(core), core.codegen_key_stream()
+    model.prepare_analytical_jacobian()
+    assert core.codegen_key_stream() != full
+    assert before is not None and _codegen._ssa_rate_key(core) == before
+    assert core.codegen_key_stream().startswith(core.codegen_data_key_stream())
+
+
 def _few_functions(n: int):
     """A reversible chain of n species by mass action, and one synthesis whose
     law reads a function of the chain's last species."""
