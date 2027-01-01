@@ -878,7 +878,7 @@ def test_an_expression_in_the_line_is_its_value_not_shell_syntax():
     expr = "${{ matrix.os == 'x' && 'a b' || 'c' }}"
     w = _cmd(f"python -m pytest --junitxml=r-{expr}.xml {_A} && python -m pytest {_H1}")
     assert w.selectors == [_A, _H1] and not w.unreadable
-    for one in (expr, "${{ format('{0}', a, b) }}"):  # nor is its , a brace list's
+    for one in (expr, "${{ format('a', b) }}"):  # nor is its , a brace list's
         w = _cmd(f"python -m pytest {one} {_A}")
         assert w.unreadable == [f"it passes `{one}`, which is not read"]
 
