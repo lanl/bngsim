@@ -181,11 +181,11 @@ CHAIN_SBML = (
 )
 
 
-def _chain_check(tmp_path, monkeypatch, broken=None):
+def _chain_check(tmp_path, monkeypatch, broken=None, sbml=CHAIN_SBML):
     """The check on the chain, with bngsim's converged run passed through
     *broken* (names, trajectory) -> (names, trajectory)."""
     check = _check(tmp_path, monkeypatch)
-    (tmp_path / "models" / "DECAY" / "decay.xml").write_text(CHAIN_SBML)
+    (tmp_path / "models" / "DECAY" / "decay.xml").write_text(sbml)
     if broken is not None:
         real = check._bngsim_final
 
@@ -231,7 +231,7 @@ def test_two_species_swapped_disagree(tmp_path, monkeypatch):
 
 
 def test_a_small_species_off_by_ten_percent_disagrees(tmp_path, monkeypatch):
-    """D near 1e-8, well above what the reference resolves (1e-12)."""
+    """D near 1e-8, above the floor of what the reference resolves (1e-9)."""
 
     def small(names, x):
         x[:, _col(names, "D")] *= 1.1
@@ -239,6 +239,24 @@ def test_a_small_species_off_by_ten_percent_disagrees(tmp_path, monkeypatch):
 
     row = _chain_check(tmp_path, monkeypatch, small)
     assert row["agree"] is False
+
+
+@pytest.mark.parametrize("start", [1e-11, 3e-10, 3e-9])
+def test_noise_at_the_references_own_tolerance_is_no_disagreement(tmp_path, monkeypatch, start):
+    """Issue #1811: on Smith2013 a 2e-15 difference in a value of 1e-12 failed
+    bngsim. Two runs at atol 1e-15 are no closer than several times that, so an
+    offset of 20 times it in D passes at every size of D."""
+
+    def noise(names, x):
+        x[:, _col(names, "D")] += 2e-14
+        return names, x
+
+    sbml = CHAIN_SBML.replace('initialConcentration="1e-08"', f'initialConcentration="{start}"')
+    assert sbml != CHAIN_SBML
+    row = _chain_check(tmp_path, monkeypatch, noise, sbml)
+    assert row["agree"] is True
+    # D is left out where the reference does not resolve it, and only there.
+    assert row["bngsim_vs_reference_converged"]["compared"] == (4 if start > 1e-9 else 3)
 
 
 def test_a_species_off_mid_run_disagrees(tmp_path, monkeypatch):
