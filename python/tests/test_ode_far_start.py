@@ -219,7 +219,7 @@ def test_a_run_nearer_0_keeps_the_clock_it_had(tmp_path, t0):
     # whose end is within 2^20 of 0, and one across 0.
     msg = _failure(_blowup_sim(tmp_path), t0)
     assert NOTE not in msg, msg
-    said = re.search(r"non-finite value at t=([-+.\de]+)", msg)
+    said = re.search(r"non-finite value at t=([-+.\de]*\d)", msg)
     # Where CVODE gives up is a step short of the pole, as it prints it, to 6 digits.
     assert said and float(said[1]) == pytest.approx(t0 + math.pi / 2, rel=5e-6, abs=5e-6), msg
 
