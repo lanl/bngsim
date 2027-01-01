@@ -281,15 +281,16 @@ def test_a_step_of_a_quarter_of_what_is_left_is_read(tmp_path, law, period, peri
 def test_a_step_whose_end_reads_one_to_ten_times_stays_right_at_its_cost(tmp_path):
     """Issue #1192's cost case: a narrow pulse and a late rise, with rows. Its
     look's stops are all in steps whose ends read as passing, so it costs what
-    main's does: 947 steps where they were measured, with room for a
-    platform's rounding."""
+    the run does without them: 984 steps where they were measured, with room for
+    a platform's rounding. (947 before #1836. The count follows where the first
+    step of a period falls: 963 to 1026 over pulses 0.001 to either side.)"""
     law = "0.826*exp(-((mod(time(), 1) - 0.478)/0.027)^2) + 0.0055*mod(time(), 1)^40"
     a_period = _quadrature(
         lambda u: 0.826 * np.exp(-(((u - 0.478) / 0.027) ** 2)) + 0.0055 * u**40, 0.0, 1.0
     )
     x, stats = _gain(_model(tmp_path, law), 0.0, 5.0, n_points=21)
     assert x == pytest.approx(5 * a_period, rel=1e-4)
-    assert stats["n_steps"] <= 1.02 * 947
+    assert stats["n_steps"] <= 1.02 * 984
 
 
 @pytest.mark.parametrize(
