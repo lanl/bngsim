@@ -207,6 +207,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::reinit(double t, double u) {
         columns_->reinit(t);
     t_restart_ = t;
     stepped_ = false;
+    ++restarts_;
 }
 
 // reinit(), with every time that is kept on the solver's clock put on the new one, and the watch
@@ -592,12 +593,27 @@ void CvodeSimulator::Impl::CvodesIntegrator::refuse_an_output_outside_the_step(d
     throw std::runtime_error(msg.str());
 }
 
-// target(), but for the first step after a restart, which CVODES sizes for the time it is given.
-double CvodeSimulator::Impl::CvodesIntegrator::goal_of_a_step() {
+// horizon(), which CVODES sizes its first step for (held_first_step_target). Where its clock has
+// started again at 0, its guess of that step follows the distance to the last bit, and every step
+// after it follows the guess. Moving a switch time a little would then change the error of the
+// whole run, and the difference of two runs would be the difference of their errors (1e-2 of it
+// at the default tolerances, for 1e-6). So for that one step it is the power of two below, less a
+// few sixteenths that change from one restart to the next. With the same step at each, a switch
+// that chatters at a state near 0 can come back to the same state each time and never get on
+// (S' = 0.1 - E*S^0.12/(K + S^0.12) while S > 0). A later step is not given less than the stop:
+// CVODES would go past that.
+double CvodeSimulator::Impl::CvodesIntegrator::goal_to_the_horizon() {
+    double goal = horizon().u;
     if (first_since_a_restart())
-        return held_first_step_target(solver_.mem, impl_.model, solver_.y, target().u, horizon().u,
-                                      solver_.rtol, solver_.atol, solver_.atol_v,
-                                      solver_.data.clock);
+        goal = std::ldexp(1.0 - 0x1p-4 * static_cast<double>(restarts_ % 8), std::ilogb(goal));
+    return held_first_step_target(solver_.mem, impl_.model, solver_.y, target().u, goal,
+                                  solver_.rtol, solver_.atol, solver_.atol_v, solver_.data.clock);
+}
+
+// target(), but for the first step after a restart.
+double CvodeSimulator::Impl::CvodesIntegrator::goal_to_the_target() {
+    if (first_since_a_restart())
+        return goal_to_the_horizon();
     refuse_a_restart_too_far(solver_.mem, impl_.model, solver_.y, target().u, solver_.rtol,
                              solver_.atol, solver_.atol_v, solver_.data.clock);
     return target().u;
@@ -622,7 +638,7 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to() {
         const double u_before = u_now_;
         sunrealtype u_ret = 0.0;
         int flag =
-            CVode(mem, goal_of_a_step(), solver_.y, &u_ret, one_step ? CV_ONE_STEP : CV_NORMAL);
+            CVode(mem, goal_to_the_target(), solver_.y, &u_ret, one_step ? CV_ONE_STEP : CV_NORMAL);
         if (flag >= 0)
             refuse_a_clock_past_the_doubles(mem); // issue #1838
         const char *const context = "while integrating to the next output point or stop";
@@ -774,7 +790,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::count_a_step(bool moved, double end
 void CvodeSimulator::Impl::CvodesIntegrator::take_watched_step(int &standing_still) {
     void *mem = solver_.mem;
     sunrealtype u_ret = 0.0;
-    const int flag = CVode(mem, goal_of_a_step(), solver_.y, &u_ret, CV_ONE_STEP);
+    const int flag = CVode(mem, goal_to_the_target(), solver_.y, &u_ret, CV_ONE_STEP);
     if (flag >= 0)
         refuse_a_clock_past_the_doubles(mem); // issue #1838
     if (flag < 0)
@@ -918,11 +934,8 @@ CvodeSimulator::Impl::CvodesIntegrator::take_step(bool ladder, int &standing_sti
     check_budget();
     if (columns_)
         columns_->skip_rungs_to(time_of(u_internal_));
-    const double first_tout =
-        held_first_step_target(mem, impl_.model, solver_.y, target().u, horizon().u, solver_.rtol,
-                               solver_.atol, solver_.atol_v, solver_.data.clock);
     sunrealtype u_ret = 0.0;
-    const int flag = CVode(mem, first_tout, solver_.y, &u_ret, CV_ONE_STEP);
+    const int flag = CVode(mem, goal_to_the_horizon(), solver_.y, &u_ret, CV_ONE_STEP);
     if (flag >= 0)
         refuse_a_clock_past_the_doubles(mem); // issue #1838
     if (flag < 0)

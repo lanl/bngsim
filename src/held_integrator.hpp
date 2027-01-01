@@ -143,8 +143,10 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
         return last.u < target().u ? target() : last;
     }
     bool first_since_a_restart() const { return !stepped_ && solver_.data.clock.moved(); }
-    // What CVODES is given for its next step where no root is looked for.
-    double goal_of_a_step();
+    // The time CVODES is given to go to for its next step: the first where roots are looked for,
+    // the other where none are.
+    double goal_to_the_horizon();
+    double goal_to_the_target();
     // Whether `u`, on CVODES' last step, comes after target().
     bool past_the_target(double u) const {
         return u > target().u || time_of(u) > time_of(target());
@@ -298,6 +300,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     Goal stop_;
     // A step has been taken since the last restart.
     bool stepped_ = false;
+    unsigned restarts_ = 0;
     // The steps in a row, up to the last, that were too short for the state to move.
     long long too_short_ = 0;
     // CVODES stopped at a root inside its last step, and has not been restarted.

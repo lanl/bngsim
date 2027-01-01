@@ -677,7 +677,9 @@ first restart, so a run with none takes the steps it took before.
   of two runs was the difference of their errors: 1e-4 to 1e-2 off at the default
   tolerances, for 1e-6. So for the first step after a restart CVODES is given the distance
   to the next stop, or to the run's end, rounded down to a power of two
-  (`held_first_step_target` in `src/held_roots.cpp`), and never that to a row (G6).
+  (`CvodesIntegrator::goal_to_the_horizon`), and never that to a row (G6). It is less a
+  few sixteenths, other ones after each restart: with the same first step each time, a
+  switch that chatters at a state near 0 can come back to the same state for ever.
 - Near 0 the solver's clock tells the shortest step from none, but the state may not:
   0.5 + 5e-17 is 0.5. Where a rate is as steep as `(X - 0.5)^(-0.5)` is a few doubles
   past 0.5, the solver takes such steps for ever, with X where it was and the rate as
