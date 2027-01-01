@@ -752,12 +752,8 @@ bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
     // Beside a species far faster than the one that crosses, or soon after 0, the state moves by no
     // more than a few doubles over any of those, or by none. Over 256 times as long it may move by
     // enough.
-    if (!opens && (too_close || !is_the_integrators())) {
-        const std::optional<Powers> before = powers;
+    if (!opens && (too_close || !is_the_integrators()))
         look_over(256.0 * windows.back());
-        if (!opens && before)
-            powers.emplace(*before);
-    }
     if (is_the_integrators())
         return true;
     if (!all_finite(fs))

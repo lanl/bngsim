@@ -920,24 +920,23 @@ again. So the restart is given the state at the end of one of those looks
 (`Integrator::set_first_steps`), and goes on from there.
 
 How close a look can be depends on what the flow reads. One that grows as the time does
-is read no closer than the doubles of the time allow, which are the further apart the
+can be read no closer than the doubles of the time allow, which are the further apart the
 later it is. One of the state, such as `log(X - Xth)` where X comes to Xth, has nothing
-to do with how late it is. So the flows are first read a little later at the same state
-(`by_time`): where that gives one of them a value, the looks are a share of the time, and
-otherwise of what is left of the run alone (#1836).
+to do with how late it is. So the looks are a share of what is left of the run alone, and
+the first that gives no value ends them (#1836).
 
 - Where every entry tends to a number, that is the longest look of at most 2^-18 of
   what is left of the run, since close by a flow that is the difference of two is lost
   in their rounding. Its state and its columns must agree with the same stretch taken
   in two steps to 1e-10, or a closer look is taken.
-- Where an entry grows, six looks of their own are read, the first at 2^-28 of the time
-  or less (from t = 0, or for a flow of the state, of 2^-12 of what is left of the run).
-  For a flow of the state the last of them can be too close to tell from the surface,
-  and then the first is moved out sixteenfold until all six have a value. Such a rate is
-  a sum of powers of the time since the instant, `u^(b-1)`, `u^(2b-1)` and so on for a
-  drug whose shape is b, and each falls from look to look by a factor of its own. So the
-  looks alone say what it has added up to (`added_up`), and how closely. Where that is
-  not close enough the run is refused by name: the amounts at a shape under about 0.1,
+- Where an entry grows, six looks of their own are read, the first at 2^-40 of what is
+  left of the run. The last of them can be too close to tell from the instant, and then
+  the first is moved out sixteenfold until all six have a value and agree, up to 2^-28
+  of the time. Such a rate is a sum of powers of the time since the instant, `u^(b-1)`,
+  `u^(2b-1)` and so on for a drug whose shape is b, and each falls from look to look by a
+  factor of its own. So the looks alone say what it has added up to (`added_up`), and how
+  closely. Where that is not close enough the run is refused by name: the amounts at a
+  shape under about 0.1,
   and the columns at one under 0.2 to 0.3.
 
 No root is looked for within that step. So of the looks there are, the longest is taken
@@ -976,7 +975,11 @@ gets none. The window has to be short beside the time the state takes to move, a
 so short that the power is lost in the rounding of the state. That time is the fastest
 species' own, or a longer one where the fastest has all but decayed. So windows are
 tried from 2^-16 of the fastest species' time scale up, 256 times longer each, and the
-first whose two results agree is taken (`longest_windows`, #1836). The crossing is
+first whose two results agree is taken (`longest_windows`, #1836). One 256 times longer
+still is tried where the power grows and none of those will do, or where the state moves
+by next to nothing over them. A read that rounds the state back onto the surface can
+have the value of the other side, so it is left out with those closer
+(`drop_those_on_the_surface`). The crossing is
 located a rounding error past the surface. Where the columns jump, the jump is read there
 and has that stretch of the integral in it, so the window leaves it out. Where the flows
 only bend there is no jump, and the window takes it in (`bend`). Where no window's two

@@ -204,6 +204,22 @@ def test_an_unbounded_slope_beside_a_far_faster_species(law, of, fast, too_slow)
                 _run(_model(made, on=on, v=v), [0.0, *(on + u)], 1e-8, ["Xth"])
 
 
+@pytest.mark.parametrize("fast", [0.0, 1e4])
+@pytest.mark.parametrize("on", [2.1, 2.0**30])
+def test_a_slope_that_turns_close_to_the_threshold(on, fast):
+    # Close enough to the threshold the first power is the steeper, and its slope is of the other
+    # sign. That turn is not X rounded back onto the threshold, where the slope is 0 again.
+    made = (
+        "species X = 0.4; X' = piecewise(0.5, time >= on, 0); species Z = 0; on = 1; Xth = 0.5;\n"
+        f"species A = 1; A' = -{fast}*A;\n"
+        "R2: -> Z; piecewise(1e-5*(X-Xth)^0.2 - (X-Xth)^0.9, X > Xth, 0);"
+    )
+    u = np.array([0.5, 1.0, 3.0])
+    res = _run(_model(made, on=on), [0.0, *(on + u)], 1e-8, ["Xth"])
+    gone = 0.4 + 0.5 * ((on + u) - on) - 0.5
+    assert _column(res, "Z") == pytest.approx(-(1e-5 * gone**0.2 - gone**0.9) / 0.5, rel=1e-5)
+
+
 @pytest.mark.parametrize("jacobian", ["auto", "fd"])
 def test_a_late_slide_is_read_at_the_runs_time(jacobian):
     # X comes to 1 and is held there, pushed up by 3 and down by 1, so that a quarter of the time

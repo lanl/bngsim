@@ -28,14 +28,14 @@ constexpr double kSameLater = 1e-11;
 constexpr double kRounding = 1e-13;
 
 // The looks: the first at this share of what is left of the run or less, and each at a sixteenth of
-// the one before, down to the last of these, a share of the time or of what is left, the larger,
-// and on past it, to that share of it again, for a flow that does not tend to a number yet.
+// the one before, down to the last of these, a share of what is left too, and on past it, to that
+// share of it again, for a flow that does not tend to a number yet.
 constexpr double kFirstLook = 0x1p-12;
 constexpr double kCloser = 0.0625;
 constexpr double kLeastLook = 0x1p-40;
-// The longest first step, of what is left of the run. Where a flow grows it is as long as this part
-// of the time, or of kFirstLook of what is left: the solver goes on from there in steps that round
-// the time past the instant.
+// The longest first step, of what is left of the run. Where a flow grows it is this part of
+// kFirstLook of what is left, and longer where the looks it is worked out from are too close to
+// tell from the instant, up to this part of the time.
 constexpr double kLongestStep = 0x1p-18;
 constexpr double kStepOfTime = 0x1p-28;
 
@@ -305,17 +305,6 @@ bool follows(Integrator &integ, double t, const FirstStep &one, const FirstStep 
     return true;
 }
 
-// Whether one of `entries` has a value at the state `x` at `later`, past the instant: then it is
-// the time that takes it from there.
-bool by_time(Integrator &integ, double later, const double *x, const double *s,
-             const std::vector<Entry> &entries, std::vector<double> f, std::vector<double> fs) {
-    const bool cols = !fs.empty();
-    integ.flows(later, x, f.data(), cols ? s : nullptr, cols ? fs.data() : nullptr);
-    return std::any_of(entries.begin(), entries.end(), [&](const Entry &e) {
-        return std::isfinite((e.of_a_column ? fs : f)[e.at]);
-    });
-}
-
 // Puts what each of `growing` has added up to in the ends of `steps`. A rate can hang on that
 // itself, as on the drug still to be released, so it is taken again until it stays the same.
 // Whether all are known closely enough.
@@ -484,12 +473,7 @@ std::vector<FirstStep> read_first_flows(Integrator &integ, double t, double span
     };
     // Each a power of two, so that the time past `t` is exact and so is the ratio of two looks.
     double h = std::exp2(std::floor(std::log2(kFirstLook * span)));
-    // A look has to be told from the instant: by the time, where that is what takes an entry from
-    // there, whose doubles are the further apart the later it is, and else by the state.
-    const double late = by_time(integ, t + h, x, s, entries, f, cols ? *fs : std::vector<double>())
-                            ? std::fabs(t)
-                            : 0.0;
-    const double least = kLeastLook * std::max(late, span);
+    const double least = kLeastLook * span;
     const double shortest = kLeastLook * least;
     const auto all_tend = [&] {
         return std::all_of(entries.begin(), entries.end(), [](const Entry &e) { return e.tends; });
@@ -535,13 +519,10 @@ std::vector<FirstStep> read_first_flows(Integrator &integ, double t, double span
         steps.erase(steps.begin(), steps.begin() + static_cast<std::ptrdiff_t>(best));
         return steps;
     }
-    // Looks of their own, the first of them no further off than it takes to tell the last from the
-    // instant. How far that is for the state shows by trying, and the time's is far enough.
-    const auto at_most = [&](double scale) {
-        return std::min(longest, kStepOfTime * std::max(scale, kFirstLook * span));
-    };
-    const double furthest = at_most(std::fabs(t));
-    h = at_most(late);
+    // Looks of their own. How far off the first has to be, for the last to be told from the
+    // instant, shows by trying. By the time's doubles it is far enough at `furthest`.
+    h = kStepOfTime * kFirstLook * span;
+    const double furthest = std::min(longest, std::max(h, kStepOfTime * std::fabs(t)));
     for (;; h = std::min(furthest, h / kCloser)) {
         steps.clear();
         double one = std::exp2(std::floor(std::log2(h)));
