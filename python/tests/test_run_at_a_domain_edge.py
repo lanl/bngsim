@@ -64,8 +64,15 @@ def test_it_is_refused_soon_after_a_switch(at, params):
 
 @pytest.mark.parametrize(
     "more",
-    ["", " E: at (A > 3): C = 0;", " species W = 0; J3: -> W; piecewise(1, time > 0.1, 0);"],
-    ids=["alone", "an event that never fires", "after a switch"],
+    [
+        "",
+        " E: at (A > 3): C = 0;",
+        " species W = 0; J3: -> W; piecewise(1, time > 0.1, 0);",
+        " species W = 0; J3: -> W; piecewise(1, time > 0.9, 0);",
+        " species W = 0; J3: -> W; piecewise(1, A > 0.9999, 0);",
+        " species W = 0; E: at (time > 0.9): W = 1;",
+    ],
+    ids=["alone", "idle event", "switch", "late switch", "late state switch", "late event"],
 )
 @pytest.mark.parametrize("rtol, atol", [(1e-4, 1e-6), (1e-8, 1e-8)])
 def test_it_is_refused_with_a_stop_condition(rtol, atol, more):

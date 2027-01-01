@@ -783,11 +783,13 @@ bool CvodeSimulator::Impl::CvodesIntegrator::too_short_for_long(double from, dou
 // Whether the clock has only crept for kCreepingSteps in a row, by the rounding of its steps, as
 // retry_while_advancing() asks of its batches (#2550). A run that takes its steps one at a time, as
 // one with a stop condition does, has no batches, and each step that is rounded up to the next
-// double sets standing_still back to 0.
+// double sets standing_still, or too_short_, back to 0. The rounding is that of the run's time,
+// which the solver's own is finer than after a restart.
 bool CvodeSimulator::Impl::CvodesIntegrator::crept_for_long(double end) {
     if (++creep_.steps < kCreepingSteps / 10)
         return false;
-    const bool crept = only_creeps(creep_.from, end, run_end().u, creep_.steps);
+    const double each = (end - creep_.from) / static_cast<double>(creep_.steps);
+    const bool crept = only_creeps(each, time_of(end), run_end().u - end);
     creep_ = Creep{end, 0, crept ? creep_.crept + creep_.steps : 0};
     return creep_.crept >= kCreepingSteps;
 }

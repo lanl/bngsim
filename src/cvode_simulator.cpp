@@ -491,15 +491,12 @@ void refuse_a_stall(void *cvode_mem, const char *context, const std::string &wha
 // is.
 constexpr double kStepsNeverTaken = 1e10;
 
-// Whether `steps` steps that took the clock from `from` to `to` only crept by its rounding, with
-// `target` out of reach at that rate.
-bool only_creeps(double from, double to, double target, long steps) {
-    if (steps <= 0)
-        return false;
-    const double each = (to - from) / static_cast<double>(steps);
+// Whether steps that were `each` long on average, up to the time `at`, only crept by its rounding,
+// with what is `left` to go out of reach at that rate.
+bool only_creeps(double each, double at, double left) {
     const double spacing =
-        std::nextafter(std::abs(to), std::numeric_limits<double>::infinity()) - std::abs(to);
-    return each < spacing && target - to > kStepsNeverTaken * each;
+        std::nextafter(std::abs(at), std::numeric_limits<double>::infinity()) - std::abs(at);
+    return each < spacing && left > kStepsNeverTaken * each;
 }
 
 void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, sunrealtype *t_ret,
@@ -551,8 +548,9 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
         const double advance = static_cast<double>(t_after - window_from);
         const long steps = taken - window_first_step;
         crept =
-            judged && only_creeps(static_cast<double>(window_from), static_cast<double>(t_after),
-                                  static_cast<double>(t_target), steps)
+            judged && steps > 0 &&
+                    only_creeps(advance / static_cast<double>(steps), static_cast<double>(t_after),
+                                static_cast<double>(t_target - t_after))
                 ? crept + steps
                 : 0;
         const bool stalled = judged && (!(t_after > window_from) || crept >= kCreepingSteps);
