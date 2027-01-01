@@ -254,6 +254,31 @@ def test_a_law_that_ends_is_still_refused():
         )
 
 
+@pytest.mark.parametrize(
+    "h, k, s0, kin, kq, t_end, rtol, atol",
+    [
+        (0.097, 6.8399, 2.83088, 2.0741e-4, 1.0, 100.0, 1e-6, 1e-9),
+        (0.268, 9.4415, 1.36e-3, 4.73e-6, 0.05, 1000.0, 1e-8, 1e-8),
+        (0.134, 3.375, 0.02409, 1.1029e-4, 1.0, 1000.0, 1e-6, 1e-9),
+        (0.106, 0.1019, 0.49531, 2.23e-6, 0.05, 100.0, 1e-8, 1e-10),
+    ],
+)
+def test_a_pool_fed_slowly_is_rescued_above_zero(h, k, s0, kin, kq, t_end, rtol, atol):
+    """S' = kin - k S^h, balanced at (kin/k)^(1/h). The solve that fails there has every component
+    above 0. With the rescue kept to one that runs out, CVODES gave up on each of these."""
+    model = bngsim.Model.from_antimony_string(
+        f"model m\n species S = {s0}, P = 0, Q = 0; J0: -> S; {kin};"
+        f" J1: S -> P; {k}*S^{h}; J2: P -> Q; {kq}*P;\nend"
+    )
+    result = bngsim.Simulator(model, "ode", codegen=False).run(
+        (0.0, t_end), 11, rtol=rtol, atol=atol, timeout=30
+    )
+    s, p, q = np.asarray(result.species)[-1]
+    allowed = 100 * (rtol + atol)
+    assert s == pytest.approx((kin / k) ** (1 / h), abs=allowed)
+    assert s + p + q == pytest.approx(s0 + kin * t_end, abs=allowed)
+
+
 # --- beside other species -----------------------------------------------------
 # What random models of two and three species found: each of these returned a number that was
 # wrong, with no error, on an earlier form of the guard.
