@@ -436,6 +436,13 @@ static std::string sensitivity_restart_hint(double t_now, const CvodeUserData &d
 // retry while t moves and raise a diagnosable error the moment it does not,
 // naming the t and h CVODE wedged at.
 //
+// A clock can creep without any step that moves it (issue #2550): of steps of
+// 3e-17 at t = 1, one in some thirteen is rounded up to the next double, and a
+// batch of 2,000 moved the time by 3e-14, with the state where it was. Such a
+// batch is a stall as well where its steps were, on average, shorter than the
+// spacing of the doubles at t and the target is more than kStepsNeverTaken of
+// them away. Nearer than that, as at the end of a run on a far clock, it goes on.
+//
 // A collapsed step is also what a nan in the right-hand side looks like from
 // out here, so the message ends with whatever non-finite witness this run left
 // (GH #336) — the discontinuity story below is the common cause, not the only
@@ -446,6 +453,19 @@ static std::string sensitivity_restart_hint(double t_now, const CvodeUserData &d
 // with the time the batch started at. If it answers true the caller has dealt
 // with the stall itself (issue #928) and the retry ends, the flag left as it
 // is.
+constexpr double kStepsNeverTaken = 1e10;
+
+// Whether `steps` steps that took the clock from `from` to `to` only crept by its rounding, with
+// `target` out of reach at that rate.
+static bool only_creeps(double from, double to, double target, long steps) {
+    if (steps <= 0)
+        return false;
+    const double each = (to - from) / static_cast<double>(steps);
+    const double spacing =
+        std::nextafter(std::abs(to), std::numeric_limits<double>::infinity()) - std::abs(to);
+    return each < spacing && target - to > kStepsNeverTaken * each;
+}
+
 void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, sunrealtype *t_ret,
                            int &flag, const char *context, CvodeUserData &data,
                            const std::function<void()> &check_budget,
@@ -462,6 +482,7 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
     // was not finite. With `window_steps` at 0 every batch is a window.
     long window = 0;
     sunrealtype window_from = 0.0;
+    long window_first_step = 0;
     while (flag == CV_TOO_MUCH_WORK) {
         if (check_budget)
             check_budget();
@@ -470,6 +491,7 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
         CVodeGetCurrentTime(cvode_mem, &t_before);
         if (window_steps <= 0) {
             window_from = t_before;
+            CVodeGetNumSteps(cvode_mem, &window_first_step);
         }
 
         flag = CVode(cvode_mem, t_target, y, t_ret, CV_NORMAL);
@@ -482,10 +504,13 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
 
         sunrealtype t_after = 0.0;
         CVodeGetCurrentTime(cvode_mem, &t_after);
-        bool stalled = !(t_after > window_from);
+        long taken = 0;
+        CVodeGetNumSteps(cvode_mem, &taken);
+        const double advance = static_cast<double>(t_after - window_from);
+        bool stalled = !(t_after > window_from) ||
+                       only_creeps(static_cast<double>(window_from), static_cast<double>(t_after),
+                                   static_cast<double>(t_target), taken - window_first_step);
         if (window_steps > 0) {
-            long taken = 0;
-            CVodeGetNumSteps(cvode_mem, &taken);
             const long now_in = (taken - steps_at_first) / window_steps;
             if (now_in == window) {
                 continue; // inside a window
@@ -493,6 +518,7 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
             stalled = stalled && window >= 1;
             window = now_in;
             window_from = t_after;
+            window_first_step = taken;
         }
         if (!stalled) {
             continue; // still climbing, however slowly — keep going
@@ -500,12 +526,16 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
 
         sunrealtype h_now = 0.0;
         CVodeGetCurrentStep(cvode_mem, &h_now);
-        long n_steps = 0;
-        CVodeGetNumSteps(cvode_mem, &n_steps);
+        const long n_steps = taken;
         std::ostringstream msg;
         msg << "CVODE made no progress " << context << ": an entire max_steps batch advanced the "
-            << "internal time not at all, at t=" << std::setprecision(17) << t_after
-            << " with step size h=" << h_now << " (after " << n_steps << " steps). Retrying "
+            << "internal time ";
+        if (advance > 0.0)
+            msg << "by " << std::setprecision(3) << advance << ", the rounding of its steps";
+        else
+            msg << "not at all";
+        msg << ", at t=" << std::setprecision(17) << t_after << " with step size h=" << h_now
+            << " (after " << n_steps << " steps). Retrying "
             << "cannot help — the step size has collapsed, typically at a discontinuity such as "
             << "an if(t >= sigma) rate jump, where t + h == t. A crossing at a time bngsim can "
             << "resolve is stopped on exactly, so what is left here is one it "
