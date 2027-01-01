@@ -41,8 +41,12 @@ import bngsim
 model = bngsim.Model.from_net(sys.argv[1])
 names = [p for p in model.param_names if p.startswith("k")]
 sim = bngsim.Simulator(model, method="ode", sensitivity_params=names)
-unit = 1 if sys.platform == "darwin" else 1024
-peak = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit
+def peak():
+    # Linux carries ru_maxrss over from the process that started this one.
+    if sys.platform == "linux":
+        with open("/proc/self/status") as f:
+            return 1024 * next(int(x.split()[1]) for x in f if x.startswith("VmHWM"))
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 sim.run(t_span=(0, 20), n_points=3, record=sys.argv[2])
 before = peak()
 res = sim.run(
