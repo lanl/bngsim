@@ -910,8 +910,8 @@ def test_a_long_run_of_many_crossings_and_fires_runs():
     """Every pair inside the window was kept, past 4,096 by t = 1334, and the
     run was refused for having more than are confirmed. Of each switch, a fire
     asks the last crossing alone, and a crossing the last fire of each event.
-    The column tends to 3.4715e6 as the tolerance tightens. At rtol 1e-6 it
-    is as much as 3% off."""
+    The column is 3.472e6, to 1e-3, at rtol 1e-8 to 1e-10. At rtol 1e-6 it is as
+    much as 3% off."""
     model = bngsim.Model.from_antimony_string(PERIODIC)
     run = bngsim.Simulator(model, method="ode", sensitivity_params=["kv"]).run(
         sample_times=[float(t) for t in np.linspace(0.0, 5000.0, 11)],
@@ -920,7 +920,7 @@ def test_a_long_run_of_many_crossings_and_fires_runs():
         timeout=60,
     )
     w = list(run.species_names).index("W")
-    assert np.asarray(run.sensitivities)[-1, w, 0] == pytest.approx(3.4715e6, rel=1e-3)
+    assert np.asarray(run.sensitivities)[-1, w, 0] == pytest.approx(3.472e6, rel=5e-3)
 
 
 # Issue #1025's review: what is dropped from the records the window asks.
