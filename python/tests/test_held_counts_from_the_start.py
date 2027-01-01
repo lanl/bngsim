@@ -105,11 +105,11 @@ def test_a_rate_that_follows_a_fine_time_is_right_from_any_start():
         )
 
 
-def test_a_rate_that_reads_a_coarse_time_still_warns():
-    """At 1e12 the doubles are 1.2e-4 apart, and a rate that follows the time
-    gets it in steps of that: the run is off by far more than its tolerance,
-    whatever the solver counts in, and has to say so."""
-    t0 = 1e12
+@pytest.mark.parametrize("t0", [1e10, 1e12])
+def test_a_rate_that_reads_a_coarse_time_still_warns(t0):
+    """The doubles are 1.9e-6 apart at 1e10 and 1.2e-4 at 1e12, and a rate that
+    follows the time gets it in steps of that: the run is off by far more than
+    its tolerance, whatever the solver counts in, and has to say so."""
     r, warned = _run(
         bngsim.Simulator(_driven(t0), "ode"),
         sample_times=[t0, t0 + 2.5, t0 + 5.0],
