@@ -117,7 +117,7 @@ def test_the_same_law_in_sbml(h, guard, numerator, rtol):
 def test_a_balance_below_the_smallest_double_is_refused(tmp_path, spelling):
     """The balance is 1e-1463 here, so no S can stand for it. The run used not to return."""
     assert _balance(0.001, 0.1) == 0.0
-    with pytest.raises(bngsim.SimulationError, match=r"S\(\) runs out there.*1630"):
+    with pytest.raises(bngsim.SimulationError, match=r"S\(\) runs out there"):
         _run(_model(tmp_path, _SPELLINGS[spelling], h=0.001, kin=0.1), 1e-6, 1e-8)
 
 

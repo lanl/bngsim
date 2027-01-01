@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 EPS = 2.220446049250313e-16
-OUTSIDE_THE_COUNT = ("kMinAtolS", "kClampNoiseAtols")
+OUTSIDE_THE_COUNT = ("kMinAtolS", "kClampNoiseAtols", "kPutBackAtols", "kInfiniteAtItsValue")
 SUP = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 
 

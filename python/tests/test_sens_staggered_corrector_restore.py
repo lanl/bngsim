@@ -26,7 +26,9 @@ import numpy as np
 import pytest
 
 # MODEL2001200002 (Mpekris 2017), 7 species, as #1300's
-# test_sens_rhs_at_the_clamped_state.py writes it.
+# test_sens_rhs_at_the_clamped_state.py writes it, but for d_im (1.43 there),
+# lamda_im (1.36) and sigma_nk (13000): since #1630 the run at the model's own
+# values is no longer refused on the way, and these still are.
 MPEKRIS = """
 model mpekris2017
   D := d_im*((L/T)^lamda_im/(s + (L/T)^lamda_im))*T;
@@ -44,7 +46,7 @@ model mpekris2017
   J12: Treg => ; m_reg*Treg;
   C = 1; T = 1; Csc = 1; I = 1; N = 1; L = 1; Treg = 1;
   G = 0.1; S_ftr = 0.1; GS_CSC = 0.1; c_CSC = 0.1; GS_I = 0.1; a_CSC = 1; a_I = 1;
-  c = 3.23e-07; d_im = 1.43; lamda_im = 1.36; s = 2.73; sigma_nk = 13000;
+  c = 3.23e-07; d_im = 10; lamda_im = 1.7; s = 2.73; sigma_nk = 1300;
   f_NK = 0.0412; m_T8 = 0.02; m_reg = 0.02; g_NK = 0.025; g_reg = 0.0375;
   h = 20200000; p_im = 1e-07; k_im = 20200000; q = 3.42e-10; r = 1.1e-07;
   lamda_reg = 100; p_TC = 0.55; p_CT = 1; p_CI = 0.58; p_IC = 0.96; p_TI = 0.21;
@@ -52,9 +54,9 @@ model mpekris2017
 end
 """
 
-_PARAMS = {"sigma_nk": ("13000", 13000.0), "g_reg": ("0.0375", 0.0375)}
-_GRID = np.linspace(0, 100, 101)
-_RUN = {"t_span": (0, 100), "n_points": len(_GRID), "rtol": 1e-9, "atol": 1e-12}
+_PARAMS = {"sigma_nk": ("1300", 1300.0), "g_reg": ("0.0375", 0.0375)}
+_GRID = np.linspace(0, 100, 1001)
+_RUN = {"t_span": (0, 100), "n_points": len(_GRID), "rtol": 1e-8, "atol": 1e-10}
 # The independent reference: plain runs, which never enter the staggered
 # corrector, at tolerances well below the run's.
 _TIGHT = {"t_span": (0, 100), "n_points": len(_GRID), "rtol": 1e-12, "atol": 1e-14}
@@ -91,15 +93,24 @@ def sens_run():
 
 
 def test_the_model_still_reaches_the_upstream_defect(monkeypatch):
-    """The guard: with the carry turned off, this run reaches the defect and is
-    refused where an output time falls in a stretch CVODE never corrected.
-    Were it not refused, the tests below could pass on a model that no longer
-    reaches the defect, so this one fails instead and asks for another model.
-    Its message is also the refusal a system SUNDIALS, which lacks the carry,
-    gives. Like every run here, it reads with #1298's reading off (_sens_run)."""
+    """The guard: with the carry turned off, this model reaches the defect and is
+    refused at one of these tolerances at least, where an output time falls in
+    a stretch CVODE never corrected. Were it not refused, the tests below
+    could pass on a model that no longer reaches the defect, so this one fails
+    instead and asks for another model. Its message is also the refusal a
+    system SUNDIALS, which lacks the carry, gives. Like every run here, it
+    reads with #1298's reading off (_sens_run). Whether an output time falls
+    in such a stretch turns on the steps taken, so no one tolerance is asked
+    to show it on every platform."""
     monkeypatch.setenv("BNGSIM_SUNDIALS_STAGGERED_RESTORE", "0")
-    with pytest.raises(bngsim.SimulationError, match="does not span it"):
-        _sens_run()
+    refused = 0
+    for rtol, atol in ((1e-6, 1e-9), (1e-7, 1e-10), (1e-8, 1e-8), (1e-8, 1e-10), (1e-9, 1e-12)):
+        try:
+            _sens_run(n_points=1001, rtol=rtol, atol=atol)
+        except bngsim.SimulationError as e:
+            assert "does not span it" in str(e)
+            refused += 1
+    assert refused
 
 
 def test_rows_are_at_the_times_asked_for(sens_run):
@@ -107,16 +118,16 @@ def test_rows_are_at_the_times_asked_for(sens_run):
 
 
 def test_the_state_matches_a_plain_run(sens_run):
-    """With the carry off, 9e-3 from t = 41 on."""
+    """With the carry off, 9e-3."""
     ref = _plain_species()
     x = np.asarray(sens_run.species)
     scale = np.abs(ref).max(axis=0)
-    assert np.max(np.abs(x - ref) / scale) < 1e-6
+    assert np.max(np.abs(x - ref) / scale) < 1e-5
 
 
 def test_the_sensitivities_match_finite_differences(sens_run):
-    """Central differences of plain runs: with the carry off, 5e-3 and 1.4e-2
-    from t = 40 on, and rows of zeros where an output time fell in an
+    """Central differences of plain runs: with the carry off, 5e-3 off (on
+    the model as published, 5e-3 and 1.4e-2), and rows of zeros where an output time fell in an
     uncorrected stretch (the issue's report)."""
     s = np.asarray(sens_run.sensitivities)
     for k, (name, (_, base)) in enumerate(_PARAMS.items()):

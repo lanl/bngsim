@@ -20,8 +20,8 @@
 namespace bngsim {
 
 // How far below 0, in a slot's own atol, no rounding of 0 reaches: the time
-// course's spare_at_pole (cvode_simulator.cpp, where the reason is given) and
-// restore_where_finite both read it.
+// course's spare_at_pole reads it (cvode_simulator.cpp, where the reason is
+// given).
 inline constexpr double kClampNoiseAtols = 1e6;
 
 // How far below 0, in its own atol, a slot is tried at its value (restore_where_finite). Trying one

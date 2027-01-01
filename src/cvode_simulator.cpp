@@ -1992,7 +1992,6 @@ static bool read_narrowed(CvodeUserData *data, N_Vector y, const char *spare, Re
 // Whether the narrowed reading just taken put a slot at 0 whose own value makes the rates infinite
 // (kInfiniteAtItsValue). Where a NaN hid that from the first reading, spare_at_pole was not asked,
 // and is then.
-constexpr double kInfinite = std::numeric_limits<double>::infinity();
 static bool hid_an_infinity(const CvodeUserData *data) {
     return std::any_of(data->clamp_kept.begin(), data->clamp_kept.end(),
                        [](char k) { return (k & kInfiniteAtItsValue) != 0; });
@@ -2008,8 +2007,6 @@ static double *value_rhs_state_off_y(CvodeUserData *data, sunrealtype t, const d
     return data->off_y_state.data();
 }
 
-constexpr double kFarOffY = 1e6;
-
 // What the value RHS's callbacks record, on their way out with a finite f, of
 // where they read it: `state` (the retry's) for (t, y), or y itself where
 // `state` is null.
@@ -2024,7 +2021,7 @@ static void note_value_rhs_state(CvodeUserData *data, sunrealtype t, const doubl
     const auto n = static_cast<std::size_t>(data->model->n_species());
     if (data->clamp_atol.size() == n)
         for (std::size_t i = 0; i < n; ++i)
-            if (state[i] - y_ptr[i] > kFarOffY * data->clamp_atol[i]) {
+            if (state[i] - y_ptr[i] > kClampNoiseAtols * data->clamp_atol[i]) {
                 ++data->far_off_y_readings;
                 break;
             }
@@ -3002,7 +2999,7 @@ static std::string nonfinite_witness_suffix(CvodeUserData &data) {
             " " + name +
             " runs out there: its rates take it below the smallest double, 2.2e-308, and back "
             "up from 0, so its value is above 0 and one no run can hold. A law whose slope at 0 "
-            "is finite, such as S/(K + S), does not do that (issue #1630).";
+            "is finite, such as S/(K + S), does not do that.";
     }
     return suffix;
 }
@@ -3361,7 +3358,8 @@ static int retry_interpreted_rhs(CvodeUserData *data, sunrealtype t, N_Vector y,
     const char *spare = ask_spare(ydot_ptr, static_cast<std::size_t>(data->model->n_species()));
     bool finite = read_f_on_clamped_states(data, y_ptr, ydot_ptr, spare, read_at);
     if (finite && spare == nullptr && hid_an_infinity(data)) {
-        spare = ask_spare(&kInfinite, 1);
+        const double infinite = std::numeric_limits<double>::infinity();
+        spare = ask_spare(&infinite, 1);
         finite = read_f_on_clamped_states(data, y_ptr, ydot_ptr, spare, read_at);
     }
     if (!finite) {
@@ -3601,7 +3599,8 @@ static int cvode_codegen_rhs_body(sunrealtype t, N_Vector y, N_Vector ydot, void
         const char *spare = ask_spare(ydot_ptr, static_cast<std::size_t>(data->model->n_species()));
         bool finite = read_narrowed(data, y, spare, read_at); // issue #1661
         if (finite && spare == nullptr && hid_an_infinity(data)) {
-            spare = ask_spare(&kInfinite, 1);
+            const double infinite = std::numeric_limits<double>::infinity();
+            spare = ask_spare(&infinite, 1);
             finite = read_narrowed(data, y, spare, read_at);
         }
         if (finite) {
