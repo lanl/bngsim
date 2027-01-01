@@ -2474,6 +2474,12 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "function or derived parameter that does; a rate accessor is not the clock (issue "
             "#961). A model whose rates read none has a steady state to solve for.")
         .def_property_readonly(
+            "ssa_rates_declined", &bngsim::NetworkModel::ssa_rates_declined,
+            "Whether the writer of compiled SSA rates declined this model, or the one it was "
+            "cloned from, since its definitions last changed (issue #2371).")
+        .def("note_ssa_rates_declined", &bngsim::NetworkModel::note_ssa_rates_declined,
+             "Record that the writer of compiled SSA rates declined this model (issue #2371).")
+        .def_property_readonly(
             "function_species_reads",
             [](const bngsim::NetworkModel &self) {
                 py::dict out;
@@ -4118,6 +4124,17 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "and functional_jacobian_context(), in that order: what "
             "bngsim._codegen._canon_update writes for them, made from the same walk "
             "(issue #820).")
+        .def(
+            "codegen_data_key_stream",
+            [](const bngsim::NetworkModel &m) {
+                codegen_visit::KeySink sink;
+                codegen_visit::codegen_data(m, sink);
+                if (!sink.closed())
+                    throw std::logic_error("codegen key stream: a container was left open");
+                return py::bytes(sink.out);
+            },
+            "The first part of codegen_key_stream() alone, the bytes for codegen_data(): what "
+            "a library that reads no Jacobian is keyed on (issue #2371).")
 
         .def("__repr__", [](const bngsim::NetworkModel &m) {
                 std::ostringstream os;

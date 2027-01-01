@@ -581,6 +581,13 @@ class NetworkModel {
     };
     SsaPropensityPlan ssa_propensity_plan() const;
 
+    // Whether bngsim._ssa_rate_c declined to compile this model's rates (issue
+    // #2371), as note_ssa_rates_declined() recorded it. Kept with the walks
+    // above: shared with every clone made before the definitions next change,
+    // and forgotten by this model when they do.
+    bool ssa_rates_declined() const;
+    void note_ssa_rates_declined() const;
+
     // Does the clock reach what a steady state solves for or reports as the
     // state (issues #710, #961)? A rate that reads it (rate_laws_read_clock), a
     // species an assignment rule reports through a function that reads it (a

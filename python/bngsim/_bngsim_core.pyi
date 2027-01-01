@@ -891,6 +891,10 @@ class NetworkModel:
         """
         Return model data for code generation
         """
+    def codegen_data_key_stream(self) -> bytes:
+        """
+        The first part of codegen_key_stream() alone, the bytes for codegen_data(): what a library that reads no Jacobian is keyed on (issue #2371).
+        """
     def codegen_jacobian_plan(self) -> dict:
         """
         Dense analytical-Jacobian scatter plan (Elementary + MM, rows resolved) for the codegen .so. GH #76 Task 4.
@@ -1010,6 +1014,10 @@ class NetworkModel:
     def last_functional_jacobian_decline(self) -> typing.Any:
         """
         Why the last set_functional_jacobian call returned False, or None after one that returned True (issue #534). A dict: 'kind' ('fd_mismatch', 'nonfinite_entry', 'term_outside_pattern', 'compile_failed', 'bad_reaction_index', 'bad_observable_index', 'baked_volume', 'no_sparsity'); 'rxn_idx', 'per_observable' and 'target_idx' for the term the decline came from; 'row' and 'col' (0-based species indices) for the entry; 'probe' (0 is the seed state), 'analytical' and 'finite_difference' for the self-check's verdicts; 'n_nonfinite' for how many entries were non-finite; 'detail' for a compiler's message.
+        """
+    def note_ssa_rates_declined(self) -> None:
+        """
+        Record that the writer of compiled SSA rates declined this model (issue #2371).
         """
     def pending_sensitivity_seed(self) -> numpy.typing.NDArray[numpy.float64]:
         """
@@ -1359,6 +1367,11 @@ class NetworkModel:
     @ssa_counts_stored.setter
     def ssa_counts_stored(self, arg1: bool) -> None:
         ...
+    @property
+    def ssa_rates_declined(self) -> bool:
+        """
+        Whether the writer of compiled SSA rates declined this model, or the one it was cloned from, since its definitions last changed (issue #2371).
+        """
     @property
     def ssa_reads_clock(self) -> bool:
         """
