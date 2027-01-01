@@ -669,6 +669,14 @@ first restart, so a run with none takes the steps it took before.
   other. The checks of what comes close together (`check_order_nearby`, the events
   beside an instant, `CrossingGuard`) count the second as coming after the first.
 - A rate that reads `time()` still has steps in it, one for each double of the run.
+- Near 0 the solver's clock tells the shortest step from none, but the state may not:
+  0.5 + 5e-17 is 0.5. Where a rate is as steep as `(X - 0.5)^(-0.5)` is a few doubles
+  past 0.5, the solver takes such steps for ever, with X where it was and the rate as
+  high as at first. On the run's clock they did not move the time, and the run was
+  refused as stalled. So a step is counted as one of those
+  (`CvodesIntegrator::count_if_too_short`) where it would not have moved the run's time
+  either, and 2^40 like it would not reach the run's end. After 10,000 in a row the run
+  is refused.
 
 The clock helps only from the first restart on. A run that *starts* far from 0 takes its
 first steps on the run's time, and the checks on such a start are as they were
@@ -909,21 +917,28 @@ generated derivative of a power is written to give 0 where the power has none.
 CVODES cannot step from there either: its first guess leaves an empty pool that
 fills through another where it is, and it would read the rate at the instant
 again. So the restart is given the state at the end of one of those looks
-(`Integrator::set_first_steps`), and goes on from there. The length of a look is not
-rounded to the doubles of the time (#1836). Late in a run the looks are shorter than
-those are apart: a flow that is a power of the state is read there all the same, and one
-that is a power of the time has no value there, so that look is given up.
+(`Integrator::set_first_steps`), and goes on from there.
+
+How close a look can be depends on what the flow reads. One that grows as the time does
+is read no closer than the doubles of the time allow, which are the further apart the
+later it is. One of the state, such as `log(X - Xth)` where X comes to Xth, has nothing
+to do with how late it is. So the flows are first read a little later at the same state
+(`by_time`): where that gives one of them a value, the looks are a share of the time, and
+otherwise of what is left of the run alone (#1836).
 
 - Where every entry tends to a number, that is the longest look of at most 2^-18 of
   what is left of the run, since close by a flow that is the difference of two is lost
   in their rounding. Its state and its columns must agree with the same stretch taken
   in two steps to 1e-10, or a closer look is taken.
 - Where an entry grows, six looks of their own are read, the first at 2^-28 of the time
-  or less (from t = 0, of a 2^-12 of the run). Such a rate is a sum of powers of the time since the instant, `u^(b-1)`,
-  `u^(2b-1)` and so on for a drug whose shape is b, and each falls from look to look by a
-  factor of its own. So the looks alone say what it has added up to (`added_up`), and how
-  closely. Where that is not close enough the run is refused by name: the amounts at a
-  shape under about 0.1, and the columns at one under 0.2 to 0.3.
+  or less (from t = 0, or for a flow of the state, of 2^-12 of what is left of the run).
+  For a flow of the state the last of them can be too close to tell from the surface,
+  and then the first is moved out sixteenfold until all six have a value. Such a rate is
+  a sum of powers of the time since the instant, `u^(b-1)`, `u^(2b-1)` and so on for a
+  drug whose shape is b, and each falls from look to look by a factor of its own. So the
+  looks alone say what it has added up to (`added_up`), and how closely. Where that is
+  not close enough the run is refused by name: the amounts at a shape under about 0.1,
+  and the columns at one under 0.2 to 0.3.
 
 No root is looked for within that step. So of the looks there are, the longest is taken
 that has every root on the side the closest has it on, and the closest itself where the

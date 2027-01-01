@@ -729,7 +729,8 @@ Two limits remain, and neither comes from the solver:
   there can only be at a multiple of 0.125. An event on `time > on` fires at the first
   double after `on`, so there `time >= on` is the better trigger.
 - A rate law that reads `time()` gets a double too, so late in a run it goes up in
-  steps.
+  steps. Such a run takes longer, and its values are off by about what half the spacing
+  of the doubles changes them by. Nothing warns of it.
 
 To get past them, count the time from nearer the switch. With `switches="live"` late
 switches are less accurate, and their sensitivities can be badly wrong with no error.

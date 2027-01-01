@@ -222,6 +222,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::begin_at(double t, double u) {
     u_watched_ = 0.0;
     u_returned_ = 0.0;
     mid_step_ = false;
+    too_short_ = 0;
     forget_the_step();
     if (columns_)
         columns_->unread();
@@ -612,7 +613,13 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to() {
             refuse_a_clock_past_the_doubles(mem); // issue #1838
         retry_while_advancing(mem, target, solver_.y, &u_ret, flag,
                               "while integrating to the next output point or stop", solver_.data,
-                              [this] { check_budget(); });
+                              [this, from = u_now_]() mutable {
+                                  check_budget();
+                                  sunrealtype end = 0.0;
+                                  CVodeGetCurrentTime(solver_.mem, &end);
+                                  count_if_too_short(from, end, solver_.max_steps);
+                                  from = static_cast<double>(end);
+                              });
         if (columns_ && flag == CV_SUCCESS && u_ret == target)
             refuse_an_output_outside_the_step(u_ret);
         if (flag < 0)
@@ -701,18 +708,40 @@ bool CvodeSimulator::Impl::CvodesIntegrator::stops_by(double to, double instant)
     return true;
 }
 
+// The solver's own clock tells the shortest of steps from none, but one may be too short for the
+// state: 0.5 + 5e-17 is 0.5, so a species that moves at 1 stays where it is, and what it feeds goes
+// on as if it stood there. Such a step leaves the run's time where it was too, and 2^40 of its kind
+// do not take the run to its end. A few begin many a run.
+void CvodeSimulator::Impl::CvodesIntegrator::count_if_too_short(double from, double end,
+                                                                int steps) {
+    const double h = (end - from) / steps;
+    const double t = time_of(end);
+    if (!solver_.data.clock.moved() || t + h != t || h > 0x1p-40 * (own(t_end_) - end)) {
+        too_short_ = 0;
+        return;
+    }
+    too_short_ += steps;
+    if (too_short_ >= 10000)
+        throw stalled(t, too_short_);
+}
+
+SolverFailure CvodeSimulator::Impl::CvodesIntegrator::stalled(double t, long long steps) {
+    return SolverFailure("CVODE stalled at t = " + std::to_string(t) +
+                             ": step size collapsed below double precision (t + h == t) for " +
+                             std::to_string(steps) + " consecutive steps.",
+                         "stalled");
+}
+
 void CvodeSimulator::Impl::CvodesIntegrator::count_a_step(bool moved, double end,
                                                           int &standing_still) {
     if (moved) {
         standing_still = 0;
+        count_if_too_short(u_internal_, end, 1);
         return;
     }
     start_.refuse_if_unresolved();
     if (++standing_still >= solver_.max_steps)
-        throw SolverFailure("CVODE stalled at t = " + std::to_string(time_of(end)) +
-                                ": step size collapsed below double precision (t + h == t) for " +
-                                std::to_string(standing_still) + " consecutive steps.",
-                            "stalled");
+        throw stalled(time_of(end), standing_still);
 }
 
 void CvodeSimulator::Impl::CvodesIntegrator::take_watched_step(int &standing_still) {

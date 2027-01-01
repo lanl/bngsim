@@ -175,46 +175,47 @@ def test_each_jacobian_is_read_at_the_runs_time(jacobian, codegen, sparse):
 
 @pytest.mark.parametrize("jacobian", ["auto", "fd"])
 def test_a_late_slide_is_read_at_the_runs_time(jacobian):
-    # As above, with X held on its threshold from a third after `on`: a slide reads the Jacobian
-    # of each side itself.
+    # X comes to 1 and is held there, pushed up by 3 and down by 1, so that a quarter of the time
+    # counts for the side below it. Y follows S fast on that side alone. With the solver's own time
+    # in it the push down would be next to nothing, and so would that side's part of the Jacobian.
     on = 2.0**20
     text = """
-    species X = 0, Y = 0, S = 1; on = 1; k = 1e-3;
-    R1: -> X; piecewise(piecewise(3, X < 1, -1), time >= on, 0);
-    R2: -> Y; piecewise(k*time*(S - Y), time >= on, 0);
-    R3: S -> ; piecewise(0.5*S*X, time >= on, 0);
+    species X = 0, Y = 0, S = 1; on = 1; per = 1;
+    R1: -> X; piecewise(piecewise(3, X < 1, -time/per), time >= on, 0);
+    R2: -> Y; piecewise(piecewise(1e3*(S - Y), X < 1, 0), time >= on, 0);
+    R3: S -> ; piecewise(0.5*S, time >= on, 0);
     """
     u = np.array([1.0, 2.0, 4.0])
-    sim = bngsim.Simulator(_model(text, on=on), "ode", jacobian=jacobian)
+    sim = bngsim.Simulator(_model(text, on=on, per=on), "ode", jacobian=jacobian)
     res = sim.run(sample_times=[0.0, *(on + u)], rtol=1e-6, atol=1e-8)
-    # X is u*3 until it comes to 1, so S has 1/6 less of its way behind it than with X = 1.
-    want = np.exp(-0.5 * (u - 1 / 6))
     assert _of(res, "X") == pytest.approx(1.0, rel=1e-6)
-    assert _of(res, "S") == pytest.approx(want, rel=1e-4)
-    assert _of(res, "Y") == pytest.approx(want, rel=1e-3)
+    assert _of(res, "S") == pytest.approx(np.exp(-0.5 * u), rel=1e-4)
+    # It lags S by 0.5 in 250.
+    assert _of(res, "Y") == pytest.approx(np.exp(-0.5 * u), rel=5e-3)
     assert res.solver_stats["n_steps"] < 400
 
 
 # ── A crossing of the state soon after ──
 
 
-def _past(u, power):
-    """(X - 0.5)^power once X is past it, 0 before."""
+def _past(u, law):
+    """`law` of X - 0.5, or X - 0.5 to that power, once X is past it, 0 before."""
     off = -np.expm1(-K * np.asarray(u, dtype=float)) - 0.5
-    return np.where(off > 0, np.maximum(off, 0.0) ** power, 0.0)
+    some = np.where(off > 0, off, 1.0)
+    return np.where(off > 0, law(some) if callable(law) else some**law, 0.0)
 
 
-def _made(u, power) -> np.ndarray:
-    """Its integral to each `u`, by Gauss's rule in s, where s^2 is the time since
-    the crossing: the rate there is a power of s and a smooth factor."""
+def _made(u, law) -> np.ndarray:
+    """Its integral to each `u`, by Gauss's rule in s, where s^6 is the time since the
+    crossing: the rate there is a power of s, or a logarithm times one, and a smooth factor."""
     nodes, weights = np.polynomial.legendre.leggauss(60)
     out = []
     for end in u:
-        half = 0.5 * math.sqrt(max(end - CROSSES, 0.0))
+        half = 0.5 * max(end - CROSSES, 0.0) ** (1 / 6)
         s = half * (nodes + 1.0)
-        # (X - 0.5) is 0.5 (1 - exp(-K s^2)) there.
-        rate = (-0.5 * np.expm1(-K * s * s)) ** power if half > 0 else 0.0 * s
-        out.append(half * np.sum(weights * 2.0 * s * rate))
+        # X - 0.5 is 0.5 (1 - exp(-K s^6)) there.
+        rate = _past(CROSSES + s**6, law) if half > 0 else 0.0 * s
+        out.append(half * np.sum(weights * 6.0 * s**5 * rate))
     return np.array(out)
 
 
@@ -235,6 +236,47 @@ def test_a_state_crossing_soon_after_a_late_switch(switch, power):
             if params is not None:
                 # Z(u) does not change but for u, which is later by as much as sigma is.
                 assert _column(res, "Z") == pytest.approx(-_past(u, power), abs=3e-7), length
+
+
+@pytest.mark.parametrize(
+    ("law", "of"),
+    [("-ln(X-0.5)", lambda d: -np.log(d)), ("(X-0.5)*ln(X-0.5)", lambda d: d * np.log(d))],
+)
+def test_a_crossing_into_a_logarithm(law, of):
+    # Neither rate has a value at X = 0.5. What the first grows by there, and the slope of the
+    # second, is worked out from a few looks just past it. X tells those from the crossing as well
+    # late as early, so they are as close: the first of them was at a part of the time, 4e-5 at
+    # 1e4, over which the logarithms cost 1e-6 of Z, and from 2e4 on the run was refused.
+    u = np.array(ROWS)
+    for length in (1, 13, 17, 30, LONGEST - 4):
+        on = 2.0**length
+        # The column of the first, whose slope is no integral past the crossing, is refused.
+        for params in (None, ["sigma"]) if law.startswith("(") else (None,):
+            model = _late("the time", on, f"R2: -> Z; piecewise({law}, X > 0.5, 0);")
+            res = _run(model, [0.0, *(on + u)], 1e-9, params)
+            assert _of(res, "Z") == pytest.approx(_made(u, of), abs=1e-7), length
+            if params is not None:
+                assert _column(res, "Z") == pytest.approx(-_past(u, of), abs=1e-7), length
+
+
+@pytest.mark.parametrize("watched", [False, True])
+@pytest.mark.parametrize("roots", ["", "R3: -> W; piecewise(1, X > 0.9, 0);"])
+@pytest.mark.parametrize("on", [1.0, 1e4])
+def test_steps_too_short_for_the_state_to_move_are_refused(on, roots, watched):
+    # X stands 4e-15 past 0.5, where the rate of Z is 1.6e7 and falls as fast as X moves away. So
+    # the first steps are of 1e-17, which add nothing to X: it stayed there, and Z went on at
+    # 1.6e7 for as long as the run was let.
+    model = _model(
+        f"species X = {0.5 + 4e-15!r}; species Z = 0; species W = 0; on = 1;\n"
+        "R1: -> X; piecewise(1, time >= on, 0);\n"
+        f"R2: -> Z; piecewise((X-0.5)^(-0.5), time >= on, 0);\n{roots}",
+        on=on,
+    )
+    sim = bngsim.Simulator(model, "ode")
+    if watched:
+        sim.add_stop_condition("X > 2")
+    with pytest.raises(bngsim.SimulationError, match=f"stalled at t = {on:.6f}"):
+        sim.run(sample_times=[0.0, on + 0.1, on + 1.0], rtol=1e-10, atol=1e-12, timeout=60)
 
 
 @pytest.mark.parametrize(
