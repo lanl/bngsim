@@ -511,13 +511,42 @@ def test_the_baseline_s_note_is_not_compared_only_its_verdict(committed_row):
         refused("roadrunner: archive_unreplayable is named, not stamped"),
         refused("roadrunner (archive): archive_unreadable: BadZipFile: bad"),  # damage
         rec("DIFF"),
+        {**rec("DIFF"), "subclass": "bngsim_suspect"},
     ],
-    ids=["replayed-failure", "unstamped", "unreadable", "diff"],
+    ids=["replayed-failure", "unstamped", "unreadable", "diff", "bngsim-suspect"],
 )
 def test_a_replay_that_judged_the_row_still_alerts(tonight_row):
     tonight = night(ARCHIVE, {**REPLAYED, GAP_ROW: tonight_row})
     r = V.diff(SUNDAY, tonight, baseline_now=night(ARCHIVE, {**REPLAYED, GAP_ROW: tonight_row}))
     assert [x["case"] for x in r["regressed"]] == [GAP_ROW]
+
+
+@pytest.mark.parametrize("subclass", ["partial_horizon", "extended_horizon"])
+def test_a_replay_over_the_recorded_horizon_after_a_live_pass_is_reported(subclass):
+    # A fast runner on Sunday judged the row over the full horizon; the record, and
+    # so every weekday, holds another one (issue #1603).
+    recorded = {**rec("DIFF"), "subclass": subclass, "note": "over t=0→10"}
+    monday = night(ARCHIVE, {**REPLAYED, GAP_ROW: recorded})
+    r = V.diff(SUNDAY, monday, baseline_now=monday)
+    assert r["n_alerts"] == 0
+    note = {x["case"]: x for x in r["changed"]}[GAP_ROW]["note"]
+    assert note == (
+        "[the recorded horizon after a live night, as the committed baseline records] over t=0→10"
+    )
+    # Between two replays, two live nights, or where the baseline holds the row as
+    # a pass or over the other kind of horizon, it is a change and alerts.
+    other = {"partial_horizon": "extended_horizon", "extended_horizon": "partial_horizon"}[subclass]
+    passed = night(ARCHIVE, {**REPLAYED, GAP_ROW: rec("PASS")})
+    another = night(ARCHIVE, {**REPLAYED, GAP_ROW: {**recorded, "subclass": other}})
+    for before, after, baseline in (
+        (passed, monday, monday),
+        (SUNDAY, night(LIVE, monday["cases"]), monday),
+        (SUNDAY, monday, passed),
+        (SUNDAY, monday, another),
+        (SUNDAY, monday, None),
+    ):
+        r = V.diff(before, after, baseline_now=baseline)
+        assert [x["case"] for x in r["regressed"]] == [GAP_ROW]
 
 
 @pytest.mark.parametrize(

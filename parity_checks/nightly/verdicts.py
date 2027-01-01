@@ -393,6 +393,9 @@ def load_verdicts(path: Path) -> dict:
 # read, archive_unreadable, is the archive's damage and is not one of them.)
 _ARCHIVE_GAP = re.compile(r"\(archive\): (archive_stale|archive_unreplayable):")
 ARCHIVE_PREFIX = "archive:"
+# ssa_screen's verdicts over a horizon other than the one asked for. A live run picks
+# the horizon by wall time and a replay takes the recorded one (issue #1603).
+HORIZON_SUBCLASSES = {"partial_horizon", "extended_horizon"}
 
 #: The subclass of a row whose per-model cap fell inside a live run of the
 #: reference engine (``ssa_screen``'s ``reference_too_slow``). Its
@@ -604,15 +607,16 @@ def diff(
     tonight is such an archive gap, and that the committed baseline records as
     the same verdict, is in the state the baseline was reviewed in. It is
     reported, not alerted, and listed under ``changed`` with its reason, since
-    the row was still not compared tonight. As in the committed-baseline diff,
+    the row was still not compared tonight. So is a row tonight's replay judged
+    over the recorded partial or extended horizon (``HORIZON_SUBCLASSES``), as the
+    baseline does: on a live run the runner's speed picks the horizon, so a model
+    the live night passed over the full one is a fast runner, not a fix that
+    regressed (issue #1603). As in the committed-baseline diff,
     the baseline's note is not compared: a row it holds as another refusal, or
     as the other kind of gap, was not compared there either, and a new archive
-    that rewrites the note would otherwise alert after every live night. Nor
-    can the rule see why the replay needed what the archive lacks: ssa_screen
-    walks the ladder rungs bngsim's own ensemble leads it to, so a gap can stand
-    for bngsim slowing down between the two nights, as a timeout flip can. A
-    gap between two replays, or two live nights, still alerts, and so does one
-    whose verdict the committed baseline does not record.
+    that rewrites the note would otherwise alert after every live night. Either
+    kind of row still alerts between two replays, or two live nights, and where
+    the committed baseline does not record its verdict.
     """
     flaky = flaky or {}
     rebaselined = rebaselined or {}
@@ -655,11 +659,12 @@ def diff(
             soft = "re-baselined since that night"
         elif (
             after_live
-            and _archive_gap(fr) is not None
+            and (_archive_gap(fr) is not None or fr.get("subclass") in HORIZON_SUBCLASSES)
             and cid in committed
             and _verdict(committed[cid]) == _verdict(fr)
         ):
-            soft = "archive gap after a live night, as the committed baseline records"
+            what = "archive gap" if _archive_gap(fr) is not None else "the recorded horizon"
+            soft = f"{what} after a live night, as the committed baseline records"
         elif reference_ran_out_the_cap(br, fr):
             soft = (
                 f"the reference engine ran past the per-model cap; its call began "
