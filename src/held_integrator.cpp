@@ -547,7 +547,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::fail(int flag) {
     CVodeGetCurrentTime(solver_.mem, &tn);
     const double at = time_of(static_cast<double>(tn));
     std::string msg = cvode_failure_message(time_of(target()), flag, data, at);
-    if (clock_.moved() && cvode_failure_flag(flag, data) != "pole_crossed") {
+    if (data.clock.moved() && cvode_failure_flag(flag, data) != "pole_crossed") {
         // What SUNDIALS logs of it gives the time on the solver's own clock.
         std::ostringstream where;
         where.precision(10);

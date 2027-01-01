@@ -14,7 +14,7 @@ import discontinuity_run as R
 import numpy as np
 import pytest
 import verdicts
-from _case import Aligned, Uniform, point
+from _case import Aligned, Known, Uniform, point
 from _cases import BY_NAME
 from _reference import Band, Invariant, NoReference
 
@@ -255,10 +255,14 @@ def test_a_point_is_judged_against_its_reference_and_a_wrong_reference_fails_it(
 
 
 def test_a_known_point_keeps_its_true_outcome_and_names_its_issue():
-    case = BY_NAME["late_switch"]
-    key = next(k for k, v in sorted(case.known.items()) if v.issue == 1836)
-    p = next(q for q in case.points() if case.key(q) == key)
-    row = S.run_point(case, p)
+    case = BY_NAME["time_window"]
+    p = point(1e-10, Aligned(31), ("kx", "t_on", "t_off"))
+    marked = dataclasses.replace(
+        case,
+        reference=CF.window_decay("X()", "Y()", 10.0 * (1 + 1e-6)),
+        known={case.key(p): Known(1836, AssertionError, "a wrong reference")},
+    )
+    row = S.run_point(marked, p)
     assert row.outcome == "DIFF"
     assert row.extra["known"] == 1836 and row.note.startswith("known #1836")
 

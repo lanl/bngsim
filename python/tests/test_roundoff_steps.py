@@ -19,7 +19,9 @@ The oracles are closed forms, the issue's two examples:
 - the late switch of issue #1836: a counter ``C' = 1`` from 0.5, and
   ``X' = k (1 - X)`` once ``C >= sigma``, with ``sigma = span - 2``, over
   ``span = 2^46``, where the doubles are 2^-6 apart: ``X(span) = 1 - exp(-5)``
-  and ``dX(span)/dsigma = -k exp(-5)``.
+  and ``dX(span)/dsigma = -k exp(-5)``. The previous engine takes such steps
+  there. The held one starts CVODE's clock again at the switch, takes none, and
+  gives both values (``test_held_late_switch.py``).
 """
 
 from __future__ import annotations
@@ -172,6 +174,7 @@ def test_a_decay_far_out_that_reads_no_clock_takes_no_such_step():
     assert _roundoff(caught) == []
 
 
+@pytest.mark.previous_engine
 def test_a_late_switch_over_2_46_warns_of_its_steps(tmp_path):
     """The issue's first example, with forward sensitivities: dX/dsigma comes
     back a third of -k exp(-5), and the run now says why."""
@@ -201,6 +204,7 @@ def _late_switch(tmp_path: Path, span: float) -> bngsim.Model:
     return bngsim.Model.from_net(str(path))
 
 
+@pytest.mark.previous_engine
 def test_a_run_on_its_own_clock_names_the_spacing_on_that_clock(tmp_path):
     """The late switch reads no clock (its switch is on the counter C, which
     starts at 0.5 wherever the run does), so from 1e15 its run is integrated on
@@ -221,6 +225,7 @@ def test_a_run_on_its_own_clock_names_the_spacing_on_that_clock(tmp_path):
     assert "nearer t = 0" not in message
 
 
+@pytest.mark.previous_engine
 def test_compute_all_sensitivities_warns_once_of_its_steps(tmp_path):
     """Its chunks run on their own simulators, held for the caller's thread:
     the call warns once, at the caller's line, and the result keeps the notice."""
@@ -246,6 +251,7 @@ def test_compute_all_sensitivities_warns_once_of_its_steps(tmp_path):
     assert steps > 0 and note["message"].startswith(f"CVODE took {steps} steps")
 
 
+@pytest.mark.previous_engine
 def test_the_first_row_past_such_steps_is_the_one_named(tmp_path):
     """The late switch takes its steps in its last 2.5: the rows at 0 and at
     2^45 are before them, and the warning names the row at span - 8 and the

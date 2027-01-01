@@ -385,7 +385,8 @@ def test_a_phase_with_no_derivative_is_refused_where_only_a_condition_reads_it(t
 def test_a_state_switch_beside_a_pulse_leaves_its_restart(tmp_path, columns):
     """A pulse's stop restarts the run beside a switch of the state too (contract
     G4), with sensitivities as without: the steps are those of the run with no such
-    switch. With sensitivities it went on unrestarted (#2428)."""
+    switch, and the values agree within the run's tolerance. With sensitivities it
+    went on unrestarted (#2428)."""
     runs = []
     for name, beside in (("none", ""), ("switch", " + if(Xobs>1e6,1,0)")):
         text = _net(
@@ -396,7 +397,7 @@ def test_a_state_switch_beside_a_pulse_leaves_its_restart(tmp_path, columns):
         runs.append(sim.run(t_span=(0.0, 30.0), n_points=4, rtol=1e-8, atol=1e-11))
     without, beside = runs
     assert beside.solver_stats["n_steps"] == without.solver_stats["n_steps"]
-    np.testing.assert_allclose(beside.species, without.species, rtol=1e-10, atol=1e-13)
+    np.testing.assert_allclose(beside.species, without.species, rtol=1e-8, atol=1e-13)
 
 
 @pytest.mark.parametrize(

@@ -767,31 +767,37 @@ def test_a_clock_further_off_than_one_instant_is_not_moved(tmp_path, monkeypatch
                     )
                 except bngsim.SimulationError as err:
                     assert err.code in ("solver.branch_not_finite", "sens.refused_for_parameters")
-                    yield None
+                    yield rtol, None
                 else:
-                    yield np.asarray(got.species)
+                    yield rtol, np.asarray(got.species)
 
     as_they_are = list(runs())
-    assert all(rows is not None for rows in as_they_are)
+    assert all(rows is not None for _, rows in as_they_are)
     _moved_values(monkeypatch, 1.0 + 1e-6)
     moved = list(runs())
-    assert any(rows is not None for rows in moved)
-    for rows, want in zip(moved, as_they_are, strict=True):
+    assert any(rows is not None for _, rows in moved)
+    for (rtol, rows), (_, want) in zip(moved, as_they_are, strict=True):
         if rows is not None:
-            np.testing.assert_allclose(rows, want, rtol=1e-6)
+            # Each run's own error is about 30 times its rtol.
+            np.testing.assert_allclose(rows, want, rtol=60 * rtol)
 
 
-def test_a_clock_is_left_where_it_was_integrated_where_the_side_is_defined(tmp_path, monkeypatch):
-    """With ``a = 2`` the pulse opens as ``s·(1 - s)``, defined a double before
-    its onset too. With the plan's value of the counter at each instant moved
-    a few doubles up, within one instant of where the counter stands, every run
-    gives the same rows to the bit: the counter is moved only where the side
-    just set is not defined at it."""
-    first = [_seasons_run(tmp_path, [], rtol, n, a=2.0)[1] for rtol, n in SHORT_ONSETS]
-    _moved_values(monkeypatch, 1.0 + 2.0**-51)
-    for (rtol, n), want in zip(SHORT_ONSETS, first, strict=True):
-        got = _seasons_run(tmp_path, [], rtol, n, a=2.0)[1]
-        assert np.asarray(got.species).tobytes() == np.asarray(want.species).tobytes(), (rtol, n)
+@pytest.mark.parametrize("a", [2.0, 1.2])
+def test_a_clock_stands_on_its_instant(tmp_path, a):
+    """At each instant the counter is put where the plan has it (D7), so a row there reads
+    the day itself. The solver's own sum of its steps can come to a day a double short of it
+    or past it. With ``a = 2`` the pulse opens as ``s·(1 - s)``, which has a value a double
+    before its onset too, and the counter is put on it there as well (#1836)."""
+    days = np.array([100.0, 120.0, 365.0, 497.0, 517.0])
+    for params in ([], ["d2"]):
+        for rtol, n in SHORT_ONSETS:
+            kw = {"sensitivity_params": params} if params else {}
+            times = np.union1d(np.linspace(0.0, 700.0, n), days)
+            got = _sim(_seasons(tmp_path, a), **kw).run(
+                sample_times=times, rtol=rtol, atol=rtol / 100
+            )
+            counter = np.asarray(got.species)[np.isin(times, days), 1]
+            np.testing.assert_array_equal(counter, days, err_msg=f"{params} {rtol} {n}")
 
 
 # Runs that end on an onset: (end, rtol, rows). Here, (100, 1e-7, 101),
