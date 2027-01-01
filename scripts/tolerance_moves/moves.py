@@ -65,6 +65,8 @@ VALUES: dict[str, list] = {
     "kAtAPole": [1, 1e10, 1e50, 1e100, 1e200, 1e300],
     "kFarStartScales": [0, 1e20, 5e24, 1e25, 5e25, 1.5e26, 2e26, 1e30, 1e300],
     "kFarStartFloor": [0, 1e3, 1e5, 1e7, 1e12, 1e20, 1e25, 1e300],
+    "kStepsNeverTaken": [0, 1e6, 1e14, 1e17, 1e300],
+    "kCreepingSteps": [0, 1000, 10000, 1000000],
     "kInBandScales": [0, 1e-12, 1e-10, 3e-10, 1e-6, 2e-6, 1e-3, 100],
     "kFarAtStepStart": [0, 2, 3, 5],
     "kAtPole": [0, 1, 3, 5],
