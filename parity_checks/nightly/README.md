@@ -109,6 +109,12 @@ The same goes for an rr_ssa row the replay judged over the partial or extended
 horizon the archive holds. Each night's `verdicts.json` says which side it ran
 (`reference_source`). The row stays in the report, with its reason; either kind
 still alerts between two replays.
+A row whose per-model cap fell inside a live run of the reference engine (rr_ssa's
+`REFERENCE_FAILED (reference_too_slow)`) is reported, not alerted, in both comparisons,
+when the reference call began within twice bngsim's seconds for the row in the
+earlier file plus 15 s (`reference_ran_out_the_cap` in `verdicts.py`): the reference
+ran out the clock, not bngsim. A call that began later than that means bngsim took
+the time, and the row alerts as the TIMEOUT it was before.
 
 rr_ssa picks a model's horizon by wall time on a live night only: a replay takes it
 from the archive, so a weekday verdict does not depend on the runner (#1603). On
@@ -116,12 +122,6 @@ the weekly live night, a model whose slowest replicate runs near `REP_WALL_CAP`
 (0.6 s, in `ssa_screen.py`) can still read PASS on a fast runner and DIFF
 (`partial_horizon`) on a slow one, and alert. Its `rep_max_sec` in `report.json`
 shows how near it is.
-A row whose per-model cap fell inside a live run of the reference engine (rr_ssa's
-`REFERENCE_FAILED (reference_too_slow)`) is reported, not alerted, in both comparisons,
-when the reference call began within twice bngsim's seconds for the row in the
-earlier file plus 15 s (`reference_ran_out_the_cap` in `verdicts.py`): the reference
-ran out the clock, not bngsim. A call that began later than that means bngsim took
-the time, and the row alerts as the TIMEOUT it was before.
 
 `flaky.json` lists cases whose verdict or solver work measurably changes on
 identical code (with the runs that show it); their changes are reported and never

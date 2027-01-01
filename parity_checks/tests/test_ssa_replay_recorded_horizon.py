@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import ssa_attribution as SA
 import ssa_screen as SS
 
 bngsim = pytest.importorskip("bngsim")
@@ -89,7 +90,7 @@ class _Queue:
 @pytest.fixture
 def screen(tmp_path, monkeypatch):
     """``screen(xml, full_sec, record_to=... | replay=...)`` -> (the worker's row, the
-    horizons it ran bngsim's ensemble over)."""
+    horizons it ran bngsim's ensemble over). bngsim raises over ``fails_over``."""
     real = SS.rc.bn_ssa_replicates
     monkeypatch.setattr(SS, "PROBE_DIR", tmp_path / "_probe")
     monkeypatch.setattr(SS.rc, "measure_ssa_warmup", lambda **k: {})
@@ -103,13 +104,15 @@ def screen(tmp_path, monkeypatch):
     def no_roadrunner(*args, **kwargs):
         raise AssertionError("RoadRunner was run during a replay")
 
-    def run(xml, full_sec, *, record_to=None, replay=None):
+    def run(xml, full_sec, *, record_to=None, replay=None, fails_over=None):
         horizons: list[float] = []
 
         def on_this_runner(xml_, t_start, t_end, *args, rep_timeout=None):
             horizons.append(float(t_end))
             if rep_timeout is not None and full_sec * float(t_end) / T_END > rep_timeout:
                 raise bngsim.SimulationTimeout("a replicate ran past the cap")
+            if float(t_end) == fails_over:
+                raise bngsim.SimulationError("a broken engine")
             return real(xml_, t_start, t_end, *args)
 
         monkeypatch.setattr(SS.rc, "bn_ssa_replicates", on_this_runner)
@@ -225,6 +228,20 @@ def test_ensembles_that_disagree_where_the_record_ends_are_not_called_quiet(tmp_
     assert row["status"] == "archive_unreplayable"
     assert "t=0→200" in row["error"]
     assert horizons == [T_END, T_END * 10]
+
+
+def test_a_bngsim_that_fails_over_a_recorded_longer_horizon_is_an_error(tmp_path, screen):
+    """It ran that horizon when it was recorded, so the row must not go back to a
+    pass with nothing compared, which the nightly would list as an improvement."""
+    xml, arch = _quiet(tmp_path), tmp_path / "arch"
+    screen(xml, 0.001, record_to=arch)
+    row, _ = screen(xml, 0.001, replay=arch, fails_over=T_END * 10)
+    assert row["status"] == "error"
+    assert row["error"].startswith("bngsim: SimulationError: ")
+    assert SA.case_to_job_result(row).outcome == "EXCEPTION"
+    # A live run tries the longer horizon only to compare more, as before.
+    row, _ = screen(xml, 0.001, fails_over=T_END * 10)
+    assert (row["status"], row["n_compared"]) == ("pass", 0)
 
 
 def test_a_live_run_still_caps_each_replicate(tmp_path, screen):

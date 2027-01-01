@@ -951,7 +951,9 @@ def _extended_adjudicate(
     #805). ``horizons`` are the ones a replay's record holds: the ladder stops where
     they do (issue #1603). The model is then as quiet as the recorded run left it,
     unless the ensembles disagree over the last of them. That run agreed there, or
-    went on, so the record cannot settle the row: ``ArchiveMiss``."""
+    went on, so the record cannot settle the row: ``ArchiveMiss``. An error bngsim
+    raises over one of them is raised again, since it ran that horizon when it was
+    recorded; on a live run the model just stays quiet."""
     import bngsim  # for SimulationTimeout in the ×10-ladder loop below
 
     rr_ssa = rr_ssa or rc.rr_ssa
@@ -971,14 +973,19 @@ def _extended_adjudicate(
             bn_times, bn_arr, bn_names, _diag, bn_timing = rc.bn_ssa_replicates(
                 xml, 0.0, h, n_steps + 1, n, seed_base, rep_timeout=rep_timeout
             )
-            rr_times, rr_arr, rr_names, rr_timing = rr_ssa(xml, 0.0, h, n_steps + 1, n, seed_base)
-        except ArchiveMiss:
-            raise
         except bngsim.SimulationTimeout:
             # Grown into intractable (event-count-bomb) territory — stop; the model
             # stays a vacuous gray gap (no window both quiet-enough to finish AND
             # active-enough to clear the floor was found on the ×10 ladder).
             return None
+        except Exception:
+            if horizons is not None:
+                raise
+            return None
+        try:
+            rr_times, rr_arr, rr_names, rr_timing = rr_ssa(xml, 0.0, h, n_steps + 1, n, seed_base)
+        except ArchiveMiss:
+            raise
         except Exception:
             return None
         try:
@@ -1852,7 +1859,14 @@ def _worker(
         except ArchiveMiss as miss:
             q.put(_not_from_archive(entry, ref, miss))
             return
-        except Exception:
+        except Exception as exc:
+            if replay:
+                # bngsim ran this horizon when it was recorded, and now fails there.
+                entry.pop("max_mean_z", None)
+                entry["status"] = "error"
+                entry["error"] = f"bngsim: {type(exc).__name__}: {exc}"[:500]
+                q.put(entry)
+                return
             ext = None
         if ext is not None:
             eh = ext.pop("horizon")
