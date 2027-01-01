@@ -445,6 +445,8 @@ static std::string sensitivity_restart_hint(double t_now, const CvodeUserData &d
 // So it does until kCreepingSteps steps in a row have only crept: from t = 1e16,
 // where the doubles are 2 apart, the first hundred steps of a model on a time
 // scale of 1 are shorter than that, and a max_steps of 100 is a batch of them.
+// And a run that creeps up to a pole fails on it within some 30,000 steps, with
+// the law named, which says more than this refusal.
 //
 // A collapsed step is also what a nan in the right-hand side looks like from
 // out here, so the message ends with whatever non-finite witness this run left
@@ -457,7 +459,7 @@ static std::string sensitivity_restart_hint(double t_now, const CvodeUserData &d
 // with the stall itself (issue #928) and the retry ends, the flag left as it
 // is.
 constexpr double kStepsNeverTaken = 1e10;
-constexpr long kCreepingSteps = 10000;
+constexpr long kCreepingSteps = 100000;
 
 // Whether `steps` steps that took the clock from `from` to `to` only crept by its rounding, with
 // `target` out of reach at that rate.

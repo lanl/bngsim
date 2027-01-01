@@ -70,3 +70,14 @@ def test_a_far_clock_in_short_batches_is_answered(max_steps):
     sim = bngsim.Simulator(bngsim.Model.from_antimony_string(src), method="ode")
     result = sim.run((1e16, 1.5e16), 3, max_steps=max_steps, timeout=_TIMEOUT)
     assert np.asarray(result.species)[-1] == pytest.approx([0, 1], abs=1e-6)
+
+
+def test_a_pole_is_named_where_the_run_gets_to_it():
+    """Y falls to the pole of 0.229*X/(0.1 + Y); the clock creeps there for over 20,000 steps."""
+    src = (
+        "model m\n species X = 0.1, Y = 0.1; J1: X -> ; 0.35*exp(-Y);"
+        " J2: X -> ; 0.229*X/(0.1+Y); J3: Y -> ; 7.016*(X/X)^0.5;\nend"
+    )
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(src), method="ode", codegen=False)
+    with pytest.raises(bngsim.SimulationError, match=r"J2\(\) = "):
+        sim.run((0, 1), 5, timeout=_TIMEOUT)
