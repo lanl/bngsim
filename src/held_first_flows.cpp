@@ -464,10 +464,9 @@ std::vector<FirstStep> read_first_flows(Integrator &integ, double t, double span
     std::vector<FirstStep> steps;
     // One look `h` past the instant. Whether there was one.
     const auto look = [&](double h) {
-        const double later = (t + h) - t;
-        if (!(later > 0.0) || !ahead.go(later))
+        if (!ahead.go(h))
             return false;
-        steps.push_back({later, ahead.x(), ahead.s()});
+        steps.push_back({h, ahead.x(), ahead.s()});
         return true;
     };
     const double least = kLeastLook * std::max(std::fabs(t), span);
