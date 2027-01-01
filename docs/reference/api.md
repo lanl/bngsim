@@ -205,7 +205,9 @@ parameters or live particle counts are changed between simulation segments.
 
 Constructor:
 - **`RuleMonkeySession(xml_path, *, molecule_limit, block_same_complex_binding)`** —
-  Create a RuleMonkey session from a BNGL-generated NFsim XML file
+  Create a RuleMonkey session from a BNGL-generated NFsim XML file.
+  `block_same_complex_binding` is `True` and can be left out; `False` raises a
+  `UsageError`
 
 Session control:
 - **`initialize(seed, t_start=None)`** — Initialize the live RuleMonkey system

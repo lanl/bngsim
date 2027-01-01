@@ -96,7 +96,7 @@ class NfsimSession:
         molecule then stands in for each complex as that reactant, and with
         ``False`` a rule does not fire where its other reactant is that same
         molecule: in one dimer ``A.A`` under ``A() + A(s~0) -> A() + A(s~1)``,
-        one subunit never converts, as with RuleMonkey's ``False``.
+        one subunit never converts.
     traversal_limit : int, optional
         NFsim ``-utl N``: after a firing, NFsim looks for the matches the firing
         may have changed only within ``N - 1`` bonds of the molecules it changed.

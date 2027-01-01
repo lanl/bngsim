@@ -133,8 +133,8 @@ The runtime severity model is two-level:
     When both reactant patterns are structurally identical
     (`A(b)%x + A(b) -> ...`), BNG2 emits `symmetry_factor="0.5"` and RM
     applies it, like it does on every other rate law. The propensity the
-    local paths build from `Σ w·f(mol)` is the *ordered* distinct-pair
-    sum, and the 0.5 converts it to unordered.
+    local paths build from `Σ w·f(mol)` counts *ordered* pairs, and the
+    0.5 converts it to unordered.
     Note that the **pinned NFsim release disagrees here, and is wrong**:
     it constructs every rate law except the `setBaseRate()` ones with
     `baseRate = 1` and never recovers the symmetry factor, so a symmetric
@@ -458,13 +458,12 @@ The runtime severity model is two-level:
 
 ### Strict BNGL semantics
 
-- `block_same_complex_binding` is **on by default**, and from 4.0 it is
-  always on. Bimolecular rules only fire across distinct complexes;
-  intramolecular ring-closure must be written as an explicit
-  `A(x).B(y) -> A(x!1).B(y!1)` rule. NFsim blocks same-complex binding
-  with `-bscb`, and in NFsim 1.14.3 with `-cb` alone, which BNG2.pl's
-  `simulate_nf` passes by default.
-- The same flag enforces the `+` between product patterns. Take a bond the
+- Bimolecular rules only fire across distinct complexes; intramolecular
+  ring-closure must be written as an explicit `A(x).B(y) -> A(x!1).B(y!1)`
+  rule. NFsim blocks same-complex binding with `-bscb`, and in NFsim
+  1.14.3 with `-cb` alone, which BNG2.pl's `simulate_nf` passes by
+  default.
+- The `+` between product patterns is enforced too. Take a bond the
   rule deletes between two molecules its map sends into different product
   patterns. Once all of the rule's operations apply (every bond it breaks
   or makes, every molecule it deletes), those two molecules must be in
@@ -474,11 +473,10 @@ The runtime severity model is two-level:
   holds whatever the number of reactant patterns. A deleted bond whose two
   molecules stay in one product pattern (`A(b!1,c!2).B(a!1,c!2) ->
   A(b,c!2).B(a,c!2)`) is not a `+` and is not tested this way. The `.`
-  that keeps them together is the `ensureConnected` check, which runs
-  whatever the flag. Before issue #102 the test ran only for rules with
-  one reactant pattern. It checked one deleted bond at a time, and it
-  treated every deleted bond of a rule with several product patterns as a
-  `+`.
+  that keeps them together is the `ensureConnected` check. Before issue
+  #102 the test ran only for rules with one reactant pattern. It checked
+  one deleted bond at a time, and it treated every deleted bond of a rule
+  with several product patterns as a `+`.
 - Testing the two ends of each deleted bond decides the `+` and `.` only
   when each reactant pattern is held together by its own bonds, is cut by
   them into at most two pieces, and loses no molecule out of its complex.
@@ -490,37 +488,23 @@ The runtime severity model is two-level:
   (`A(b!1).B(a!1,c!2).C(b!2) -> A(b) + C(b)`), a pattern cut into three
   pieces (`Ta(b!1,c!2).Tb(a!1).Tc(a!2) -> Ta(b,c) + Tb(a) + Tc(a)` on a
   Ta.Tb.Tc ring, which never fires), and a molecule joined to its pattern
-  only by `.`. The loader decides which rules need it; the `+` part of the
-  split follows this flag, except for a delete without `DeleteMolecules`,
-  which NFsim refuses and RM always tests in full.
+  only by `.`. The loader decides which rules need it.
 - A rule whose right-hand side can never be true never fires, as in BNG2,
   which generates no reaction for it (issue #105). One kind writes two
   molecules into one product pattern that nothing joins: they come from
   different reactant patterns, which sit in different complexes, or the
   rule creates one of them, and no bond it adds joins them
-  (`A(s~0) + B(a) -> A(s~1).B(a)`). That rule never fires under either
-  setting of the flag. The other kind writes two molecules of one complex
-  into different product patterns and deletes no bond or molecule that
-  could part them (`A(s~0).B(t~0) -> A(s~1) + B(t~1)`). That one never
-  fires under this flag; with it off, the `+` is not tested and the rule
-  fires, as a deleted bond's would. Either way the load reports the rule as
-  a warning, not an error: BNG2 runs the model, and the rule is almost
-  surely a mistake.
-- **Deprecated: turning the flag off** (`set_block_same_complex_binding(false)`,
-  CLI `-no-bscb`; issue #139). Off, neither half of the `+` is tested, apart
-  from a delete without `DeleteMolecules` (above) and a binding on the
-  Arrhenius exact path (below), which are tested whatever the flag: a
-  bimolecular rule may take both reactants from one complex, and a rule's
-  products need not come apart. That is NFsim run with neither `-cb` nor
-  `-bscb`, a mode without complex bookkeeping, and not a reading of BNGL:
-  BNG2's network never lets one complex supply both reactant patterns of a
-  `+`, and generates no reaction for a `+` that cannot hold. On one
-  `A(x,y!1).B(x,y!1)` dimer under `A(x) + B(x) <-> A(x!1).B(x!1)` at
-  kf = kr = 1, the x ring is closed about half the time with the flag off,
-  as in NFsim with no flags, and never with it on, as in BNG2's network and
-  in NFsim with `-cb` or `-bscb`. The first call with `false` in a process
-  prints a deprecation warning, and 4.0 removes the setting. To reproduce
-  an NFsim run made with neither `-cb` nor `-bscb`, run NFsim.
+  (`A(s~0) + B(a) -> A(s~1).B(a)`). The other kind writes two molecules of
+  one complex into different product patterns and deletes no bond or
+  molecule that could part them (`A(s~0).B(t~0) -> A(s~1) + B(t~1)`).
+  Either way the load reports the rule as a warning, not an error: BNG2
+  runs the model, and the rule is almost surely a mistake.
+- **There is no loose mode** (issue #139). Until 3.17.0,
+  `set_block_same_complex_binding(false)` and the CLI's `-no-bscb` turned
+  both halves of the `+` off, which is NFsim run with neither `-cb` nor
+  `-bscb`: a mode without complex bookkeeping, and not a reading of BNGL.
+  The method is gone and the flag is refused. To reproduce an NFsim run
+  made in that mode, run NFsim.
 
 ### Parameter overrides
 
@@ -618,9 +602,14 @@ The runtime severity model is two-level:
   `y min(x,c)`. `x*1` and `-x` are numbers, and false.
 
   This is so in a parameter only. BNG2's own simulators and NFsim take 0.0
-  for false in a function, and so does RuleMonkey. And an override to the
-  value a parameter is loaded with moves nothing, so `set_param("x", 0)`
-  leaves `x` true, where `setParameter("x",0)` in BNG2 makes it false.
+  for false in a function, and so does RuleMonkey.
+
+  An override is a number, and its 0 is false (issue #275). So
+  `set_param("x", 0)` makes `p` 7, as `setParameter("x",0)` does in BNG2, and
+  so does the point `x` = 0 of a `parameter_scan`. This is the one case where
+  an override to the value a parameter is loaded with moves anything. Up to
+  3.16.0 it left `p` at 5. `clear_param_overrides` brings back the 0.0 of the
+  text, which is true.
 
   In BNG2 2.9.4 and 2.9.5 `x && y` is the value of `y`, and in other versions
   it is 1. The cascade follows whichever gives the `value` in the XML. Where
@@ -736,9 +725,8 @@ section does not list.
 
 - `set_param`, `clear_param_overrides`, `set_initial_amount`,
   `clear_initial_amount_overrides`, `set_molecule_limit`,
-  `set_block_same_complex_binding` (deprecated, removed in 4.0) — applied
-  at the next `run()` / `initialize()` (throw if a session is currently
-  active).
+  `set_max_clock_step` — applied at the next `run()` / `initialize()`
+  (throw if a session is currently active).
 - `get_parameter`, `get_initial_amount`, `initial_species` — read the
   configuration the next run would use; callable with or without a live
   session, since they describe the initial state rather than the pool.
@@ -858,15 +846,15 @@ Two things follow for the sampler, and both are enforced:
   on the D extends to `A(d!1).D(d!1)`. Treating the dead end as a null event
   instead would fire the rule slow by exactly the fraction that dead-ends —
   a factor of 2 in that example.
-- **The whole assignment must be injective.** Rejecting same-molecule
-  *seeds* is not enough: a molecule pulled in through one pattern's bonds
-  can be another pattern's match as well (`A(s,d!1).A(s,d!1) + A(s)` can
-  draw the dimer's second A for the second slot), and firing on that
-  consumes one molecule twice — under `DeleteMolecules`, deleting it twice.
-  Such a draw is rejected as a null event. The propensity counts it, so the
-  rejection makes the realized rate the injective count exactly rather than
-  approximately. Under `-bscb` these draws are already gone: the two seeds
-  share a complex, so the same-complex check rejects them first.
+- **The reactants must come from different complexes.** That is BNGL's
+  `+`, and rejecting same-molecule *seeds* is not enough for it. The
+  propensity also counts the pairs whose seeds share a complex. Such a draw
+  is rejected as a null event, so the realized rate is exactly the count
+  over different complexes, as in BNG2's network. The same check keeps one
+  molecule from being consumed twice: a molecule pulled in through one
+  pattern's bonds can be another pattern's match as well
+  (`A(s,d!1).A(s,d!1) + A(s)` can draw the dimer's second A for the second
+  slot), but the two seeds are then in one complex.
 
 ## MatchOnce
 
@@ -1002,28 +990,30 @@ per molecule, `A + A + A` gives `k·N(N−1)(N−2)/6` and `A + B + C` gives
 
 Reactants are drawn one slot at a time, weighted by embedding count, and
 retried until the `n` seeds are distinct — which reproduces exactly the
-distribution the propensity integrates, so for a rule of single-molecule
-patterns no null events are spent on coincidences.
+distribution the propensity integrates, so no null event is spent on drawing
+one molecule as two seeds.
 
 Within a slot, the embedding is drawn from the seed embeddings that actually
 extend to a whole match — the ones `c_i(m)` counted, as described under
 "Multi-molecule reactant patterns" above.
 
-A multi-molecule pattern needs one more step. Seed distinctness does not
-prevent a molecule pulled into one slot's complex from also being another
-slot's seed, or from sitting inside another slot's complex — firing on such
-a draw would consume one molecule twice. Those draws are counted by the
-propensity above and rejected by the sampler as null events, so the realized
-rate is the injective count `D_inj` exactly:
+The `+` needs one more step: the seeds must sit in `n` different complexes,
+not only be `n` different molecules. Draws in which two seeds share a complex
+are counted by the propensity above and rejected by the sampler as null
+events. They include every draw that would consume one molecule twice, since
+the molecules a pattern pulls in are in its seed's complex. So where `D` is
+the sum above, and `D_cx` the same sum over seeds in different complexes, the
+realized rate is `D_cx` exactly, as in BNG2's network:
 
 ```
-D · k · sf · (D_inj / D)  =  D_inj · k · sf
+D · k · sf · (D_cx / D)  =  D_cx · k · sf
 ```
 
 This is the same inflated-propensity/null-event trick the bimolecular
 sampler uses for same-molecule and same-complex draws; the cost is wasted
-SSA cycles in proportion to how often the patterns overlap, which is rare —
-and rarer still under `-bscb`, which rejects same-complex seed pairs first.
+SSA cycles in proportion to how often two seeds share a complex. That is
+rare in a population of small complexes, and can be most draws when the
+matches sit in a few large ones.
 
 ### What is and is not covered
 
@@ -1200,7 +1190,7 @@ so the rule fires at BNG2's rate.
   away.
 - A rule that makes its bond joins two complexes, as BNG2 applies a rule
   with two reactant patterns, so a drawn pair already in one complex never
-  fires, under `-no-bscb` too.
+  fires.
 - `set_param` on `phi`, `Ea0`, an energy, or anything they are written in
   terms of re-resolves them for the next run.
 

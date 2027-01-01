@@ -25,7 +25,6 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -2241,7 +2240,7 @@ int product_pattern_of(const Rule& rule, int reactant_flat) {
 // holding none of the molecules the rule names is allowed only under
 // DeleteMolecules.
 //
-// Under -bscb each reactant pattern starts in a complex of its own, and only
+// Each reactant pattern starts in a complex of its own, and only
 // a bond the rule adds joins two of them.  So the reactant patterns, and the
 // molecules the rule adds, fall into groups joined by the added bonds, and
 // each group ends up in one complex unless the rule deletes a bond or a
@@ -2543,6 +2542,7 @@ void compile_patterns(Model& model) {
     for (auto& pm : pat.molecules)
       if (pm.type_index >= 0)
         compile_components(model.molecule_types[pm.type_index], pm);
+    pat.bonded = build_pattern_adjacency(pat, 0, static_cast<int>(pat.molecules.size()));
   };
   for (auto& rule : model.rules) {
     compile(rule.reactant_pattern);
@@ -4572,10 +4572,8 @@ Model load_model(const std::string& xml_path,
              "Rule '" + rule.id + "' (" + rule.name +
                  ") writes molecules that start in one complex into different product "
                  "patterns, and deletes no bond or molecule that could part them. "
-                 "BioNetGen generates no reaction for such a rule, and RM never fires it "
-                 "while block_same_complex_binding (the default) enforces the + between "
-                 "product patterns. Delete the bond that holds them together, or write a "
-                 ". between them."});
+                 "BioNetGen generates no reaction for such a rule, and RM never fires it. "
+                 "Delete the bond that holds them together, or write a . between them."});
     }
 
     // The `TotalRate` keyword.  BNG2.pl does not implement it for network
@@ -5616,14 +5614,17 @@ struct RuleMonkeySimulator::Impl {
     reset_to_loaded_values();
     if (!param_overrides.empty()) {
       // The cascade works from the full values.  An override to the loaded
-      // value moves nothing: 0.33333333 is how the XML writes 1/3.
+      // value leaves the value as it is: 0.33333333 is how the XML writes 1/3.
+      // But an override is a number, whose 0 is false, also where the text of
+      // the parameter has a zero that is true, `0.0` (issue #275).
       for (auto& [name, val] : model.parameters) {
         auto const oit = param_overrides.find(name);
-        bool const moved = oit != param_overrides.end() &&
-                           !same_parameter_value(oit->second, base_parameters.at(name));
+        bool const overridden = oit != param_overrides.end();
+        bool const moved =
+            overridden && !same_parameter_value(oit->second, base_parameters.at(name));
         val = moved ? oit->second : full_values_.at(name);
         if (auto const tit = truths_.find(name); tit != truths_.end())
-          tit->second = moved ? static_cast<double>(val != 0) : full_truths_.at(name);
+          tit->second = overridden ? static_cast<double>(val != 0) : full_truths_.at(name);
       }
       cascade_overrides();
       // Functions and energy patterns read these (issue #269).
@@ -6208,26 +6209,6 @@ void RuleMonkeySimulator::set_max_clock_step(double dt) {
     throw std::runtime_error(msg.str());
   }
   impl_->max_clock_step = dt;
-}
-
-void RuleMonkeySimulator::set_block_same_complex_binding(bool value) {
-  if (impl_->session)
-    throw std::runtime_error("Cannot set_block_same_complex_binding during active session");
-  // `false` is deprecated, and the method goes in 4.0 (issue #139).  Say so
-  // once per process: a host that builds many simulators, such as a fitting
-  // loop, would otherwise repeat the line for every one.
-  if (!value) {
-    static std::once_flag warned;
-    std::call_once(warned, [] {
-      std::fprintf(stderr,
-                   "Warning: set_block_same_complex_binding(false) (-no-bscb) is deprecated and "
-                   "will be removed in RuleMonkey 4.0. It runs NFsim's loose mode without "
-                   "complex bookkeeping, which is not a BNGL semantics: a bimolecular rule may "
-                   "take both reactants from one complex, and a rule's products need not come "
-                   "apart. See issue #139.\n");
-    });
-  }
-  impl_->model.block_same_complex_binding = value;
 }
 
 // ---------------------------------------------------------------------------

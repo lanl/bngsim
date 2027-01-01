@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(RuleMonkey VERSION 3.16.0 LANGUAGES CXX)
+project(RuleMonkey VERSION 3.17.0 LANGUAGES CXX)
 
 if(CMAKE_VERSION VERSION_LESS 3.21)
     if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
@@ -149,6 +149,27 @@ endif()
 option(RULEMONKEY_ENABLE_DEV_PROFILES "Compile in engine dev profiler instrumentation" OFF)
 if(RULEMONKEY_ENABLE_DEV_PROFILES)
     target_compile_definitions(rulemonkey PRIVATE RM_DEV_PROFILES)
+endif()
+
+# ---------------------------------------------------------------------------
+# macOS: export no symbols from the executables.
+#
+# ExprTk's templates leave tens of thousands of weak symbols in every program
+# that links the library.  When a program exports them, the macOS loader looks
+# each one up by name before main() runs, which took 0.2 s at every start of
+# rm_driver (2026-12-29, Intel i5-8500B) and takes 3 ms without them.  Nothing
+# loads symbols from these programs.
+#
+# Directory-wide, so it covers the tools, the tests and the examples, all
+# declared below.  It is not a property of the library, so a program outside
+# this tree that links RuleMonkey keeps its own link line.
+# ---------------------------------------------------------------------------
+if(APPLE)
+    include(CheckLinkerFlag)
+    check_linker_flag(CXX "LINKER:-no_exported_symbols" RM_HAVE_NO_EXPORTED_SYMBOLS)
+    if(RM_HAVE_NO_EXPORTED_SYMBOLS)
+        add_link_options("LINKER:-no_exported_symbols")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

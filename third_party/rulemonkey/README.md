@@ -119,31 +119,28 @@ RuleMonkey applies BNGL's `+` as BioNetGen's network does: a bimolecular
 rule takes its reactants from different complexes, and molecules written
 into different product patterns end in different complexes. NFsim blocks
 same-complex binding when run with `-cb` or `-bscb`, and BioNetGen's
-`simulate_nf` passes `-cb` by default. Both CLIs still accept `-no-bscb`,
-which drops both checks to copy NFsim run with neither flag, a mode without
-complex bookkeeping that BNGL does not define. `-no-bscb` is deprecated and
-will be removed in 4.0 (issue #139).
+`simulate_nf` passes `-cb` by default. Both CLIs accept `-bscb`, which has no
+effect, and refuse `-no-bscb`, which turned the checks off until 3.17.0
+(issue #139).
 
 ## Behavior differences vs NFsim
 
 Two intentional differences are worth knowing about when comparing RM
 and NFsim runs of the same BNGL model:
 
-1. **Strict BNGL semantics.** RM enforces the `+` on both sides of a rule,
-   as BioNetGen's network does (`block_same_complex_binding`). NFsim
-   blocks same-complex binding only with `-cb` or `-bscb` (`simulate_nf`
-   passes `-cb` by default), and even then it does not always test the `+`
-   between product patterns: a unimolecular `+` rule breaks a ring bond
-   whose molecules stay connected, where BioNetGen generates no reaction
-   (RuleWorld/nfsim#61). Run with neither flag (directly, or `simulate_nf`
-   with `complex=>0`), NFsim also binds within a complex, a mode BNGL does
-   not define. To reproduce such a run, run NFsim. RM's `-no-bscb` copies
-   that mode, but it is deprecated and will be removed in 4.0. See
+1. **Strict BNGL semantics.** RM enforces the `+` on both sides of a
+   rule, as BioNetGen's network does. NFsim blocks same-complex binding
+   only with `-cb` or `-bscb` (`simulate_nf` passes `-cb` by default),
+   and even then it does not always test the `+` between product
+   patterns: a unimolecular `+` rule breaks a ring bond whose molecules
+   stay connected, where BioNetGen generates no reaction
+   (RuleWorld/nfsim#61). Run with neither flag (directly, or
+   `simulate_nf` with `complex=>0`), NFsim also binds within a complex,
+   a mode BNGL does not define. To reproduce such a run, run NFsim. See
    [`docs/model_semantics.md`](docs/model_semantics.md) § "Strict BNGL
    semantics" for the precise LHS-`+` / RHS-`+` rules and
    [`docs/troubleshooting.md`](docs/troubleshooting.md) § "Differs from
-   NFsim by a small but reproducible amount" for the practical
-   guidance.
+   NFsim by a small but reproducible amount" for the practical guidance.
 2. **`TotalRate` on a symmetry-permutable reactant pattern is refused.**
    Where a rule's reactant pattern touches a component that its molecule
    type declares more than once, NFsim expands the rule into one reaction

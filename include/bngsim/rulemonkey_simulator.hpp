@@ -112,7 +112,6 @@ class RuleMonkeySimulator {
     // species is held at the same amount (issue #2193).
     std::vector<std::pair<std::string, double>> seed_amounts() const;
     void set_molecule_limit(int limit);
-    void set_block_same_complex_binding(bool enabled);
 
     // Whether the model reads the clock (time(), or a table function indexed
     // by time); true by default. If it does, `run` puts the seed state at

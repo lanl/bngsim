@@ -374,10 +374,10 @@ thrown, because the run can go on. Examples:
   them. Only hand-edited XML can have one; a cycle among the `value`
   attributes is refused at load.
 
-## Deprecated
+## Removed
 
-`set_block_same_complex_binding(false)` (the CLI's `-no-bscb`) is deprecated
-and prints a warning the first time it is called in a process. RuleMonkey 4.0
-removes the method, and RuleMonkey then always applies BNGL's `+`. A call with
-`true` only sets the default and can be deleted now. See
+`set_block_same_complex_binding` was removed in 3.17.0 (issue #139). RuleMonkey
+always applies BNGL's `+`, which is what `true`, the default, did. Delete a call
+with `true`; results do not change. `false` ran NFsim's loose mode, which BNGL
+does not define; to reproduce such a run, run NFsim. See
 [BNGL coverage and semantics](model_semantics.md#strict-bngl-semantics).

@@ -1972,6 +1972,35 @@ def test_the_runner_reads_bng_nfs_archive_as_nf_jobs(tmp_path):
     assert job.path.read_text() == "<xml/>"
 
 
+def test_an_archive_made_with_blocking_off_leaves_rulemonkey_out(monkeypatch, tmp_path):
+    """RuleMonkey refuses ``block_same_complex_binding=False``, so a job an
+    archive recorded with it has no RuleMonkey run to compare NFsim's with. The
+    row is a SKIP that says so, and no session is built for it."""
+    import differential_run as RUN
+
+    meta = {
+        "track": "nf",
+        "model_id": "loose",
+        "n_rep": 2,
+        "nf_bscb": False,
+        "build": {"artifact_text": "<xml/>"},
+        "run": {"t_start": 0.0, "t_end": 1.0, "n_steps": 1, "mode": "single_segment"},
+    }
+    blob = np.frombuffer(json.dumps(meta).encode(), dtype=np.uint8)
+    np.savez_compressed(tmp_path / "loose.npz", meta=blob)
+    (job,) = RUN.nf_jobs(tmp_path, 20, tmp_path)
+    assert job.sim == {"block_same_complex_binding": False}
+
+    def built(*a, **kw):
+        raise AssertionError("a session was built")
+
+    monkeypatch.setattr(bngsim, "NfsimSession", built)
+    monkeypatch.setattr(bngsim, "RuleMonkeySession", built)
+    v = D.check_all(job, None)["nf_reject_vs_exact"]
+    assert v.status == "skip", v
+    assert "RuleMonkey left out" in v.note and "block_same_complex_binding=False" in v.note, v
+
+
 # ── Generated models and the shrinker (#1306) ──
 
 import _generate as G  # noqa: E402
