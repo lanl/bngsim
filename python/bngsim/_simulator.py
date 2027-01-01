@@ -1223,7 +1223,9 @@ class Simulator:
 
         For ``method="ssa"``: unless ``False``, a small pure mass-action model
         with no events gets a compiled propensity vector and the recompute-all
-        loop, reported as ``ssa_diagnostics["propensity_backend"]``.
+        loop, reported as ``ssa_diagnostics["propensity_backend"]``. For
+        ``"ssa"`` and ``"psa"``, rates that read functions are compiled one by
+        one where they can be (issues #2349, #1949).
         ``False`` runs the interpreted propensities, on every engine the
         Simulator builds, ``run_replicates`` and ``run_batch`` included (issue
         #1213). Other methods ignore it.
@@ -1842,16 +1844,17 @@ class Simulator:
             # propensity .so so eligible small mass-action models take the
             # RR-parity recompute-all + flat-scan loop by DEFAULT (no MIR). The
             # C++ side makes the final eligibility/size decision and ignores it
-            # for PSA / events / functional / large-nr models; this just provides
+            # for events / functional / large-nr models; this just provides
             # the artifact, cached on disk so an ensemble compiles once, and
             # _new_ssa_engine hands it to every engine this Simulator builds.
-            # Skipped for PSA (recompute-all needs exact SSA), when
-            # codegen=False, when BNGSIM_SSA_NO_CODEGEN is set, or when a
+            # PSA is given only the per-reaction library of a model whose rates
+            # read functions (issue #1949): its loop scales each rate as it is
+            # set, and takes mass-action ones from the engine's own table.
+            # Skipped when codegen=False, when BNGSIM_SSA_NO_CODEGEN is set, or when a
             # BNGSIM_SSA_PROP_{CC,JIT} env override selects an in-process backend
             # instead (then the C++ side compiles the source itself).
             if (
-                dispatch == "ssa"
-                and codegen is not False
+                codegen is not False
                 and not _ssa_flag_on("BNGSIM_SSA_NO_CODEGEN")
                 and not _ssa_flag_on("BNGSIM_SSA_PROP_CC")
                 and not _ssa_flag_on("BNGSIM_SSA_PROP_JIT")
@@ -1859,7 +1862,10 @@ class Simulator:
                 try:
                     from bngsim._codegen import prepare_ssa_propensity_lib
 
-                    self._ssa_propensity_lib = prepare_ssa_propensity_lib(model) or ""
+                    self._ssa_propensity_lib = (
+                        prepare_ssa_propensity_lib(model, per_reaction_only=dispatch == "psa")
+                        or ""
+                    )
                     if self._ssa_propensity_lib:
                         logger.debug("SSA propensity .so ready: %s", self._ssa_propensity_lib)
                 except Exception:

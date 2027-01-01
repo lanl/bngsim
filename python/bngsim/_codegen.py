@@ -15087,12 +15087,17 @@ def prepare_model_codegen_source(model) -> str | None:
 
 
 @_phases.marked("compile")  # generating the source counts as compiling (#2016)
-def prepare_ssa_propensity_lib(model, *, force_recompile: bool = False) -> str | None:
+def prepare_ssa_propensity_lib(
+    model, *, force_recompile: bool = False, per_reaction_only: bool = False
+) -> str | None:
     """Compile the STRUCTURE-specialized SSA propensity vector to a cached .so.
 
     ``force_recompile`` (measurement only) deletes any cached ``.so`` first so the
     call pays — and times — the real one-time cc compile rather than a disk-cache
     hit; production callers leave it False (cache reuse is the whole point).
+
+    ``per_reaction_only`` builds nothing for a fully mass-action model: PSA has no
+    use for the whole vector (issue #1949).
 
     GH #190. ``NetworkModel.emit_ssa_propensity_source_structure`` emits one C
     function, ``bngsim_ssa_propensities(const double* x, const double* p, double*
@@ -15134,7 +15139,7 @@ def prepare_ssa_propensity_lib(model, *, force_recompile: bool = False) -> str |
         # kernel instead (bngsim._ssa_rate_c), which the engine calls for the
         # propensities a firing affects, or stays interpreted where that declines.
         return _prepare_ssa_rate_lib(core, force_recompile=force_recompile)
-    if not src:
+    if not src or per_reaction_only:
         return None
     # Content hash (the source fully determines the .so) mixed with the codegen
     # version and a tag, so the propensity .so never collides with an RHS .so and
