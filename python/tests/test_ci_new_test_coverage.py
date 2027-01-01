@@ -334,6 +334,9 @@ jobs: {}
         ("on: {\n  pull_request: {paths: ['src/**']}}\n", ["docs/a.md"], None),
         ("on:\n  push: &p\n    paths: ['a']\n  pull_request: *p\n", ["docs/a.md"], None),
         ("on: {push: {paths: ['src/**']}}\n", ["src/a.cpp"], False),
+        # A quoted key is the same key, and an anchor may have a comment.
+        ('on:\n  pull_request:\n    "paths": ["src/**"]\n', ["docs/a.md"], False),
+        (_PATHS.replace("&p\n", "&p  # both\n"), ["src/a.cpp"], True),
         # An empty one filters nothing.
         ("on:\n  pull_request: {}\n", ["anything"], True),
         ("on:\n  pull_request:  # every one\n", ["anything"], True),
@@ -786,7 +789,9 @@ _PY = "python -m pytest"
         (f"{_PY} {_A} --ignore python/tests/test_h*.py", {"test_a", "test_h2", "test_hx"}),
         (f"{_PY} {_A} --deselect python/tests/test_h*.py", {"test_a", "test_h2", "test_hx"}),
         (f"{_PY} python/tests --deselect python/tests/test_h*.py", _ALL - {"test_h1"}),
+        (f"{_PY} {_A} --deselect python/tests/test_h[^1].py", {"test_a", "test_hx"}),
         # With no match it is the argument as written (as before), and after =.
+        (f"{_PY} python/tests --deselect 'python/tests/test_*'*.py", _ALL),
         (f"{_PY} python/tests --ignore-glob python/tests/no*.py", _ALL),
         (f"{_PY} {_A} --ignore=python/tests/test_h*.py", {"test_a"}),
         # A # inside a word is no comment; one where a word starts is, and a
@@ -818,6 +823,7 @@ _PY = "python -m pytest"
         # A command that only says pytest runs none.
         (f"echo pytest && {_PY} {_A}", {"test_a"}),
         (f"echo {_PY} {_A}", set()),
+        (f"true pytest && {_PY} {_A}", {"test_a"}),
         # The digit before a redirect is an option's argument unless joined to it.
         (f"{_PY} --maxfail 4 > /dev/null", _ALL),
         (f"{_PY} &> /dev/null", _ALL),
@@ -1393,6 +1399,8 @@ def test_a_command_that_names_a_path_or_runs_none_is_not_testpaths(command):
 
 def test_a_lone_pytest_line_is_a_command():
     assert ntc.pytest_commands("    steps:\n      - run: pytest\n") == ["      - run: pytest"]
+    assert _cmd("      - run: pytest").whole
+    assert _cmd(f"      - run: pytest -x {_A}").selectors == [_A]
 
 
 def test_pyproject_keeps_pytests_default_python_files():
