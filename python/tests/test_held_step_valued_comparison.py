@@ -181,7 +181,7 @@ def test_its_time_moves_with_the_step(value, comparison, use):
     text = _text(value, comparison, use, 1.3)
     columns = {"k": 0.5, "T": 1.3, "b": 2.4}
     got = np.asarray(_run(text, columns=list(columns)).sensitivities)[-1, 0]
-    h = 1e-5
+    h = 1e-4  # a plain run's X is good to some 1e-10: 1e-6 of the difference
     want = [
         (_x(_run(text, **{p: v + h}))[-1] - _x(_run(text, **{p: v - h}))[-1]) / (2 * h)
         for p, v in columns.items()
