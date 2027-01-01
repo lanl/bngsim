@@ -300,7 +300,8 @@ def _strip_comments(text: str) -> str:
 
 
 def _unfold(lines: list[str]) -> list[str]:
-    """Each folded block (``run: >``) as one line: YAML joins its lines with spaces."""
+    """Each folded block (``run: >``) as YAML folds it: its lines joined with
+    spaces, and a blank one a line's end."""
     out: list[str] = []
     i = 0
     while i < len(lines):
@@ -309,11 +310,14 @@ def _unfold(lines: list[str]) -> list[str]:
         head = re.match(r"(\s*(?:-\s+)?)run:\s*>[-+\d]*\s*(?:#.*)?$", out[-1])
         if not head:
             continue
-        folded = []
+        folded: list[list[str]] = [[]]
         while i < len(lines) and re.match(rf"\s{{{len(head[1]) + 1}}}|\s*$", lines[i]):
-            folded.append(lines[i].strip())
+            if lines[i].strip():
+                folded[-1].append(lines[i].strip())
+            else:
+                folded.append([])
             i += 1
-        out.append(" ".join(folded))
+        out += [" ".join(part) for part in folded]
     return out
 
 

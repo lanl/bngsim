@@ -836,6 +836,10 @@ _PY = "python -m pytest"
         (f"{_PY} python/tests --ignore=python/tests/{{sub,subx}}", _ALL - _SUB - {"subx/test_y"}),
         (f"{_PY} python/tests --deselect python/tests/test_{{a,h1}}.py", _ALL - {"test_a"}),
         (f"{_PY} python/tests --deselect 'python/tests/test_{{a,h1}}.py'", _ALL),
+        (
+            f"{_PY} python/tests/{{test_{{a,h1}},sub/test_x}}.py",
+            {"test_a", "test_h1", "sub/test_x"},
+        ),
         # A command that only says pytest runs none.
         (f"echo pytest && {_PY} {_A}", {"test_a"}),
         (f"echo {_PY} {_A}", set()),
@@ -874,8 +878,9 @@ def test_an_expression_in_the_line_is_its_value_not_shell_syntax():
     expr = "${{ matrix.os == 'x' && 'a b' || 'c' }}"
     w = _cmd(f"python -m pytest --junitxml=r-{expr}.xml {_A} && python -m pytest {_H1}")
     assert w.selectors == [_A, _H1] and not w.unreadable
-    w = _cmd(f"python -m pytest {expr} {_A}")
-    assert w.unreadable == [f"it passes `{expr}`, which is not read"]
+    for one in (expr, "${{ format('{0}', a, b) }}"):  # nor is its , a brace list's
+        w = _cmd(f"python -m pytest {one} {_A}")
+        assert w.unreadable == [f"it passes `{one}`, which is not read"]
 
 
 def test_a_class_bash_takes_for_empty_matches_nothing_and_raises_nothing():
@@ -893,11 +898,15 @@ def test_a_folded_block_is_one_line(tmp_path, head):
     (tmp_path / "w.yml").write_text(
         f"on:\n  pull_request:\njobs:\n  j:\n    steps:\n      {head}\n"
         f"          python -m pytest -x\n          {_A}\n\n"
+        f"          python -m pytest\n          {_X}\n        shell: bash\n"
         f"      - run: python -m pytest {_H1}\n",
         encoding="utf-8",
     )
     w = ntc.read_workflows([_A], tmp_path)["w.yml"]
-    assert not w.whole and w.selectors == [_A, _H1]
+    assert not w.whole and w.selectors == [_A, _X, _H1]
+    # A blank line ends a shell line, and the step's next key ends the block.
+    folded = ntc.pytest_commands((tmp_path / "w.yml").read_text(encoding="utf-8"))[:2]
+    assert folded == [f"python -m pytest -x {_A}", f"python -m pytest {_X}"]
 
 
 def test_a_second_command_on_a_line_is_found_in_a_workflow(tmp_path):
@@ -1402,6 +1411,7 @@ def test_pyproject_testpaths_is_what_the_script_reads():
         # A dispatch input, empty on a pull request.
         "python -m pytest ${{ inputs.pytest_args }}",
         "python -m pytest $EXTRA",
+        'python -m pytest "${EXTRA}"',
     ],
 )
 def test_a_command_that_names_no_path_runs_testpaths(command):
