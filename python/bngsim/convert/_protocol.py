@@ -1295,6 +1295,19 @@ def parse_bngl_protocol(source: str | Path, *, strict: bool = True) -> ProtocolS
         if low in _SIMULATE_VERBS:
             exp, reasons, model_time = _build_experiment(verb, argstr, model_time)
             steps.append(exp)
+            if _ignored_poplevel(exp) and low != "simulate_nf":
+                # Said in either mode, and not lossy: the protocol holds the
+                # run BNG2.pl makes of it. simulate_nf never read a poplevel.
+                from bngsim._simulator import _stacklevel_outside_bngsim
+
+                warnings.warn(
+                    f"BNGL action {verb!r} gives a poplevel, which only "
+                    f'method=>"psa" reads: it is carried as method=>"{exp.method}" '
+                    f"and the poplevel is ignored. {_POPLEVEL_HISTORY}. Name "
+                    'method=>"psa" for a PSA run.',
+                    ConversionWarning,
+                    stacklevel=_stacklevel_outside_bngsim(),
+                )
             if reasons:
                 _flag_lossy(
                     verb,
@@ -1392,13 +1405,14 @@ def _protocol_line_generates(verb: str, argstr: str) -> bool:
     ``simulate_protocol`` hands a line whose action has ``simulate`` in its name to
     ``simulate`` with the line's own hash, so only the method named there counts: a
     ``simulate_ode`` there names none, which ``simulate`` refuses, and the protocol
-    goes on to the next line. Any other line runs as the action it names.
+    goes on to the next line. A ``poplevel`` there names none either: it made the
+    line a PSA run through BNG2.pl 2.9.3, and has not since 2.9.4 (issue #2536).
+    Any other line runs as the action it names.
     """
     if "simulate" not in verb.lower():
         return _generates_a_network(verb, argstr)
-    args = _parse_hash(argstr)
-    method = str(args.get("method", "")).lower()
-    return "poplevel" in args or method in ("ode", "cvode", "ssa", "pla", "psa")
+    method = str(_parse_hash(argstr).get("method", "")).lower()
+    return method in ("ode", "cvode", "ssa", "pla", "psa")
 
 
 def _network_generation(text: str) -> tuple[tuple[str, str] | None, bool]:
@@ -1892,16 +1906,39 @@ def _sample_grid(samples: list[float], t_start: float, t_end: float | None) -> l
 
 def _run_method(verb: str, args: Mapping[str, Any]) -> str:
     """The method a run in :data:`_SIMULATE_VERBS` runs with: the one its verb
-    names, else its ``method``, ``ode`` when it has none."""
-    kind, forced_method = _SIMULATE_VERBS[verb.lower()]
-    method = forced_method or str(args.get("method", "ode")).lower()
-    protocol_scan = kind != "simulate" and method == "protocol"
-    if "poplevel" in args and forced_method != "nf" and not protocol_scan:
-        # BNG2.pl's simulate runs PSA whenever a poplevel is given, method=>"nf"
-        # included (BNGAction.pm); simulate_nf never reads one, and a scan with
-        # method=>"protocol" hands simulate_protocol only a prefix.
-        method = "psa"
-    return method
+    names, else its ``method``. One with neither is ``ode``, or ``psa`` when it
+    gives a ``poplevel``, which :func:`_build_experiment` records as lossy.
+
+    A ``poplevel`` changes no method that is named (issue #2536). BNG2.pl's ``simulate`` set
+    the method to ``psa`` for one through 2.9.3, whatever method was written;
+    since 2.9.4 it runs the method as written, and only ``psa`` reads the
+    ``poplevel``. ``cvode`` is BNG2.pl's other name for ``ode``.
+    """
+    forced_method = _SIMULATE_VERBS[verb.lower()][1]
+    default = "psa" if "poplevel" in args else "ode"
+    method = forced_method or str(args.get("method", default)).lower()
+    return "ode" if method == "cvode" else method
+
+
+# What BNG2.pl did with a poplevel on a run that is not PSA, for the messages
+# that say one is ignored (issue #2536).
+_POPLEVEL_HISTORY = (
+    "BNG2.pl's simulate ran PSA whenever a poplevel was given through 2.9.3; since "
+    "2.9.4 it runs the method as written and ignores the poplevel"
+)
+
+
+def _ignored_poplevel(exp: Experiment) -> bool:
+    """Whether *exp* gives a ``poplevel`` that its method does not read.
+
+    Only ``psa`` reads one. A scan with ``method=>"protocol"`` is left out: it
+    hands ``simulate_protocol`` only a prefix, so its ``poplevel`` reached no run
+    in any BNG2.pl, and the scan is lossy already.
+    """
+    method = exp.method.lower()
+    return (
+        "poplevel" in exp.extra and method != "psa" and not (exp.is_scan and method == "protocol")
+    )
 
 
 def _build_experiment(
@@ -1923,8 +1960,11 @@ def _build_experiment(
     early (``steady_state``, ``stop_if``, ``max_sim_steps``) leaves the model
     time unknown. A scan reads ``par_scan_vals``, in their order, unless
     ``par_min``, ``par_max`` and ``n_scan_pts`` are all given; ``bifurcate`` is
-    a scan that never resets. ``poplevel`` makes any run PSA but ``simulate_nf``
-    and a scan with ``method=>"protocol"``, which runs the ``begin protocol`` block.
+    a scan that never resets. A run has the method written (its action's, else
+    its ``method``), and a ``poplevel`` does not make it PSA, as BNG2.pl has had
+    it since 2.9.4 (issue #2536): only ``psa`` reads one. A ``poplevel`` with no
+    method, which BNG2.pl 2.9.3 ran as PSA and later versions refuse, is carried
+    as ``psa`` and recorded as lossy.
     Uneven output times and scan values are held exactly (``sample_times``,
     ``scan_values``) beside the nearest uniform grid and range (issue #1366); an
     argument the parse cannot read without the model is recorded as lossy, and
@@ -1943,6 +1983,11 @@ def _build_experiment(
         reasons.append(
             'method=>"protocol" runs the model\'s begin protocol block, which the '
             "protocol does not carry"
+        )
+    if "poplevel" in args and "method" not in args and _SIMULATE_VERBS[verb.lower()][1] is None:
+        reasons.append(
+            "a poplevel with no method, which BNG2.pl ran as PSA through 2.9.3 and "
+            'refuses since 2.9.4; carried as method=>"psa"'
         )
 
     nf = method == "nf"

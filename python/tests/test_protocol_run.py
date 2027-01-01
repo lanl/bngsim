@@ -3,8 +3,9 @@
 Each test runs actions on a hand-written network of ``A() -> B()`` at rate ``k``
 (``A0`` = 100 of ``A`` to start), where ``A(t) = A(0) exp(-k t)``, so the value a
 step should leave is known in closed form and the tests need no BioNetGen. What
-BNG2.pl itself does is in ``Perl2/BNGModel.pm`` and ``BNGAction.pm`` (2.9.3);
-each test names the rule it holds.
+BNG2.pl itself does is in ``Perl2/BNGModel.pm`` and ``BNGAction.pm`` (2.9.3, and
+2.9.7 for what a ``poplevel`` does, which changed in 2.9.4); each test names the
+rule it holds.
 """
 
 from __future__ import annotations
@@ -394,10 +395,23 @@ def test_stochastic_runs_are_seeded_from_the_seed_given(tmp_path):
     assert not np.array_equal(_a(one[0].result), _a(one[1].result))
 
 
-def test_poplevel_runs_psa(tmp_path):
-    out = _run(tmp_path, 'simulate({method=>"ssa",t_end=>1,n_steps=>5,poplevel=>10})', seed=1)
+def test_a_poplevel_does_not_make_an_ssa_run_psa(tmp_path):
+    """BNG2.pl has run the method as written since 2.9.4, where 2.9.3 ran PSA for
+    any poplevel (issue #2536). test_poplevel_method_as_written.py has the runs
+    whose end values tell exact SSA from PSA."""
+    action = 'simulate({method=>"ssa",t_end=>1,n_steps=>5,poplevel=>10})'
+    with pytest.warns(ConversionWarning, match="the poplevel is ignored"):
+        out = _run(tmp_path, action, seed=1)
+    assert out[0].method == "ssa"
+    assert out[0].result.record["run"]["method"] == "ssa"
+    assert out[0].result.record["run"]["poplevel"] is None
+
+
+def test_method_psa_runs_psa_with_its_poplevel(tmp_path):
+    action = 'simulate({method=>"psa",t_end=>1,n_steps=>5,poplevel=>10})'
+    out = _run(tmp_path, action, seed=1)
     assert out[0].method == "psa"
-    assert np.all(np.isfinite(_a(out[0].result)))
+    assert out[0].result.record["run"]["poplevel"] == 10.0
 
 
 # --------------------------------------------------------------------------- #
