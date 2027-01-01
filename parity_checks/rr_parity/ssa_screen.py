@@ -1264,9 +1264,8 @@ def _revalidate_time_events(cases: list, specs: list, args) -> None:
 # base) is stale (``archive_stale``). A replay takes its horizons from the record
 # rather than from how fast bngsim runs (issue #1603). One that still needs a
 # RoadRunner result the recorded run never produced is ``archive_unreplayable``:
-# bngsim now runs a model it refused when that was recorded, or no longer agrees
-# with RoadRunner over the extended horizon it was recorded to agree on. Neither is
-# compared: both are REFERENCE_FAILED rows, and re-recording clears them.
+# bngsim now runs a model it refused when that was recorded. It is not compared: it
+# is a REFERENCE_FAILED row, as a stale one is, and re-recording clears either.
 # 2: the file name carries a hash of the key, so two keys that sanitize alike
 # no longer share a file.
 ARCHIVE_FORMAT = 2
