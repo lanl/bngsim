@@ -2521,8 +2521,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
                         return true;
                 if (!self.functions_use_time() && self.n_events() == 0)
                     return false;
-                for (int r = 0; r < self.n_reactions(); ++r)
-                    if (self.reaction_rate_reads_time(r))
+                for (const char reads : self.rates_reading_time())
+                    if (reads)
                         return true;
                 for (int e = 0; e < self.n_events(); ++e)
                     if (self.event_trigger_reads_time(e))

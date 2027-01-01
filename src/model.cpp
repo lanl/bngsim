@@ -3127,51 +3127,34 @@ static size_t skip_number(const std::string &e, size_t i) {
     return i;
 }
 
-// What a rate (or a trigger) depends on through the model's definitions
-// (issue #719): the species it reads and whether it reads the clock. A worklist
-// over parameters: each one's defining function or expression is read as text
-// (for the clock, a rate accessor, a table-function call) and through
-// expression_support() (for the addresses it reads, which names the species
-// behind each observable and every other parameter it reads, whose definitions
-// join the worklist). A table function's index is not in the text of its call,
-// so a call adds what the index reads: the clock, a parameter (whose definition
-// joins the worklist) or an observable's species.
-//
-// The clock is the call `time()`, and a bare `time` unless the model declares a
-// scalar of that name (issue #776): ExprTk calls a zero-argument function
-// without its parentheses.
-//
-// A function in `pc_functions` (by index) reads the clock only inside
-// conditions whose crossings are breakpoints, so it is constant between them:
-// its own text's clock is not counted (a table or a rate accessor it calls
-// still is).
-NetworkModel::RateDeps NetworkModel::rate_dependencies_(std::vector<int> params,
-                                                        const std::vector<std::string> &texts,
-                                                        const std::vector<char> *pc_functions,
-                                                        bool texts_clock) const {
-    RateDeps deps;
-    const auto &sd = *impl_->shared;
-    const int ns = static_cast<int>(impl_->species.size());
-    const int np = static_cast<int>(impl_->parameters.size());
-    const bool time_declared =
-        sd.param_name_to_idx.count("time") != 0 || sd.observable_name_to_idx.count("time") != 0;
+// The text half of rate_dependencies_, below.
+struct NetworkModel::TextScan {
+    const Impl &impl;
+    bool time_declared;
     std::unordered_map<std::string, const TableFunction *> tables;
-    for (const auto &tf : impl_->table_functions) {
-        tables.emplace(tf->name(), tf.get());
-        tables.emplace("tfun_" + tf->name(), tf.get());
-    }
-    std::vector<int> written_by(static_cast<std::size_t>(np), -1);
-    for (const auto &[func_idx, param_idx] : sd.var_param_bindings)
-        if (param_idx >= 0 && param_idx < np)
-            written_by[param_idx] = func_idx;
-    const auto add_obs = [&](int oi) {
-        for (const auto &entry : impl_->observables[oi].entries)
-            if (entry.species_index >= 1 && entry.species_index <= ns)
-                deps.species.insert(entry.species_index - 1);
-    };
 
-    std::vector<char> seen(static_cast<std::size_t>(np), 0);
-    const auto scan = [&](const std::string &e, bool clock = true) {
+    explicit TextScan(const Impl &model) : impl(model) {
+        const auto &sd = *impl.shared;
+        time_declared =
+            sd.param_name_to_idx.count("time") != 0 || sd.observable_name_to_idx.count("time") != 0;
+        for (const auto &tf : impl.table_functions) {
+            tables.emplace(tf->name(), tf.get());
+            tables.emplace("tfun_" + tf->name(), tf.get());
+        }
+    }
+
+    // Adds what `e` reads to `deps`, and the parameters it names through a
+    // table's index to `params`. `clock`: whether its own clock reads count.
+    void operator()(const std::string &e, bool clock, RateDeps &deps,
+                    std::vector<int> &params) const {
+        const auto &sd = *impl.shared;
+        const int ns = static_cast<int>(impl.species.size());
+        const auto add_obs = [&](int oi) {
+            for (const auto &entry : impl.observables[oi].entries)
+                if (entry.species_index >= 1 && entry.species_index <= ns)
+                    deps.species.insert(entry.species_index - 1);
+        };
+
         if (e.find("rate_of__") != std::string::npos) {
             deps.time = true; // the running derivatives: every species, at every time
             deps.unknown = true;
@@ -3219,6 +3202,42 @@ NetworkModel::RateDeps NetworkModel::rate_dependencies_(std::vector<int> params,
             }
             i = j;
         }
+    }
+};
+
+// What a rate (or a trigger) depends on through the model's definitions
+// (issue #719): the species it reads and whether it reads the clock. A worklist
+// over parameters: each one's defining function or expression is read as text
+// (for the clock, a rate accessor, a table-function call) and through
+// expression_support() (for the addresses it reads, which names the species
+// behind each observable and every other parameter it reads, whose definitions
+// join the worklist). A table function's index is not in the text of its call,
+// so a call adds what the index reads: the clock, a parameter (whose definition
+// joins the worklist) or an observable's species.
+//
+// The clock is the call `time()`, and a bare `time` unless the model declares a
+// scalar of that name (issue #776): ExprTk calls a zero-argument function
+// without its parentheses.
+//
+// A function in `pc_functions` (by index) reads the clock only inside
+// conditions whose crossings are breakpoints, so it is constant between them:
+// its own text's clock is not counted (a table or a rate accessor it calls
+// still is).
+NetworkModel::RateDeps NetworkModel::rate_dependencies_(std::vector<int> params,
+                                                        const std::vector<std::string> &texts,
+                                                        const std::vector<char> *pc_functions,
+                                                        bool texts_clock) const {
+    RateDeps deps;
+    const auto &sd = *impl_->shared;
+    const int np = static_cast<int>(impl_->parameters.size());
+    const TextScan text_scan(*impl_);
+    std::vector<int> written_by(static_cast<std::size_t>(np), -1);
+    for (const auto &[func_idx, param_idx] : sd.var_param_bindings)
+        if (param_idx >= 0 && param_idx < np)
+            written_by[param_idx] = func_idx;
+    std::vector<char> seen(static_cast<std::size_t>(np), 0);
+    const auto scan = [&](const std::string &e, bool clock = true) {
+        text_scan(e, clock, deps, params);
     };
     for (const auto &t : texts)
         scan(t, texts_clock);
@@ -3264,13 +3283,11 @@ static void append_rate_params(const Reaction &rxn, std::vector<int> &params) {
 // A reaction's propensity, as compute_rxn_rate reads it: its reactants, the
 // species of its SSA falling factorial, a live compartment volume, and its
 // rate parameters' definitions.
-NetworkModel::RateDeps
-NetworkModel::reaction_rate_dependencies_(int rxn_idx0,
-                                          const std::vector<char> *pc_functions) const {
+NetworkModel::RateDeps NetworkModel::reaction_rate_dependencies_(int rxn_idx0) const {
     const Reaction &rxn = impl_->shared->reactions[rxn_idx0];
     std::vector<int> params;
     append_rate_params(rxn, params);
-    RateDeps deps = rate_dependencies_(std::move(params), {}, pc_functions);
+    RateDeps deps = rate_dependencies_(std::move(params), {});
     const int ns = static_cast<int>(impl_->species.size());
     const auto add = [&](int si) {
         if (si >= 0 && si < ns)
@@ -3314,74 +3331,205 @@ bool NetworkModel::ode_rate_support(int rxn_idx0, std::vector<int> &species, boo
     return !deps.unknown;
 }
 
-bool NetworkModel::reaction_rate_reads_functions(int rxn_idx0) const {
-    const auto &reactions = impl_->shared->reactions;
-    if (rxn_idx0 < 0 || rxn_idx0 >= static_cast<int>(reactions.size()))
-        return false;
-    const Reaction &rxn = reactions[rxn_idx0];
-    const int np = static_cast<int>(impl_->parameters.size());
-    std::vector<char> written(static_cast<std::size_t>(np), 0);
-    for (const auto &[func_idx, param_idx] : impl_->shared->var_param_bindings)
-        if (param_idx >= 0 && param_idx < np)
-            written[param_idx] = 1;
-    std::vector<int> params{rxn.rate_param_idx0, rxn.ssa_volume_param_idx0};
-    for (int pi : rxn.rate_law_param_indices)
-        params.push_back(pi - 1);
-    std::vector<int> support;
-    for (int pidx : params) {
-        if (pidx < 0 || pidx >= np)
-            continue;
-        if (written[pidx])
-            return true;
-        if (!impl_->parameters[pidx].is_expression)
-            continue;
-        expression_support(impl_->parameters[pidx].evaluator_id, nullptr, &support);
-        for (int q : support)
-            if (q >= 0 && q < np && written[q])
-                return true;
+// What rate_dependencies_ finds of the time, for every definition at once: the
+// same texts, and the references expression_support() follows taken one step at a
+// time, so what reads the time is reached along `readers` from what names it.
+NetworkModel::TimeReads NetworkModel::find_time_reads_() const {
+    const std::size_t np = impl_->parameters.size();
+    const std::size_t nf = impl_->functions.size();
+    TimeReads out;
+    out.time.assign(np + nf, 0);
+    out.clock.assign(np + nf, 0);
+    out.own_clock.assign(np + nf, 0);
+    out.readers.resize(np + nf);
+    std::unordered_map<const double *, int> param_of;
+    param_of.reserve(np);
+    for (std::size_t i = 0; i < np; ++i)
+        param_of.emplace(&impl_->parameters[i].value, static_cast<int>(i));
+    std::unordered_set<const double *> rateof_addrs;
+    for (const double &deriv : impl_->current_derivs)
+        rateof_addrs.insert(&deriv);
+
+    const TextScan scan(*impl_);
+    std::vector<int> reads;
+    // Node `at`, from what its texts gave (`deps`, `reads`) and its expression.
+    const auto add = [&](std::size_t at, RateDeps &deps, int eid) {
+        if (eid >= 0) {
+            auto &memo = impl_->direct_reads_memo;
+            auto known = memo.find(eid);
+            if (known == memo.end())
+                known =
+                    memo.emplace(eid, impl_->evaluator->referenced_variable_addresses(eid)).first;
+            bool all = false;
+            for (const double *addr : known->second) {
+                if (const auto pa = param_of.find(addr); pa != param_of.end())
+                    reads.push_back(pa->second);
+                else
+                    all = all || rateof_addrs.count(addr) != 0;
+            }
+            if (all) {
+                deps.time = true;
+                out.reads_all.push_back(static_cast<int>(at));
+            }
+        }
+        out.time[at] = deps.time ? 1 : 0;
+        out.clock[at] = deps.clock ? 1 : 0;
+        for (const int q : reads)
+            if (q >= 0 && static_cast<std::size_t>(q) < np)
+                out.readers[static_cast<std::size_t>(q)].push_back(static_cast<int>(at));
+    };
+    for (std::size_t f = 0; f < nf; ++f) {
+        const Function &fn = impl_->functions[f];
+        reads.clear();
+        RateDeps deps, own;
+        scan(fn.expression, false, deps, reads);
+        scan(fn.expression, true, own, reads);
+        scan(fn.eval_expression, true, deps, reads); // not what a caller classifies as held
+        out.own_clock[np + f] = own.clock ? 1 : 0;
+        add(np + f, deps, fn.evaluator_id);
     }
-    return false;
+    std::vector<char> written(np, 0);
+    for (const auto &[func_idx, param_idx] : impl_->shared->var_param_bindings)
+        if (param_idx >= 0 && static_cast<std::size_t>(param_idx) < np && func_idx >= 0) {
+            written[static_cast<std::size_t>(param_idx)] = 1;
+            out.readers[np + static_cast<std::size_t>(func_idx)].push_back(param_idx);
+        }
+    for (std::size_t p = 0; p < np; ++p) {
+        const Parameter &param = impl_->parameters[p];
+        if (written[p] || !param.is_expression)
+            continue;
+        reads.clear();
+        RateDeps deps;
+        scan(param.expression, true, deps, reads);
+        add(p, deps, param.evaluator_id);
+    }
+    return out;
 }
 
-bool NetworkModel::reaction_rate_reads_time(int rxn_idx0,
-                                            const std::vector<char> *pc_functions) const {
-    if (rxn_idx0 < 0 || rxn_idx0 >= static_cast<int>(impl_->shared->reactions.size()))
-        return false;
-    return reaction_rate_dependencies_(rxn_idx0, pc_functions).time;
+const NetworkModel::TimeReads &NetworkModel::time_reads_() const {
+    const std::shared_ptr<Impl::SsaReadsSlot> &slot = impl_->ssa_reads;
+    std::call_once(slot->time_once, [&] {
+        slot->time = find_time_reads_();
+        ++impl_->read_walk_count;
+    });
+    return slot->time;
+}
+
+// Marks every node that reads a marked one, directly or through others.
+static void spread_to_readers(const std::vector<std::vector<int>> &readers,
+                              std::vector<char> &marked) {
+    std::vector<int> todo;
+    for (std::size_t i = 0; i < marked.size(); ++i)
+        if (marked[i])
+            todo.push_back(static_cast<int>(i));
+    while (!todo.empty()) {
+        const int at = todo.back();
+        todo.pop_back();
+        for (const int reader : readers[static_cast<std::size_t>(at)]) {
+            char &mark = marked[static_cast<std::size_t>(reader)];
+            if (!mark) {
+                mark = 1;
+                todo.push_back(reader);
+            }
+        }
+    }
+}
+
+std::vector<char> NetworkModel::nodes_reading_clock_() const {
+    const TimeReads &reads = time_reads_();
+    std::vector<char> marked = reads.clock;
+    for (std::size_t i = 0; i < marked.size(); ++i)
+        if (reads.own_clock[i])
+            marked[i] = 1;
+    spread_to_readers(reads.readers, marked);
+    // A running derivative is taken to read every parameter.
+    const auto params_end = marked.begin() + static_cast<std::ptrdiff_t>(impl_->parameters.size());
+    if (!reads.reads_all.empty() && std::find(marked.begin(), params_end, 1) != params_end) {
+        for (const int i : reads.reads_all)
+            marked[static_cast<std::size_t>(i)] = 1;
+        spread_to_readers(reads.readers, marked);
+    }
+    return marked;
+}
+
+// Marks the reactions one of whose rate parameters is marked.
+static std::vector<char> rates_reading(const std::vector<Reaction> &reactions, std::size_t np,
+                                       const std::vector<char> &marked) {
+    std::vector<char> out(reactions.size(), 0);
+    std::vector<int> params;
+    for (std::size_t r = 0; r < reactions.size(); ++r) {
+        params.clear();
+        append_rate_params(reactions[r], params);
+        for (const int p : params)
+            if (p >= 0 && static_cast<std::size_t>(p) < np && marked[static_cast<std::size_t>(p)])
+                out[r] = 1;
+    }
+    return out;
+}
+
+std::vector<char> NetworkModel::rates_reading_functions() const {
+    const auto &reactions = impl_->shared->reactions;
+    const auto &bindings = impl_->shared->var_param_bindings;
+    if (bindings.empty())
+        return std::vector<char>(reactions.size(), 0);
+    const TimeReads &reads = time_reads_();
+    const std::size_t np = impl_->parameters.size();
+    std::vector<char> marked(reads.readers.size(), 0);
+    for (const auto &[func_idx, param_idx] : bindings)
+        if (param_idx >= 0 && static_cast<std::size_t>(param_idx) < np)
+            marked[static_cast<std::size_t>(param_idx)] = 1;
+    for (const int i : reads.reads_all) // every parameter, so a function's too
+        marked[static_cast<std::size_t>(i)] = 1;
+    spread_to_readers(reads.readers, marked);
+    return rates_reading(reactions, np, marked);
+}
+
+std::vector<char> NetworkModel::rates_reading_time(const std::vector<char> *pc_functions) const {
+    const auto &reactions = impl_->shared->reactions;
+    if (!impl_->functions_use_time && !uses_rateof())
+        return std::vector<char>(reactions.size(), 0);
+    const TimeReads &reads = time_reads_();
+    const std::size_t np = impl_->parameters.size();
+    std::vector<char> moves = reads.time;
+    for (std::size_t f = 0; np + f < moves.size(); ++f)
+        if (reads.own_clock[np + f] &&
+            !(pc_functions && f < pc_functions->size() && (*pc_functions)[f]))
+            moves[np + f] = 1;
+    spread_to_readers(reads.readers, moves);
+    return rates_reading(reactions, np, moves);
 }
 
 // functions_use_time is decided from the same texts and over-reports: a derived
 // parameter that reads time() is refused at build, and the only tables an
 // expression can call on the clock are the ones a function is built around,
-// which set it. So a model it clears reads no clock anywhere, and the two walks
-// below are not taken for it. They fill expression_support for every
-// definition they reach, which cost a model of 3,073 reactions and 15,824
-// parameters (MODEL1602080000, reading no time) 18 s on its first
-// run(steady_state=True), and every batch row as much again on its clone.
+// which set it. So a model it clears reads no clock anywhere, and no definition
+// is read for it. The two below walked every definition through
+// expression_support, one at a time: 18 s on a model's first
+// run(steady_state=True) at 3,073 reactions and 15,824 parameters
+// (MODEL1602080000), and as much again on each clone. They read the kept
+// answer now (issue #2371).
 bool NetworkModel::rate_laws_read_clock() const {
     if (!impl_->functions_use_time)
         return false;
-    // One walk from every reaction's parameters: the clock is reached from one
-    // of them or from none, and a walk per reaction was O(reactions ×
-    // parameters).
+    const std::vector<char> clocked = nodes_reading_clock_();
+    const std::size_t np = impl_->parameters.size();
     std::vector<int> params;
     for (const Reaction &rxn : impl_->shared->reactions)
         append_rate_params(rxn, params);
-    return rate_dependencies_(std::move(params), {}).clock;
+    return std::any_of(params.begin(), params.end(), [&](int p) {
+        return p >= 0 && static_cast<std::size_t>(p) < np && clocked[static_cast<std::size_t>(p)];
+    });
 }
 
 std::vector<int> NetworkModel::functions_reading_clock() const {
     std::vector<int> out;
     if (!impl_->functions_use_time)
         return out;
-    for (int f = 0; f < static_cast<int>(impl_->functions.size()); ++f) {
-        const Function &fn = impl_->functions[f];
-        std::vector<int> params;
-        if (fn.evaluator_id >= 0)
-            expression_support(fn.evaluator_id, nullptr, &params);
-        if (rate_dependencies_(std::move(params), {fn.expression, fn.eval_expression}).clock)
-            out.push_back(f);
-    }
+    const std::vector<char> clocked = nodes_reading_clock_();
+    const std::size_t np = impl_->parameters.size();
+    for (std::size_t f = 0; f < impl_->functions.size(); ++f)
+        if (clocked[np + f])
+            out.push_back(static_cast<int>(f));
     return out;
 }
 
