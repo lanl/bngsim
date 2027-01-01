@@ -78,7 +78,7 @@ inline int cvode_dense_dq_past_jumps(void *cvode_mem, N_Vector y, N_Vector fy, S
     auto inc_of = [&](sunindextype j, double yj) {
         const sunrealtype by_self = srur * SUNRabs(yj);
         const sunrealtype by_floor = min_inc / ewt[j];
-        return by_self > by_floor ? by_self : by_floor;
+        return by_self > by_floor || (by_self > 0.0 && dq_steps_on_own_size()) ? by_self : by_floor;
     };
 
     double *yd = N_VGetArrayPointer(y);

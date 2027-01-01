@@ -251,14 +251,15 @@ def test_generate_network_call_forwards_the_source_options(source, expected):
         "  generate_network({max_iter=>3})\n"
         '  simulate({method=>"ode",t_end=>1})\n'
         "end actions\n",
-        # A poplevel makes BNG2.pl's simulate run PSA, whatever method it names.
-        'simulate({method=>"nf",poplevel=>100,t_end=>1})\ngenerate_network({max_iter=>3})\n',
+        # A poplevel does not change the method: this is an ODE run in BNG2.pl
+        # 2.9.4 and later, and was a PSA run before, a network method either way.
+        'simulate({method=>"ode",poplevel=>100,t_end=>1})\ngenerate_network({max_iter=>3})\n',
     ],
     ids=[
         "simulate-ode",
         "simulate_ssa",
         "parameter_scan-in-an-actions-block",
-        "method-nf-with-a-poplevel",
+        "method-ode-with-a-poplevel",
     ],
 )
 def test_a_network_run_before_generate_network_takes_none_of_its_options(actions):
@@ -413,11 +414,15 @@ _PROTOCOL_BIFURCATE = (
             "simulate_protocol()",
             "generate_network({overwrite=>1})",
         ),
-        # The hash decides, not the action: a poplevel makes simulate run PSA.
+        # The hash decides, not the action, and a poplevel in it names no method:
+        # BNG2.pl's simulate refuses the line since 2.9.4, where 2.9.3 ran PSA
+        # for the poplevel and generated the network there (issue #2536). A line
+        # that names its method ends the block, as BNG2.pl stops at a refused last one.
         (
-            "simulate_nf({poplevel=>100,t_end=>1,n_steps=>1})",
+            "simulate_nf({poplevel=>100,t_end=>1,n_steps=>1})\n"
+            'simulate({method=>"nf",t_end=>1,n_steps=>1})',
             "simulate_protocol()",
-            "generate_network({overwrite=>1})",
+            _CAPPED,
         ),
         # readFile writes a later block over the protocol line by line and leaves a
         # shorter one's tail: [nf, ode] is run, then [nf].

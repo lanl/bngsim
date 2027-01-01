@@ -67,8 +67,20 @@ does not have; an action that changes results but has no step to run
 argument the protocol holds only approximately. ``allow_lossy=True`` runs the
 last two as nearly as the protocol holds them, with a warning.
 
+A run has the method its action names, and a ``poplevel`` does not make it PSA
+(issue #2536). BNG2.pl's ``simulate`` ran PSA whenever a ``poplevel`` was given
+through 2.9.3, whatever ``method`` was written, and since 2.9.4 runs the method
+as written and ignores the ``poplevel``, as a replay does. A file written for
+2.9.3 that relied on the old rule therefore runs the method it names: the replay
+warns once, before anything runs, naming each such run, and
+``method=>"psa"`` makes it PSA. Where the method named is one a replay refuses
+(``nf``, ``pla``), the refusal says the same.
+
 Two things BNG2.pl refuses run here instead. A run that names no ``method`` runs
-as ODE, the parser's default. A ``steady_state=>1`` run that does not reach a
+as ODE, the parser's default; with a ``poplevel``, which BNG2.pl 2.9.3 ran as PSA,
+it is a run the protocol holds only approximately, refused unless
+``allow_lossy=True``, which runs it as PSA. A
+``steady_state=>1`` run that does not reach a
 steady state is warned about and the protocol goes on, where BNG2.pl stops it:
 bngsim never calls a model that reads the time steady (issue #710), so stopping
 would refuse protocols BNG2.pl finishes.
@@ -488,10 +500,17 @@ def run_bngl(
 
 def _check_runnable(protocol: ProtocolSpec, *, allow_lossy: bool) -> None:
     """Refuse, before anything runs, a protocol this replay cannot run as written."""
-    from bngsim.convert._protocol import _BUILD_VERBS, Experiment, _as_bool
+    from bngsim.convert._protocol import (
+        _BUILD_VERBS,
+        _POPLEVEL_HISTORY,
+        Experiment,
+        _as_bool,
+        _ignored_poplevel,
+    )
 
     problems: list[str] = []
     lossy_problems: list[str] = []
+    unread_poplevel: list[str] = []  # the runs whose poplevel their method ignores
     # An action before the generation point is in the network the model holds
     # (generation_source keeps it for BNG2.pl), so only those after it count.
     for verb in protocol.lossy[protocol.lossy_before_generation :]:
@@ -506,10 +525,22 @@ def _check_runnable(protocol: ProtocolSpec, *, allow_lossy: bool) -> None:
     for i, step in enumerate(runs):
         where = f"run {i + 1} ({_describe(step)})"
         method = _method_of(step)
+        # Through BNG2.pl 2.9.3 a poplevel made any of these a PSA run, which
+        # ran here; the refusal says why it no longer does (issue #2536).
+        once_psa = (
+            f' (its poplevel does not make it a PSA run; method=>"psa" does. {_POPLEVEL_HISTORY})'
+            if _ignored_poplevel(step)
+            else ""
+        )
+        if once_psa and method == "nf":
+            # The step does not say which action it came from.
+            once_psa = once_psa[:-1] + "; simulate_nf never read one)"
         if method in _REFUSED_METHODS:
-            problems.append(f"{where}: {_REFUSED_METHODS[method]}")
+            problems.append(f"{where}: {_REFUSED_METHODS[method]}{once_psa}")
         elif method not in _NETWORK_METHODS:
-            problems.append(f"{where}: method {method!r} is not one bngsim runs")
+            problems.append(f"{where}: method {method!r} is not one bngsim runs{once_psa}")
+        elif once_psa:
+            unread_poplevel.append(where)
         for key in step.extra:
             low = str(key).lower()
             if low in _REFUSED_KEYS:
@@ -554,6 +585,21 @@ def _check_runnable(protocol: ProtocolSpec, *, allow_lossy: bool) -> None:
             f"running the protocol as nearly as it holds it: {text}",
             ConversionWarning,
             stacklevel=3,
+        )
+    if unread_poplevel:
+        # Once for the protocol, before anything runs, and not at each run: a
+        # scan makes one run a point (issue #2536).
+        from bngsim._simulator import _stacklevel_outside_bngsim
+
+        one = len(unread_poplevel) == 1
+        warnings.warn(
+            f"{'; '.join(unread_poplevel)}: {'this run gives' if one else 'these runs give'} "
+            f'a poplevel, which only method=>"psa" reads. '
+            f"{'It runs' if one else 'Each runs'} the method it names, and the poplevel is "
+            f'ignored. {_POPLEVEL_HISTORY}. Name method=>"psa" for a PSA run.',
+            ConversionWarning,
+            # The caller's line, through run_protocol or run_bngl alike.
+            stacklevel=_stacklevel_outside_bngsim(),
         )
 
 
@@ -801,10 +847,10 @@ def _parallel_problems(exp: Experiment) -> list[str]:
 
 
 def _method_of(exp: Experiment) -> str:
-    method = exp.method.lower()
-    if method in ("ssa", "ode") and "poplevel" in exp.extra:
-        return "psa"  # BNG2.pl runs PSA whenever a poplevel is given
-    return method
+    """The method *exp* runs with: the one it names. A ``poplevel`` does not make
+    it PSA, as it did through BNG2.pl 2.9.3 (issue #2536); only ``psa`` reads one,
+    and :func:`_check_runnable` says of any other run that its own is ignored."""
+    return exp.method.lower()
 
 
 def _describe(exp: Experiment) -> str:

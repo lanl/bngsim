@@ -2181,9 +2181,9 @@ class SsaSimulator:
         """
         Functions, by name, constant in time between the breakpoints: a rate that reads the clock only through them is held constant and re-read at each breakpoint. Applies to every later run; [] clears it.
         """
-    def set_piecewise_constant_triggers(self, events: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex], stops: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = []) -> None:
+    def set_piecewise_constant_triggers(self, events: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex], stops: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [], placed: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex] = []) -> None:
         """
-        Events, by index, whose trigger's own text reads the clock only inside comparisons of the clock with a threshold that reads none. One that also reads no state is read ahead of the loop and not before every firing. stops: every time one of their conditions changes, before two a few doubles apart are folded into one breakpoint. Applies to every later run; [] clears it.
+        Events, by index, whose trigger's own text reads the clock only inside comparisons of the clock with a threshold that reads none. One that also reads no state is read ahead of the loop and not before every firing. stops: every time one of their conditions changes, before two a few doubles apart are folded into one breakpoint. placed: those of the events whose every threshold is itself one of the stops; where every trigger read ahead is one, the reading goes as far as the next stop, and elsewhere no further than a thousandth of the run. Applies to every later run; [] clears it.
         """
     def set_propensity_library(self, so_path: str) -> None:
         """

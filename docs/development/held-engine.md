@@ -936,8 +936,7 @@ the first that gives no value ends them (#1836).
   `u^(2b-1)` and so on for a drug whose shape is b, and each falls from look to look by a
   factor of its own. So the looks alone say what it has added up to (`added_up`), and how
   closely. Where that is not close enough the run is refused by name: the amounts at a
-  shape under about 0.1,
-  and the columns at one under 0.2 to 0.3.
+  shape under about 0.1, and the columns at one under 0.2 to 0.3.
 
 No root is looked for within that step. So of the looks there are, the longest is taken
 that has every root on the side the closest has it on, and the closest itself where the

@@ -60,6 +60,7 @@
 #include "held_engine.hpp"
 #include "held_slides.hpp"
 #include "integrator.hpp"
+#include "newton_guard.hpp"
 #include "value_difference.hpp"
 
 #include <algorithm>
@@ -2003,6 +2004,14 @@ static bool read_narrowed(CvodeUserData *data, N_Vector y, const char *spare, Re
     return read_narrowed(data, N_VGetArrayPointer(y), spare, std::forward<ReadAt>(read_at));
 }
 
+// Whether the narrowed reading just taken put a slot at 0 whose own value makes the rates infinite
+// (kInfiniteAtItsValue). Where a NaN hid that from the first reading, spare_at_pole was not asked,
+// and is then.
+static bool hid_an_infinity(const CvodeUserData *data) {
+    return std::any_of(data->clamp_kept.begin(), data->clamp_kept.end(),
+                       [](char k) { return (k & kInfiniteAtItsValue) != 0; });
+}
+
 // The state the value RHS's last call at (t, y) read f at, where that was not y
 // itself (CvodeUserData::off_y_state, issue #1298); null where it was y, or
 // where no call at this (t, y) has been recorded.
@@ -2023,9 +2032,16 @@ static void note_value_rhs_state(CvodeUserData *data, sunrealtype t, const doubl
             data->off_y_valid = false;
         return;
     }
+    ++data->off_y_readings;
+    const auto n = static_cast<std::size_t>(data->model->n_species());
+    if (data->clamp_atol.size() == n)
+        for (std::size_t i = 0; i < n; ++i)
+            if (state[i] - y_ptr[i] > kClampNoiseAtols * data->clamp_atol[i]) {
+                ++data->far_off_y_readings;
+                break;
+            }
     if (!data->note_off_y)
         return;
-    const auto n = static_cast<std::size_t>(data->model->n_species());
     data->off_y_from.assign(y_ptr, y_ptr + n);
     data->off_y_state.assign(state, state + n);
     data->off_y_t = static_cast<double>(t);
@@ -2345,6 +2361,61 @@ static std::string by_the_last_step(const CvodeUserData &data) {
     char at[64];
     std::snprintf(at, sizeof(at), " by t=%.9g", data.clock.time(static_cast<double>(tn - h)));
     return at;
+}
+
+// A closed form can overflow where the rates and their derivative do not: S^h has S^(h - 2) in it
+// written as S*S^(h - 1), past a double below S = 1e-154 (issue #1630). Reads the columns of a
+// Jacobian taken at `y` that are not finite, at a component that is not 0, as a central difference
+// with a step relative to that component. `columns(j, visit)` visits column j's entries as
+// (row, entry). False where one still is not finite, with the entries then as they fell. Asked
+// last, where the callback would otherwise refuse.
+template <class ReadAt, class Columns>
+static bool read_overflowed_columns(CvodeUserData *data, double t, const double *y,
+                                    ReadAt &&read_at, Columns &&columns) {
+    const auto n = static_cast<std::size_t>(data->model->n_species());
+    std::vector<double> x(y, y + n), up(n), down(n);
+    if (read_at(x.data()) == ClampReading::finite)
+        return true;
+    for (std::size_t j = 0; j < n; ++j) {
+        bool finite = true;
+        columns(j, [&](std::size_t, double &entry) { finite = finite && std::isfinite(entry); });
+        if (finite)
+            continue;
+        const double step = std::ldexp(std::abs(y[j]), -20);
+        if (!(step >= std::numeric_limits<double>::min() * 0x1p-20) || !std::isfinite(step))
+            return false;
+        x[j] = y[j] + step;
+        const double high = x[j];
+        data->model->compute_derivs(t, x.data(), up.data());
+        x[j] = y[j] - step;
+        const double width = high - x[j];
+        data->model->compute_derivs(t, x.data(), down.data());
+        x[j] = y[j];
+        columns(j, [&](std::size_t i, double &entry) { entry = (up[i] - down[i]) / width; });
+        finite = true;
+        columns(j, [&](std::size_t, double &entry) { finite = finite && std::isfinite(entry); });
+        if (!finite)
+            return false;
+    }
+    return true;
+}
+
+template <class ReadAt>
+static bool read_overflowed_columns(CvodeUserData *data, double t, const double *y, double *jac,
+                                    std::size_t n, ReadAt &&read_at) {
+    return read_overflowed_columns(data, t, y, read_at, [&](std::size_t j, auto &&visit) {
+        for (std::size_t i = 0; i < n; ++i)
+            visit(i, jac[j * n + i]);
+    });
+}
+
+template <class ReadAt>
+static bool read_overflowed_columns(CvodeUserData *data, double t, const double *y, double *values,
+                                    const JacobianSparsity &sp, ReadAt &&read_at) {
+    return read_overflowed_columns(data, t, y, read_at, [&](std::size_t j, auto &&visit) {
+        for (auto k = sp.col_ptrs[j]; k < sp.col_ptrs[j + 1]; ++k)
+            visit(static_cast<std::size_t>(sp.row_indices[static_cast<std::size_t>(k)]), values[k]);
+    });
 }
 
 // Has the run itself carried a species to a pole? The callbacks ask where the
@@ -2935,6 +3006,18 @@ static std::string nonfinite_witness_suffix(CvodeUserData &data) {
     std::string suffix = describe_nonfinite_witness(*data.model, data.nonfinite_witness);
     if (!data.below_zero_refusal.empty())
         suffix += " " + data.below_zero_refusal;
+    // An emptied species whose slope at 0 the Jacobian cannot hold is said above, and is 0.
+    const NonFiniteWitness &w = data.nonfinite_witness;
+    const bool jacobian = w.captured && std::string(w.source).find("Jacobian") != std::string::npos;
+    if (data.starved_species >= 0 && !jacobian) {
+        const std::string name =
+            data.model->species_names()[static_cast<std::size_t>(data.starved_species)];
+        suffix +=
+            " " + name +
+            " runs out there: its rates take it below the smallest double, 2.2e-308, and back "
+            "up from 0, so its value is above 0 and one no run can hold. A law whose slope at 0 "
+            "is finite, such as S/(K + S), does not do that.";
+    }
     return suffix;
 }
 
@@ -3284,11 +3367,19 @@ static int retry_interpreted_rhs(CvodeUserData *data, sunrealtype t, N_Vector y,
     };
     nonfinite_rows_of_f(ydot_ptr, static_cast<std::size_t>(data->model->n_species()),
                         data->clamp_bad_rows);
-    const char *spare = spare_at_pole(
-        data, y, ydot_ptr, static_cast<std::size_t>(data->model->n_species()), read_at,
-        [&](std::size_t i) { return std::isinf(ydot_ptr[i]); },
-        [&](std::size_t i, const double *) { return ydot_ptr[i] < 0.0; });
-    if (!read_f_on_clamped_states(data, y_ptr, ydot_ptr, spare, read_at)) {
+    const auto ask_spare = [&](const double *values, std::size_t count) {
+        return spare_at_pole(
+            data, y, values, count, read_at, [&](std::size_t i) { return std::isinf(ydot_ptr[i]); },
+            [&](std::size_t i, const double *) { return ydot_ptr[i] < 0.0; });
+    };
+    const char *spare = ask_spare(ydot_ptr, static_cast<std::size_t>(data->model->n_species()));
+    bool finite = read_f_on_clamped_states(data, y_ptr, ydot_ptr, spare, read_at);
+    if (finite && spare == nullptr && hid_an_infinity(data)) {
+        const double infinite = std::numeric_limits<double>::infinity();
+        spare = ask_spare(&infinite, 1);
+        finite = read_f_on_clamped_states(data, y_ptr, ydot_ptr, spare, read_at);
+    }
+    if (!finite) {
         // Nothing left to clamp: keep the state as evidence in case the run
         // does not survive this (GH #336), then hand CVODE the recoverable
         // code it has always had.
@@ -3522,11 +3613,20 @@ static int cvode_codegen_rhs_body(sunrealtype t, N_Vector y, N_Vector ydot, void
         };
         nonfinite_rows_of_f(ydot_ptr, static_cast<std::size_t>(data->model->n_species()),
                             data->clamp_bad_rows);
-        const char *spare = spare_at_pole(
-            data, y, ydot_ptr, static_cast<std::size_t>(data->model->n_species()), read_at,
-            [&](std::size_t i) { return std::isinf(ydot_ptr[i]); },
-            [&](std::size_t i, const double *) { return ydot_ptr[i] < 0.0; });
-        if (read_narrowed(data, y, spare, read_at)) { // issue #1661
+        const auto ask_spare = [&](const double *values, std::size_t count) {
+            return spare_at_pole(
+                data, y, values, count, read_at,
+                [&](std::size_t i) { return std::isinf(ydot_ptr[i]); },
+                [&](std::size_t i, const double *) { return ydot_ptr[i] < 0.0; });
+        };
+        const char *spare = ask_spare(ydot_ptr, static_cast<std::size_t>(data->model->n_species()));
+        bool finite = read_narrowed(data, y, spare, read_at); // issue #1661
+        if (finite && spare == nullptr && hid_an_infinity(data)) {
+            const double infinite = std::numeric_limits<double>::infinity();
+            spare = ask_spare(&infinite, 1);
+            finite = read_narrowed(data, y, spare, read_at);
+        }
+        if (finite) {
             note_value_rhs_state(data, t, y_ptr, data->rhs_nonneg_scratch.data());
             return 0;
         }
@@ -3995,6 +4095,8 @@ static int cvode_analytical_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /
                 model->fill_dense_analytical_jacobian(static_cast<double>(t), z, jac);
         }
         if (jac_has_nonfinite(jac, n * n)) {
+            if (read_overflowed_columns(data, static_cast<double>(t), y_ptr, jac, n, read_at))
+                return 0;
             data->nonfinite_witness.capture("The Jacobian", static_cast<double>(t), y_ptr,
                                             model->n_species()); // GH #336
             if (followed_below_zero(data, y, static_cast<double>(t), "The Jacobian", read_at) ||
@@ -4072,6 +4174,8 @@ static int cvode_codegen_dense_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy
                 rc = data->codegen_jac_fn(static_cast<double>(t), z, jac, &data->codegen_so_data);
         }
         if (rc == 0 && jac_has_nonfinite(jac, n * n)) {
+            if (read_overflowed_columns(data, static_cast<double>(t), y_ptr, jac, n, read_at))
+                return 0;
             data->nonfinite_witness.capture("The compiled Jacobian", static_cast<double>(t), y_ptr,
                                             data->model->n_species()); // GH #336
             if (followed_below_zero(data, y, static_cast<double>(t), "The compiled Jacobian",
@@ -4286,6 +4390,8 @@ static int cvode_analytical_jac_body(sunrealtype t, N_Vector y, N_Vector /*fy*/,
                 model->fill_sparse_analytical_jacobian(static_cast<double>(t), z, jac_data);
         }
         if (jac_has_nonfinite(jac_data, static_cast<std::size_t>(sp.nnz))) {
+            if (read_overflowed_columns(data, static_cast<double>(t), conc, jac_data, sp, read_at))
+                return 0;
             data->nonfinite_witness.capture("The Jacobian", static_cast<double>(t), conc,
                                             model->n_species()); // GH #336
             if (followed_below_zero(data, y, static_cast<double>(t), "The Jacobian", read_at) ||
@@ -4370,6 +4476,8 @@ static int cvode_codegen_sparse_jac_body(sunrealtype t, N_Vector y, N_Vector /*f
                                                  &data->codegen_so_data);
         }
         if (rc == 0 && jac_has_nonfinite(jac_data, static_cast<std::size_t>(sp.nnz))) {
+            if (read_overflowed_columns(data, static_cast<double>(t), y_ptr, jac_data, sp, read_at))
+                return 0;
             data->nonfinite_witness.capture("The compiled Jacobian", static_cast<double>(t), y_ptr,
                                             model->n_species()); // GH #336
             if (followed_below_zero(data, y, static_cast<double>(t), "The compiled Jacobian",
@@ -5839,6 +5947,9 @@ CvodeSimulator::Impl::WarmSettings CvodeSimulator::Impl::prepare_warm(const Time
         if (flag != CV_SUCCESS) {
             throw std::runtime_error("CVodeInit failed: " + std::to_string(flag));
         }
+        guard_newton(w.cvode_mem, rhs_fn, w.y, &w.user_data.starved_species,
+                     &w.user_data.off_y_readings, &w.user_data.far_off_y_readings,
+                     &w.user_data.clamp_bad_rows);
         w.user_data.atol_tracking = make_atol_tracking(rtol, atol_v, opts.atol_track_decades);
         apply_cvode_tolerances(w.cvode_mem, w.ctx, rtol, atol, atol_v, ns,
                                w.user_data.atol_tracking.active() ? cvode_tracking_ewt : nullptr);
@@ -5943,6 +6054,10 @@ void CvodeSimulator::Impl::begin_warm_run(const TimeSpec &times, const SolverOpt
     // failure. The cold run() path builds its user_data per call and needs no
     // equivalent. So too a below-zero refusal.
     w.user_data.nonfinite_witness = NonFiniteWitness{};
+    w.user_data.starved_species = -1;
+    w.user_data.off_y_readings = 0;
+    w.user_data.far_off_y_readings = 0;
+    restart_guard(w.cvode_mem, w.y);
     w.user_data.below_zero_refusal.clear();
     // And on what the narrowed retry put back (issue #1661), which is for one
     // run: record_clamp_tolerances clears it only where the solver is rebuilt,
@@ -6310,6 +6425,8 @@ void CvodeSimulator::Impl::create_cvode_core(const TimeSpec &times, const Solver
     if (flag != CV_SUCCESS) {
         throw std::runtime_error("CVodeInit failed: " + std::to_string(flag));
     }
+    guard_newton(cvode_mem, rhs_fn, y, &user_data.starved_species, &user_data.off_y_readings,
+                 &user_data.far_off_y_readings, &user_data.clamp_bad_rows);
     // A start, or a first output, too far from t = 0 for the model, refused
     // before it steps.
     refuse_a_start_too_far(model, times, y, rtol, atol, atol_v);
@@ -6385,8 +6502,8 @@ void CvodeSimulator::Impl::validate_jacobian_option(const SolverOptions &opts,
 // This works for ALL rate law types (Elementary, Functional, MichaelisMenten).
 void CvodeSimulator::Impl::setup_forward_sensitivities(
     const TimeSpec &times, const SolverOptions &opts, int ns, double rtol, double atol,
-    const std::vector<double> &atol_v, N_Vector y, void *cvode_mem, CvodeUserData &user_data,
-    SensitivityState &sens) {
+    const std::vector<double> &atol_v, N_Vector y, CvodeMemGuard &cvode_mem,
+    CvodeUserData &user_data, SensitivityState &sens) {
     sens.n_p = static_cast<int>(opts.sensitivity.param_names.size());
     sens.n_ic = static_cast<int>(opts.sensitivity.ic_species_names.size());
     sens.n_total = sens.n_p + sens.n_ic;
@@ -6900,6 +7017,7 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     if (flag != CV_SUCCESS) {
         throw std::runtime_error("CVodeSensInit1 failed: " + std::to_string(flag));
     }
+    guard_newton_sens(cvode_mem, n_sens, sens_method, y);
     // From here the two sensitivity solver counters are readable, so
     // read_segment_counters may ask for them (issue #447). CVodeReInit does not
     // switch sensitivities back off, so this stays true for the rest of the run.

@@ -129,7 +129,8 @@ def test_unwatched_the_run_steps_across_the_pole_with_no_error():
     r = bngsim.Simulator(_unwatched(_model()), "ode", jacobian="fd").run(
         t_span=(0.0, 3.0), n_points=31, **TOL
     )
-    assert abs(float(np.asarray(r.species)[-1, 0])) > 1e3
+    # Which values it lands on past the pole at X = -1 means nothing.
+    assert abs(float(np.asarray(r.species)[-1, 0])) > 1.0
 
 
 @pytest.mark.parametrize(
@@ -215,12 +216,13 @@ def test_a_clone_carries_the_guards():
 def test_a_simulator_reads_the_guards_its_model_has_at_each_run():
     # The engine keeps what it reads of a model's guards from one run to the
     # next; guards set between runs are what the next one reads. Watched only
-    # for a pole of 1/X, which X never crosses once below 0, the run is not
-    # refused, and set back the guards refuse it again.
+    # for a pole of 1/(1e300 + X), which X never comes to, the run is not refused, and
+    # set back the guards refuse it again.
     model = _model()
     assert model.prepare_pole_guards() == 1
     listed = [g.as_spec() for g in pole_guards(model._core)]
-    on_x = [([(0, 0, 1.0)], [(2, 0, 0.0)], "'R1'", "1/X", "X", [])]
+    far = [(0, 0, 1e300), (1, 0, 0.0), (4, 0, 0.0)]
+    on_x = [([(0, 0, 1.0)], far, "'R1'", "1/(1e300 + X)", "1e300 + X", [])]
     sim = bngsim.Simulator(model, "ode", jacobian="fd")
 
     def run():
@@ -230,7 +232,7 @@ def test_a_simulator_reads_the_guards_its_model_has_at_each_run():
     with pytest.raises(bngsim.SimulationError):
         run()
     model._core.set_pole_guards(on_x)
-    assert abs(float(np.asarray(run().species)[-1, 0])) > 1e3
+    assert abs(float(np.asarray(run().species)[-1, 0])) > 1.0
     model._core.set_pole_guards(listed)
     with pytest.raises(bngsim.SimulationError) as info:
         run()

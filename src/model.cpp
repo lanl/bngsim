@@ -543,6 +543,7 @@ void NetworkModel::set_branch_values(const std::vector<double> &values) {
 void NetworkModel::set_branch_value(int slot, double value) {
     const int param = impl_->branch_params.at(static_cast<std::size_t>(slot));
     impl_->parameters[static_cast<std::size_t>(param)].value = value;
+    ++impl_->parameter_writes;
 }
 
 const std::vector<int> &NetworkModel::branch_parameters() const { return impl_->branch_params; }
@@ -735,6 +736,7 @@ void NetworkModel::set_param(const std::string &name, double value, bool force_o
     }
 
     param.value = value;
+    ++impl_->parameter_writes;
 
     if (expr_live) {
         param.is_expression = (value == from_expr);
@@ -805,6 +807,7 @@ const std::vector<int> &NetworkModel::derived_param_order() const {
 }
 
 void NetworkModel::refresh_derived_params(int skip_param_idx) {
+    ++impl_->parameter_writes;
     for (int pi : impl_->shared->derived_param_order) {
         if (pi == skip_param_idx)
             continue;
@@ -3538,6 +3541,8 @@ std::vector<NetworkModel::GroupReads> NetworkModel::find_function_group_reads_()
 }
 
 std::uint64_t NetworkModel::definitions_epoch() const { return impl_->definitions_epoch; }
+
+std::uint64_t NetworkModel::parameter_writes() const { return impl_->parameter_writes; }
 
 NetworkModel::SsaPropensityPlan NetworkModel::ssa_propensity_plan() const {
     SsaPropensityPlan out;

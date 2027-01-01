@@ -409,6 +409,8 @@ _SKIP_WARN_NAME_LIMIT = 8
 # flag (`cvode_failure_message`) and a step that collapsed to no progress
 # (`retry_while_advancing`), the second being the parked-on-a-discontinuity case
 # the FD Jacobian most often rescues. The jacobian="auto" retry is for these only.
+# In the message of nonfinite_witness_suffix, src/cvode_simulator.cpp.
+_POOL_BELOW_DOUBLES = " runs out there: "
 _CVODE_FAILURES = ("CVODE integration failed at t=", "CVODE made no progress ")
 
 # Guards a Simulator's "said once" flags for the GH #176 retry (issue #1722),
@@ -1089,6 +1091,12 @@ _NUMBER = r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
 _CLOCK_AGAINST_NUMBER = re.compile(
     rf"\(?\s*(?:time\s*\(\s*\)\s*(?:>=|<=|>|<)\s*{_NUMBER}"
     rf"|{_NUMBER}\s*(?:>=|<=|>|<)\s*time\s*\(\s*\))\s*\)?"
+)
+# The clock against a number or a name, in brackets of its own: `(time()>=T)`.
+_THRESHOLD = rf"({_NUMBER}|[A-Za-z_]\w*)"
+_CLOCK_AGAINST_THRESHOLD = re.compile(
+    rf"\(\s*(?:time\s*\(\s*\)\s*(?:>=|<=|>|<)\s*{_THRESHOLD}"
+    rf"|{_THRESHOLD}\s*(?:>=|<=|>|<)\s*time\s*\(\s*\))\s*\)"
 )
 
 
@@ -3866,6 +3874,7 @@ class Simulator:
         pc_names: list[str] = []
         pc_triggers: list[int] = []
         trigger_stops: list[float] = []
+        placed_triggers: list[int] = []
         reads_clock = getattr(model, "_ssa_reads_clock", None)
         if reads_clock is None:
             reads_clock = bool(getattr(model._core, "ssa_reads_clock", True))
@@ -3947,10 +3956,16 @@ class Simulator:
                     pc_triggers = Simulator._ssa_piecewise_constant_triggers(
                         model, t_start, t_end, conditions
                     )
+                    if pc_triggers:
+                        placed_triggers, own = Simulator._ssa_placed_triggers(model, conditions)
+                        trigger_stops += [x for x in own if t_start < x <= t_end]
         for sim in sims:
             sim.set_breakpoints(times)
             sim.set_piecewise_constant_functions(pc_names)
-            sim.set_piecewise_constant_triggers(pc_triggers, trigger_stops if pc_triggers else [])
+            if pc_triggers:
+                sim.set_piecewise_constant_triggers(pc_triggers, trigger_stops, placed_triggers)
+            else:
+                sim.set_piecewise_constant_triggers([])
 
     @staticmethod
     def _ssa_piecewise_constant_triggers(model, t_start, t_end, conditions) -> list[int]:
@@ -4020,7 +4035,7 @@ class Simulator:
                 )
             out = sorted(held)
             if kept is not None:
-                kept[0] = (key, tuple(out))
+                kept[0] = (key, tuple(out), Simulator._thresholds_of(model, sources, out))
             return out
         except Exception as e:  # pragma: no cover - defensive
             logger.debug("Piecewise-constant trigger classification unavailable (%s)", e)
@@ -4028,8 +4043,52 @@ class Simulator:
             holder = getattr(model, "_ssa_trigger_form", None)
             if holder is not None:
                 with contextlib.suppress(Exception):
-                    holder[0] = (tuple(conditions), ())
+                    holder[0] = (tuple(conditions), (), ())
             return []
+
+    @staticmethod
+    def _thresholds_of(model, sources, events) -> tuple:
+        """Of *events*, those whose trigger text reads the clock only against
+        numbers and parameters, each with those thresholds: ``((event,
+        (number or parameter name, ...)), ...)``. A threshold with arithmetic in
+        it is left out: the time bngsim places it at and the one the engine
+        reads may be far apart where the arithmetic cancels."""
+        from bngsim._switch_sensitivity import _ANY_CLOCK
+
+        if not events:
+            return ()
+        core = model._core
+        names = set(core.param_names) - {f["name"] for f in core.codegen_data()["functions"]}
+        out = []
+        for event in events:
+            found: list = []
+
+            def note(match, found=found):
+                text = match.group(1) or match.group(2)
+                found.append(float(text) if text[0] in ".0123456789" else text)
+                return " 0 "
+
+            left = _CLOCK_AGAINST_THRESHOLD.sub(note, f"({sources[event]})")
+            plain = all(isinstance(x, float) or x in names for x in found)
+            if found and plain and not _ANY_CLOCK.search(left):
+                out.append((event, tuple(dict.fromkeys(found))))
+        return tuple(out)
+
+    @staticmethod
+    def _ssa_placed_triggers(model, conditions) -> tuple[list[int], list[float]]:
+        """The events :meth:`_thresholds_of` answers for, and the thresholds as
+        the model holds them now. The engine reads these as far ahead as the
+        next stop, so each threshold is handed to it as a stop itself."""
+        holder = getattr(model, "_ssa_trigger_form", None)
+        entry = holder[0] if holder is not None else None
+        if entry is None or entry[0] != tuple(conditions):
+            return [], []
+        value: dict = {}
+        for _, thresholds in entry[2]:
+            for x in thresholds:
+                if x not in value:
+                    value[x] = x if isinstance(x, float) else float(model._core.get_param(x))
+        return [event for event, _ in entry[2]], list(value.values())
 
     @staticmethod
     def _ssa_piecewise_constant(model, t_start, t_end, conditions) -> list[str]:
@@ -7206,7 +7265,13 @@ class Simulator:
             restore()
             opts.jacobian = "fd"
             opts.quiet_solver_errors = False  # the retry's failure is the run's
-            result = self._core_run(sim, times, opts)
+            try:
+                result = self._core_run(sim, times, opts)
+            except RuntimeError:
+                # Unless the first one says why no Jacobian could help (issue #1630).
+                if _POOL_BELOW_DOUBLES in str(e):
+                    raise e from None
+                raise
             # Only once FD has actually succeeded: a model that fails on both
             # (genuinely unintegrable) keeps surfacing its error every run. And
             # only of this Simulator's own run, which a run_until step continues;

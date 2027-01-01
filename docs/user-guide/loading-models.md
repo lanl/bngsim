@@ -241,15 +241,15 @@ defaults, and so does `from_bngl`. `writeMDL()` and
 `visualize({type=>"reaction_network"})` generate it the same way.
 `simulate_protocol()`, and a `parameter_scan` with `method=>"protocol"`, run
 the `begin protocol` block. A line there whose action has `simulate` in its
-name counts by the method its own hash names, or a `poplevel`, which makes it
-PSA, and not by the action: a `simulate_ode` line names no method, which
-BNG2.pl refuses, so it generates nothing. Other lines count as they do outside
-the block. A network-free run (`simulate_nf`, or `method=>"nf"` or `"rm"`
-without a `poplevel`) generates no network, so the `generate_network` after it
-still sets the limits. After an NF run, BNG2.pl also adds the species the run ends with to
-the model before that call, unless the run sets `get_final_state=>0`; a
-`parameter_scan` adds them only with `reset_conc=>0`. The network you get is
-generated from the declared seed species, as the first run starts from them.
+name counts by the method its own hash names, and not by the action: a
+`simulate_ode` line names no method, which BNG2.pl refuses, so it generates
+nothing. Other lines count as they do outside the block. A network-free run
+(`simulate_nf`, or `method=>"nf"` or `"rm"`) generates no network, so the
+`generate_network` after it still sets the limits. After an NF run, BNG2.pl
+also adds the species the run ends with to the model before that call, unless
+the run sets `get_final_state=>0`; a `parameter_scan` adds them only with
+`reset_conc=>0`. The network you get is generated from the declared seed
+species, as the first run starts from them.
 Only one `generate_network` runs. BNG2.pl continues the
 network at a later one that has `overwrite=>1`, and the network you get
 doesn't include what that adds.
@@ -313,6 +313,10 @@ BNG2.pl:
   resets.
 - ODE runs use 1e-8 absolute and relative tolerance unless the action or the
   call sets others. `seed=` seeds stochastic runs.
+- A run has the method its action names. Only PSA reads a `poplevel`. Any other
+  run ignores it, as in BNG2.pl since 2.9.4, and a warning before anything runs
+  names the run. Through 2.9.3, BNG2.pl ran PSA whenever a `poplevel` was given:
+  in a file that relies on that, write `method=>"psa"`.
 - A file with no model block, such as the actions file `omex_to_net` writes,
   runs every action on the network you give it.
 
@@ -344,6 +348,10 @@ protocol can only hold approximately. `allow_lossy=True` runs the last two as
 closely as it can, with a warning. A run with no `method` runs as ODE, and a
 `steady_state=>1` run that doesn't converge warns and goes on; BNG2.pl refuses
 both.
+
+A run with a `poplevel` and no `method` is one the protocol holds only
+approximately. BNG2.pl ran it as PSA through 2.9.3 and refuses it since, so it
+is refused here unless `allow_lossy=True`, which runs it as PSA.
 
 ### The network cache
 

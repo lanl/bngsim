@@ -990,6 +990,8 @@ struct SsaSimulator::Impl {
     std::vector<int> pc_triggers;
     // Every time one of their conditions changes, unfolded (see the setter).
     std::vector<double> pc_trigger_stops;
+    // Those of pc_triggers whose thresholds are themselves among the stops.
+    std::vector<int> placed_triggers;
     // What the last run made of them (SsaSimulator::held_triggers).
     std::vector<int> held_triggers;
     long held_reads = 0;
@@ -1073,8 +1075,10 @@ void SsaSimulator::set_piecewise_constant_functions(const std::vector<std::strin
 }
 
 void SsaSimulator::set_piecewise_constant_triggers(const std::vector<int> &events,
-                                                   const std::vector<double> &stops) {
+                                                   const std::vector<double> &stops,
+                                                   const std::vector<int> &placed) {
     impl_->pc_triggers = events;
+    impl_->placed_triggers = placed;
     impl_->pc_trigger_stops.clear();
     for (double x : stops)
         if (std::isfinite(x))
@@ -2151,6 +2155,49 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             set_propensity(*q++);
         }
     };
+    // The reactions whose rate the loop takes straight from the compiled library,
+    // in the runs the table serves: there a propensity is no more than its value,
+    // its sign and its place in the selection. No held rate is among them: the
+    // library reads no clock. Empty where there are none.
+    std::vector<char> direct_rates;
+    // set_from_table for a run that has some: what the table does not hold comes
+    // from the library, and by set_propensity where it is not there either or is
+    // not a number.
+    auto set_from_library = [&](FlatLists::View rxns) {
+        const double *const x = conc.data();
+        const double *const p = param_vals.data();
+        const char *const direct = direct_rates.data();
+        const int *q = rxns.first;
+        while (q != rxns.last) {
+            const int r = *q;
+            if (direct[r]) {
+                const double v = prop_rxn_fn(r, x, p);
+                if (std::isfinite(v)) {
+                    rxn_dir[r] = v < 0.0 ? -1 : 1;
+                    sel_set(r, v < 0.0 ? -v : v);
+                    ++q;
+                    continue;
+                }
+            } else if (rate_table.holds(r)) {
+                if (use_flat_select) {
+                    const double a = rate_table.rate(r, x);
+                    if (RateTable::plain(a)) {
+                        rxn_dir[r] = 1;
+                        flat_eff[r] = a;
+                        ++q;
+                        continue;
+                    }
+                } else {
+                    q = rate_table.refresh(q, rxns.last, x, rxn_dir.data(), ftree);
+                    if (q == rxns.last)
+                        break;
+                    if (*q != r)
+                        continue; // the next may be the library's
+                }
+            }
+            set_propensity(*q++);
+        }
+    };
 
     // Helper: recompute ALL propensities + sum-tree entries. Called after
     // an event fires (assignments can touch any species, so the dep-graph
@@ -3169,6 +3216,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // each, reaction statistics bank each, and the events-free loop of a small
     // model has a compiled vector of its own. It comes before a compiled rate of
     // the same reaction, whose arithmetic is the same and which costs a call.
+    // The other compiled rates are called where they are needed (direct_rates),
+    // in the same runs and for the same reason.
     // BNGSIM_SSA_NO_RATE_TABLE=1 keeps every reaction on set_propensity, for
     // comparison: the same seed gives the same run bit for bit.
     {
@@ -3180,6 +3229,16 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             impl_->rate_table_size = rate_table.size();
             for (int r = 0; prop_rxn_fn && r < nr && !table_keeps_start; ++r)
                 table_keeps_start = rate_table.holds(r) && rxn_served[r];
+            if (prop_rxn_fn) {
+                bool any = false;
+                direct_rates.assign(static_cast<std::size_t>(nr), 0);
+                for (int r = 0; r < nr; ++r)
+                    if (rxn_served[r] && !rate_table.holds(r) && !reactions[r].is_rate_rule_ode &&
+                        !reactions[r].ode_only)
+                        direct_rates[static_cast<std::size_t>(r)] = any = true;
+                if (!any)
+                    direct_rates.clear();
+            }
         }
     }
 
@@ -3216,6 +3275,15 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     bool stop_met = false;
     const std::vector<double> t_reported =
         (stop && origin != 0.0) ? times_in.output_times() : std::vector<double>();
+    // What the triggers that read the clock read of the parameters no function
+    // writes, each with its value when last asked; read_all where that cannot be
+    // said. triggers_moved: one has changed since the triggers were last read.
+    struct {
+        std::vector<std::pair<int, double>> values;
+        bool read_all = false;
+        std::uint64_t writes = 0; // NetworkModel::parameter_writes() then
+    } trigger_params;
+    bool triggers_moved = false;
     auto ask_stop = [&]() {
         if (!stop || stop_met)
             return;
@@ -3229,7 +3297,25 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             stop_met = true;
             n_out = next_output;
         }
-        // It may have set a parameter.
+        // It may have set a parameter: the threshold of a trigger, and then what
+        // was read ahead no longer holds, or a rate constant. Asked at every row,
+        // so a run whose rows are as dense as its firings keeps its reading
+        // ahead where nothing was set.
+        bool moved = trigger_params.read_all;
+        if (trigger_params.writes != model.parameter_writes()) {
+            trigger_params.writes = model.parameter_writes();
+            for (auto &[k, value] : trigger_params.values) {
+                const double now = model.parameters()[static_cast<std::size_t>(k)].value;
+                if (!(now == value)) {
+                    value = now;
+                    moved = true;
+                }
+            }
+        }
+        if (moved) {
+            triggers_moved = true;
+            held_clear_until = -std::numeric_limits<double>::infinity();
+        }
         if (!table_keeps_start)
             reread_rate_table();
         firing_changes.refresh(model);
@@ -3300,11 +3386,19 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // fifth of a firing's cost). The state is left out because a trigger that
     // reads it is read after the firing with the clock where the last look left
     // it.
+    // BNGSIM_SSA_FULL_EVENT_CHECKS=1 reads every trigger that reads the clock
+    // before each firing and every trigger after it, for comparison: the same
+    // seed gives the same run bit for bit.
+    const char *full_checks_set = std::getenv("BNGSIM_SSA_FULL_EVENT_CHECKS");
+    const bool full_checks =
+        full_checks_set && full_checks_set[0] != '\0' && full_checks_set[0] != '0';
     std::vector<int> moving_triggers = time_triggers;
     std::vector<int> held_triggers;
+    // How far a reading ahead may go where no stop is nearer.
+    double held_reach = ev_dt;
     impl_->held_triggers.clear();
     impl_->held_reads = 0;
-    if (!impl_->pc_triggers.empty() && !time_triggers.empty()) {
+    if (!full_checks && !impl_->pc_triggers.empty() && !time_triggers.empty()) {
         std::vector<char> pc_fn_of(static_cast<std::size_t>(model.n_functions()), 0);
         if (!impl_->pc_functions.empty()) {
             const std::unordered_set<std::string> names(impl_->pc_functions.begin(),
@@ -3325,6 +3419,34 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             }
             (held ? held_triggers : moving_triggers).push_back(ei);
         }
+        // Where every threshold of every held trigger is itself one of the
+        // stops, as far as the next stop: nothing changes before it. The caller
+        // says so of the comparisons in a trigger's own text, so such a trigger
+        // reads the clock nowhere else, in no function either (where there are
+        // step functions; without them `held` has just said so). Elsewhere a stop
+        // may lie well away from the change it stands for (a threshold whose
+        // arithmetic cancels), so no further than ev_dt; and so in a run with a
+        // stop callback, which may move a threshold as it goes.
+        const std::unordered_set<int> placed(impl_->placed_triggers.begin(),
+                                             impl_->placed_triggers.end());
+        if (!stop && !held_triggers.empty() &&
+            std::all_of(held_triggers.begin(), held_triggers.end(), [&](int ei) {
+                return placed.count(ei) != 0 &&
+                       (impl_->pc_functions.empty() ||
+                        !model.event_trigger_reads_time(ei, nullptr, true));
+            }))
+            held_reach = std::numeric_limits<double>::infinity();
+    }
+    if (stop && !time_triggers.empty()) {
+        std::vector<int> exprs;
+        for (int ei : time_triggers)
+            exprs.push_back(events[ei].trigger_expr_idx);
+        const NetworkModel::ReadPlan reads = model.read_plan(exprs);
+        trigger_params.read_all = reads.full;
+        trigger_params.writes = model.parameter_writes();
+        for (int k : reads.parameters)
+            trigger_params.values.emplace_back(
+                k, model.parameters()[static_cast<std::size_t>(k)].value);
     }
     // Where a reading ahead stops: the breakpoints, and every change of a
     // held trigger's conditions the caller resolved, unfolded, on the run's
@@ -3346,8 +3468,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // reading of them and not from where the caller placed the breakpoints (its
     // arithmetic and the evaluator's round a threshold differently, and a stop
     // an ulp of 1e9 from the change is not at it). The triggers are read ahead
-    // of the loop: at the next breakpoint, or ev_dt on if that is nearer, and
-    // half way there, as the window's own looks are placed. Where both hold
+    // of the loop: at the next breakpoint, or held_reach on if that is nearer,
+    // and half way there, as the window's own looks are placed. Where both hold
     // their recorded truth, nothing changes up to there (held_clear_until) and
     // the windows that end before it are passed with one comparison. Where one
     // differs, the change is bisected and the windows before it are passed; the
@@ -3362,10 +3484,11 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 return true;
         return false;
     };
-    // A reading ahead costs about three looks, so it is made once the loop has
-    // looked at kHeldAfter windows in the old way since the last one: where
-    // firings are few between two changes it then adds a bounded part to what
-    // the looks cost, and where they are many it is paid back at once.
+    // A reading ahead costs about three looks, so it is made once the loop's
+    // windows have taken kHeldAfter looks since the last one, a window longer
+    // than ev_dt taking one for each ev_dt in it: where firings are few between
+    // two changes it then adds a bounded part to what the looks cost, and where
+    // they are many it is paid back at once.
     constexpr int kHeldAfter = 8;
     int held_looks = 0;
     const auto no_held_change_in = [&](double t_lo, double t_hi) -> bool {
@@ -3375,10 +3498,14 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         // A window that holds a breakpoint is looked at as every window was.
         if (nb != held_bps.end() && *nb <= t_hi)
             return false;
-        if (++held_looks < kHeldAfter)
+        // Nor one no reading could reach the end of.
+        if (t_hi - t_lo > held_reach)
+            return false;
+        held_looks += std::max(1, static_cast<int>(std::ceil((t_hi - t_lo) / ev_dt)));
+        if (held_looks < kHeldAfter)
             return false;
         held_looks = 0;
-        double ahead = std::min(t_lo + ev_dt, times.t_end);
+        double ahead = std::min(t_lo + held_reach, times.t_end);
         const bool to_bp = nb != held_bps.end() && *nb <= ahead;
         if (to_bp)
             ahead = *nb;
@@ -3496,6 +3623,14 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         // first.
         return t_event;
     };
+    // The same, asked before every firing: at once where no trigger can change
+    // and no delayed execution is due up to t_hi.
+    const bool none_moves = moving_triggers.empty(), none_held = held_triggers.empty();
+    const auto next_event_in = [&](double t_lo, double t_hi) -> double {
+        if (none_moves && (none_held || t_hi <= held_clear_until) && t_hi < earliest_pending())
+            return std::numeric_limits<double>::infinity();
+        return probe_events_in_window(t_lo, t_hi);
+    };
     // Whether an output row at ts, less than sample_event_tol below a change
     // the probe placed, comes before the change: every trigger that reads the
     // clock still reads its recorded truth at ts itself, the discrete state
@@ -3569,16 +3704,24 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // fires; a firing that raises nothing costs what its triggers read.
     // clock_quiet: the window probe before the firing found no trigger move,
     // so one that reads only the clock holds the truth it recorded (issue
-    // #2349: three timed events were a fifth of p21's firing), and is not read.
+    // #2349: three timed events were a fifth of p21's firing), and is not read:
+    // only the triggers that read the state are, and where there are none, and
+    // no delayed execution is due, there is nothing to do.
+    const bool lean_sweep = dep_graph.lean_triggers && !full_checks;
+    std::vector<int> all_triggers, state_triggers;
+    for (int ei = 0; lean_sweep && ei < n_events; ++ei) {
+        all_triggers.push_back(ei);
+        if (dep_graph.trigger_reads_state[static_cast<std::size_t>(ei)])
+            state_triggers.push_back(ei);
+    }
+    const bool none_reads_state = state_triggers.empty();
     auto sweep_after_firing = [&](double t_now, bool clock_quiet) -> bool {
-        if (!dep_graph.lean_triggers)
+        if (!lean_sweep)
             return fire_rising_edges(t_now);
+        if (clock_quiet && none_reads_state && !(earliest_pending() <= t_now))
+            return false;
         firing_scratch.clear();
-        for (int ei = 0; ei < n_events; ++ei) {
-            if (clock_quiet &&
-                static_cast<std::size_t>(ei) < dep_graph.trigger_reads_state.size() &&
-                !dep_graph.trigger_reads_state[static_cast<std::size_t>(ei)])
-                continue;
+        for (int ei : clock_quiet ? state_triggers : all_triggers) {
             const bool now_true = eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5;
             if (now_true && !trigger_was_true[ei]) {
                 firing_scratch.push_back(ei); // the drain marks it true
@@ -3673,7 +3816,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         refresh_jit_propensities();
 
         const auto affected = dep_graph.affected_reactions(selected);
-        if (use_rate_table) {
+        if (!direct_rates.empty()) {
+            set_from_library(affected);
+        } else if (use_rate_table) {
             set_from_table(affected);
         } else {
             for (int r : affected)
@@ -5271,7 +5416,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             //    State-dependent triggers (no time component) cannot flip during
             //    τ — those are handled post-fire below.
             // Only the time: the batch is taken from every trigger below.
-            const double t_event = probe_events_in_window(t, t_proposed);
+            const double t_event = next_event_in(t, t_proposed);
 
             // At the breakpoint itself an event still fires: the stop there is
             // not a firing, and the event's rows then read its effect, as
@@ -5367,7 +5512,11 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             // 10. State-dependent triggers can flip false→true after this fire.
             //     (Time-only triggers were already detected by bisection above.)
             //     Sweep all events; fire rising edges through process_firing_batch.
-            if (n_events > 0 && sweep_after_firing(t, !std::isfinite(t_event)))
+            //     The clock was quiet if the probe found nothing and no stop
+            //     callback, asked at a row since, has moved a threshold.
+            const bool clock_quiet = !std::isfinite(t_event) && !triggers_moved;
+            triggers_moved = false;
+            if (n_events > 0 && sweep_after_firing(t, clock_quiet))
                 recompute_all_propensities();
             if (stop_if_expr >= 0 && stop_if_holds(t)) // issue #2352
                 stop_if_met = true;

@@ -164,6 +164,10 @@ OUTSIDE_THE_INTEGRATOR: Mapping[str, str] = {
     "include/bngsim/cc_jit.hpp": "the compiled-code cache's format tag",
     "include/bngsim/mir_jit.hpp": "the MIR compiler's choice of optimization level",
     "include/bngsim/mir_jit_cache.hpp": "the memory the cache of MIR builds keeps by default",
+    "src/newton_guard.cpp": (
+        "the nonlinear solver's check that a step is solved where a pool runs out (#1630): "
+        "it takes the step or gives it back to CVODES, and decides no crossing"
+    ),
     "src/_bngsim_core.cpp": "the Python binding's compile-time switches",
     "src/bng2_operators.cpp": "the operator rewriter's sentinel for no position in a text",
     "src/expression.cpp": "the expression parser's sentinels",

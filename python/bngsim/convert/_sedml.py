@@ -894,8 +894,8 @@ def _protocol_algorithm(exp, i: int) -> tuple[str, list[tuple[str, str]]]:
         kisao = _KISAO_GILLESPIE
     elif method == "psa":
         warnings.warn(
-            f'experiment {i} runs PSA (BNG2.pl runs it for method=>"psa" or a '
-            "poplevel), which has no KiSAO term; SED-ML names Gillespie's direct "
+            f'experiment {i} runs PSA (method=>"psa"), which has no KiSAO term; '
+            "SED-ML names Gillespie's direct "
             f"method ({_KISAO_GILLESPIE}), the exact SSA it approximates, and the "
             "method and poplevel are in the bngsim annotation",
             ConversionWarning,

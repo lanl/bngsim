@@ -535,7 +535,8 @@ void CvodeSimulator::Impl::CvodesIntegrator::set_stop() {
 // finite, the refusal names that branch (D8).
 void CvodeSimulator::Impl::CvodesIntegrator::fail(int flag) {
     CvodeUserData &data = solver_.data;
-    if (screen_ && branches_ != nullptr && data.nonfinite_witness.captured) {
+    if (screen_ && branches_ != nullptr && data.nonfinite_witness.captured &&
+        data.starved_species < 0) {
         if (columns_)
             impl_.restore_nominal_params(columns_->sens());
         maybe_refuse_d8_branch(impl_.model, roots_, *branches_, data.nonfinite_witness.t,
