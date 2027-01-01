@@ -218,6 +218,17 @@ _APART_BY_SHARING = [
     pytest.param("A^((y+1)*z*0+3) > x + (y+1)", "((y+1)*z*0+3)", id="a zero that ends a product"),
     pytest.param("A^(0/(y+1)-3) > x + (y+1)", "(0/(y+1)-3)", id="a zero over a group"),
     pytest.param("A^(0*(z*y)^2+3) > x + 0.7*(z*y)", "(0*(z*y)^2+3)", id="a zero times a square"),
+    pytest.param(
+        "A^((6%3)*(y+1)+3) > x + (y+1)", "(6%3*(y+1)+3)", id="a zero of unbracketed constants"
+    ),
+    pytest.param(
+        "A^(1e-200*1e-200*(y+1)+3) > x + (y+1)", "*(y+1)+3)", id="a product that underflows"
+    ),
+    pytest.param("A^((y+1)*(-(0*z))+3) > x + (y+1)", "((y+1)*(-(0*z))+3)", id="a zero negated"),
+    pytest.param(
+        "A^((y+1)*(pow(z,0)-1)+3) > x + (y+1)", "((y+1)*(pow(z,0)-1)+3)", id="a zero by a call"
+    ),
+    pytest.param("A^((y+1)*0.1^400+3) > x + (y+1)", "((y+1)*0.1^400+3)", id="a power that does"),
 ]
 
 
@@ -274,6 +285,31 @@ def test_a_zero_beside_a_group_reads_as_the_condition_reads_it(cond):
         )
 
 
+def test_an_added_zero_leaves_the_repeats_shared():
+    """``X + 0`` is X but for the sign of a zero, so the rules in X are still
+    computed once, where nothing reads that sign: written out, the residual of
+    a chain of rules doubles with each one. A divisor reads it."""
+    model = bngsim.Model.from_antimony_string(
+        "species A = 0.9; x = 1.3; z = 2; y = 0.5; k = 1; J1: A -> ; k*A"
+    )
+    core = model._core
+    chain = "A"
+    for _ in range(12):
+        chain = f"(({chain})*0.7+1/(1+({chain}))+0)"
+    source, program = core._state_switch_residual_program(f"{chain} + 0 > x")
+    assert len(source) > 50_000
+    assert program.count("var ") >= 12
+    assert len(program) < 3_000
+    for a in (0.3, 0.9, 7.0):
+        residual, written = core._state_switch_residual_values(f"{chain} + 0 > x", 0.0, [a])
+        assert residual == written
+    # -0 + 0 is 0, and 1 over it inf.
+    cond = "1/((y*z)+0) + A > x + (y*z)"
+    core.set_param("y", -0.0)
+    residual, written = core._state_switch_residual_values(cond, 0.0, [1.0])
+    assert residual == written == math.inf
+
+
 def test_generated_residuals_are_their_conditions_values():
     """Random conditions of a few groups, each group read more than once, with
     zeros and ones among the constants: the residual is the condition's value
@@ -282,7 +318,7 @@ def test_generated_residuals_are_their_conditions_values():
 
     rng = random.Random(21740)
     names = ["A", "x", "y", "z"]
-    consts = ["0", "1", "3", "1.1", "3.3", "0.7", "(1-1)", "(-3)", "2"]
+    consts = ["0", "1", "3", "1.1", "3.3", "0.7", "(1-1)", "(-3)", "2", "6%3", "0.1^400"]
 
     def text(depth: int, groups: list[str]) -> str:
         r = rng.random()
@@ -291,7 +327,7 @@ def test_generated_residuals_are_their_conditions_values():
         if depth <= 0 or r < 0.45:
             return rng.choice(names + consts)
         if r < 0.52:
-            return f"{rng.choice(['exp', 'abs', 'sin'])}({text(depth - 1, groups)})"
+            return f"{rng.choice(['exp', 'abs', 'sin', '-'])}({text(depth - 1, groups)})"
         if r < 0.58:
             return f"({text(depth - 1, groups)})^{rng.choice(['2', '3', '(-2)', '1.7'])}"
         left, right = text(depth - 1, groups), text(depth - 1, groups)
@@ -316,10 +352,7 @@ def test_generated_residuals_are_their_conditions_values():
                 core.set_param(n, rng.choice((0.0, -0.0, 1.0, math.inf, rng.uniform(-3.0, 3.0))))
             a = rng.uniform(-2.0, 2.0)
             residual, written = core._state_switch_residual_values(cond, 0.0, [a])
-            same = residual == written and math.copysign(1.0, residual) == math.copysign(
-                1.0, written
-            )
-            assert same or (math.isnan(residual) and math.isnan(written)), (
+            assert residual == written or (math.isnan(residual) and math.isnan(written)), (
                 cond,
                 program,
                 residual,

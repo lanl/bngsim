@@ -549,7 +549,8 @@ _compile_counter = itertools.count()
 # v54: the engine computes arithmetic in the order it is written
 # (include/bngsim/exprtk_as_written.hpp), and no longer reads -(-x) as x. The
 # power choice follows: a constant 0 times such a negation of any operand is 0
-# in an exponent, so x^(0*(-(-(y+1)))+3) is multiplied out. The source digest
+# in an exponent, so x^(0*(-(-(y+1)))+3) is multiplied out, and so is one times
+# three operands or more, x^(0*(y*2*3)+3). The source digest
 # already moves; the bump is for an install whose digest is empty. Invalidate
 # v53.
 _CODEGEN_VERSION = "54"

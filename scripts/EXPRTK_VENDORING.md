@@ -209,9 +209,10 @@ vendored header:
   and of `parser::load_sf3_map`, whose body there is ExprTk's own less one
   entry. **Every translation unit includes that header, never `exprtk.hpp`
   alone**, or the program holds two definitions of one class. After a refresh,
-  compare `load_sf3_map` with the header's copy, and look for new callers of
-  the four tests: `test_expr_c.py`'s tests of the text's order hold the
-  interpreter to compiled C over the shapes ExprTk regroups
+  `test_exprtk_vendoring.py` fails where ExprTk's own table or the callers of
+  the four tests have changed: read the new place and follow it in the header.
+  `test_expr_c.py` holds the interpreter to compiled C over the shapes ExprTk
+  regroups
 - the statements ExprTk has no setting for refused by name, on the host's
   path without the Python printer and in the vendored NFsim shim, through
   `bngsim::expr_compat::statement_form()`: a `~` block, a `[*]` multi-switch,

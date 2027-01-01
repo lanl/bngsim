@@ -37,6 +37,7 @@ import ctypes
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -344,7 +345,7 @@ _ZERO_OVER = [
     # A base ExprTk leaves a name alone: squared, it is a name times a name.
     "(a+0)^2", "(1*a)^2", "(a/1)^2", "max(a)^2", "if(1,a,2)^2", "pow(a^1,2)", "(-(-a))^2",
     "(a+0)^3", "(1*a)^-2", "max(a)^1", "((a+0)*1)^2",
-    # A condition, or an operand, only ExprTk's forms of three operands fold.
+    # A zero over three operands, in a condition and in an operand.
     "if(0*(a+1+a)<1,a+1,a)", "(0*(a+1+a)+a)", "(0*(a+1+a)+a)^2", "if(0*(a+1+a),a+1,a)",
     # A symbol written as a call, which the engine reads as the name.
     "zz_f1()", "zz_f1()^2", "(zz_f1()+0)^2", "max(zz_f1())^2", "(-(-zz_f1()))^2",
@@ -356,8 +357,8 @@ def test_folded_value_claims_a_zero_fold_only_where_exprtk_makes_it(tmp_path):
     """Where :func:`folded_value` folds a constant zero operand of * or /, the
     engine folds it too, to the same value: it is held to the engine where a
     zero computed and a zero folded part, at an infinite or a NaN ``a``. Where
-    it claims none, ExprTk may still fold one (its forms of three operands,
-    ``0*(a+1+a)``), and a power over it is #1514's."""
+    it claims none, ExprTk may still fold one (``(a%2+a)*3*0``), and a power
+    over it is then pow() in the C."""
     probe = T.Probe(tmp_path, {"a"})
     probe.core.set_function_eval_expression("zz_f1", "a")
     points = [{"a": v} for v in (math.inf, -math.inf, math.nan, 1.5, -0.0)]
@@ -378,9 +379,10 @@ def test_folded_value_claims_a_zero_fold_only_where_exprtk_makes_it(tmp_path):
         assert folded_value(parse(text, symbols={"a"})) == 0.0, text
     assert math.isnan(folded_value(parse("a/0", symbols={"a"})))
     for text in (
-        "0*(a+1)", "(a*2)*0", "0*a^2", "0*(2^a)", "0*(a<1)", "0*(a*2*3)", "0*if(1,a+1,2)",
+        "0*(a+1)", "(a*2)*0", "0*a^2", "0*(2^a)", "0*(a<1)", "0*(a-1-a)", "0*(a%2*a)",
+        "0*if(1,a+1,2)",
         "0*max(a+1)", "0*(a+0)^2", "0*max(a)^2", "0*pow(a^1,2)",
-        "0*if(0*(a+1+a)<1,a+1,a)", "0*(0*(a+1+a)+a)", "roundn(2.5,1e300)/0",
+        "0*if(0*(a+1)<1,a+1,a)", "0*(0*(a+1)+a)", "roundn(2.5,1e300)/0",
         "0*zz_f1()^2", "0*(zz_f1()+0)^2", "0*max(zz_f1())^2",
     ):  # fmt: skip
         assert folded_value(parse(text, symbols={"a"})) is None, text
@@ -420,7 +422,7 @@ def test_a_zero_exprtk_computes_leaves_the_exponent_to_pow(tmp_path):
     """An exponent with a zero over a node ExprTk computes the zero over is
     raised with pow(), as ExprTk raises it: a base it leaves a name alone,
     squared (``(y+0)^2`` is ``y*y``, a node of a name and a name), and a
-    conditional whose condition only ExprTk's forms of three operands fold,
+    conditional whose condition is a zero over three operands, which ExprTk folds,
     which this claims nothing through. With the zero folds this does claim,
     held to the engine at infinite and NaN y too, where a zero computed and a
     zero folded part: the C reads no exponent it multiplies out."""
@@ -701,6 +703,13 @@ def _order_points(rng: random.Random) -> list[dict[str, float]]:
     return ordinary + [{n: rng.choice(ends) for n in _ORDER_NAMES} for _ in range(40)]
 
 
+def _reading_a_name(rng: random.Random, text: str) -> str:
+    """``text``, with a name in it. A call on constants alone is folded, by the
+    C compiler with arithmetic of its own, which may part from the C library's
+    in the last bit."""
+    return text if re.search(r"\b[abkxyz]\b", text) else f"{text}*{rng.choice(_ORDER_NAMES)}"
+
+
 def _arithmetic_text(rng: random.Random, depth: int) -> str:
     """Arithmetic of names, constants that are not 0, negations, calls and
     powers, bracketed or not. No constant base, and no exponent of 0.5: the C
@@ -714,7 +723,7 @@ def _arithmetic_text(rng: random.Random, depth: int) -> str:
     if r < 0.14:
         return f"-{rng.choice(_ORDER_NAMES)}"
     if r < 0.22:
-        return f"{rng.choice(['exp', 'sqrt', 'abs', 'sin'])}({sub()})"
+        return f"{rng.choice(['exp', 'sqrt', 'abs', 'sin'])}({_reading_a_name(rng, sub())})"
     if r < 0.28:
         return f"({rng.choice(_ORDER_NAMES)}*{sub()})^{rng.choice(['2', '3', '(-2)', '1.7'])}"
     left, right = sub(), sub()
@@ -760,6 +769,31 @@ def test_generated_arithmetic_is_computed_in_the_texts_order(tmp_path, seed):
     texts = [_arithmetic_text(rng, rng.randint(2, 5)) for _ in range(1500)]
     parting = _parting_from_the_c(tmp_path, texts, _order_points(rng))
     assert not parting, (len(parting), parting[:10])
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_zero_over_arithmetic_is_claimed_as_the_engine_folds_it(tmp_path, seed):
+    """An exponent ``0*E+3`` is 3 to ExprTk where it folds the zero over E, and
+    the power is then multiplied out, else std::pow. The C multiplies out none
+    the engine does not, and misses few."""
+    probe = T.Probe(tmp_path, set(_ORDER_NAMES))
+    xs = [x for x in (0.1 + 0.0137 * i for i in range(400)) if math.pow(x, 3) != x * x * x][:3]
+    values = {n: 0.3 + 0.7 * i for i, n in enumerate(_ORDER_NAMES)}
+    points = [values | {"x": x} for x in xs]
+    rng = random.Random(seed)
+    multiplied = missed = 0
+    for _ in range(1500):
+        over = _arithmetic_text(rng, rng.randint(1, 3)).replace("x", "y").replace("eyp", "exp")
+        text = f"x^({rng.choice([f'0*({over})', f'({over})*0', f'0/({over})'])}+3)"
+        in_c = to_c(parse(text, symbols=set(_ORDER_NAMES)), {n: n for n in _ORDER_NAMES})
+        engine = _engine_at(probe, text, points)
+        if in_c.startswith("bngsim_ipow"):
+            assert engine == [x * x * x for x in xs], text
+            multiplied += 1
+        elif engine == [x * x * x for x in xs]:
+            missed += 1
+    assert multiplied > 1000
+    assert missed < 30, missed
 
 
 def test_the_interpreter_against_pythons_doubles(tmp_path):

@@ -276,7 +276,7 @@ evaluates through the engine's evaluator.
 The interpreter and the C can still part in two places. ExprTk folds a literal
 zero operand (`0*x` is 0 and `x/0` NaN whatever `x` is), where the C computes
 it (#1514); a power over such a fold follows ExprTk (above), but where only
-ExprTk's forms of three operands fold it (`0*(y+1+z)`) it does not. And clang
+the side the zero is on decides (`((y<1)+z)*0`) it does not. And clang
 replaces some calls to `pow()` at `-O1` and above: `pow(x, 0.5)` by `sqrt(x)`,
 and `pow(2.0, x)` and `pow(10.0, x)` by functions of their own, which part from
 `pow()` in the last bit at a few `x` in a thousand.
