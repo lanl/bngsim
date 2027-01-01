@@ -763,7 +763,8 @@ _PY = "python -m pytest"
 
 
 # What ran is what pytest 9.2.0 ran under bash in that tree, each command run as
-# written. Every one below but those marked "as before" was misread (#1866, #1885).
+# written. Most of these were misread (#1866, #1885); the others, such as those
+# marked "as before", are beside them as controls.
 @pytest.mark.parametrize(
     "command,ran",
     [
