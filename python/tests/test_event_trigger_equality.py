@@ -256,6 +256,8 @@ _CANCELLING = [
     ("abs(time - 5) - 0.3 == 0", 10.0),
     ("2*sin(time) - 1 == 0", 10.0),
     ("rem(time, 3) - 1.3 == 0", 10.0),
+    # met by time - (0.1 + 0.2), and by no double as it is written
+    ("time - 0.1 - 0.2 == 0", 5.0),
 ]
 
 
@@ -272,7 +274,9 @@ _CANCELLING_AND_MET = [
     ("time - 2.3 == 0", 5.0, 1),
     ("(time - 100)*(time - 300) == 0", 400.0, 2),
     ("sqrt(time) - 1000.5 == 0", 2e6, 1),
-    ("time - 0.1 - 0.2 == 0", 5.0, 1),
+    ("time - (0.1 + 0.2) == 0", 5.0, 1),
+    # met a double past 0.2 + 0.5
+    ("time - 0.2 - 0.5 == 0", 5.0, 1),
 ]
 
 

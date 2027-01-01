@@ -18,12 +18,13 @@
 // into the same variable and produces incorrect trajectories.
 #define exprtk_disable_caseinsensitivity
 // ExprTk on dual numbers too (issue #1330): what has to be declared before
-// exprtk.hpp, then exprtk.hpp, then the overloads its templates find for a
+// exprtk.hpp, then exprtk.hpp, by the header that has it compute arithmetic in
+// the order the text gives it, then the overloads its templates find for a
 // Dual. The order is the point, so each is its own block: clang-format sorts
 // the includes within a block, and sorted, the first comes last.
 #include "exprtk_dual_pre.hpp"
 
-#include "exprtk.hpp"
+#include "bngsim/exprtk_as_written.hpp"
 
 #include "exprtk_dual.hpp"
 
@@ -56,6 +57,10 @@
 #ifndef _WIN32
 #include <pthread.h>
 #endif
+
+// The parsers on dual numbers read a law as the parser on doubles does.
+BNGSIM_EXPRTK_AS_WRITTEN(bngsim::Dual)
+BNGSIM_EXPRTK_AS_WRITTEN(bngsim::LeadDual)
 
 namespace bngsim {
 
@@ -2380,6 +2385,8 @@ struct ExprTkEvaluator::Impl {
         // No loops, switch or return: not BNG, and a loop is where ExprTk
         // 1e4a80b frees a node twice (issue #1489).
         expr_compat::disable_non_bngl_control_structures(p);
+        // Each operation of the text, in the text's order, as the generated C.
+        expr_compat::compute_as_written(p);
     }
 
     void set_time_ptr(double *ptr) { time_func.time_ptr = ptr; }
@@ -2915,29 +2922,56 @@ class GroupSharer {
         // (a group's id is given as it closes), with each repeated group in it
         // read as it will be: a variable if it is shared, the constant it
         // folds to if not. So each group is compiled once, at the length of
-        // its own text. That its readers fold otherwise around a group that is
-        // shared is lanl/bngsim #2174.
+        // its own text.
+        //
+        // What reads a shared group computes the same operations on it as on
+        // the group written out (exprtk_as_written.hpp), but for one thing:
+        // whether ExprTk drops a constant 0 beside it. `0*c` for a variable c
+        // is the constant 0, and `0*(y+1)` is computed, so `A^(0*(y+1)+3)` is
+        // std::pow, and A*A*A with (y+1) in a variable. So a group with such a
+        // 0 for an operand is written out in full, and so is every group in
+        // it, wherever else they are shared. Not for a 0 that is added, where
+        // the group's value is used in no way that tells -0 from 0: that is
+        // all adding it changes.
         folds_.assign(bodies_.size(), 0);
+        zero_.assign(bodies_.size(), 0);
+        in_full_.assign(bodies_.size(), 0);
+        std::vector<char> constant(bodies_.size(), 0); // no name in it, by id
+        const std::vector<char> signs = reads_sign_of_zero(root);
+        const auto in_full = [&](const std::string &body, bool sign) {
+            const int zeros = ZeroOperands<Literal>{*this, body, literal}.find();
+            return (zeros & kZeroFactor) != 0 || (sign && (zeros & kZeroAdded) != 0);
+        };
         bool any = false;
         for (size_t id = 0; id < bodies_.size(); ++id) {
-            if (!repeated(id)) {
+            const std::string &body = bodies_[id];
+            in_full_[id] = in_full(body, signs[id] != 0) ? 1 : 0;
+            constant[id] = reads_no_name(body, constant) ? 1 : 0;
+            // Any other group reads a name and has nothing to fold it by:
+            // `(-(0*z))` folds by the group in it, and `pow(z,0)` by the 0.
+            const bool may_fold = constant[id] != 0 || in_full_[id] != 0 || reads_a_constant(body);
+            if (!repeated(id) && !may_fold) {
                 continue;
             }
             double value = 0.0;
-            if (literal(held(bodies_[id]), value)) {
+            if (literal(held(body, in_full_[id] != 0), value)) {
                 folds_[id] = 1;
-                hold(prefix_ + std::to_string(id), true, value);
-            } else {
-                any = true;
-                hold(prefix_ + std::to_string(id), false, 0.0);
+                zero_[id] = value == 0.0 ? 1 : 0;
+            }
+            if (repeated(id)) {
+                any = any || folds_[id] == 0;
+                hold(prefix_ + std::to_string(id), folds_[id] != 0, value);
             }
         }
-        if (!any) {
+        if (!any || in_full(root, /*sign=*/false)) {
             return {};
         }
         defined_.assign(bodies_.size(), 0);
         std::string out;
-        const std::string tail = expand(root, out);
+        const std::string tail = expand(root, out, /*in_full=*/false);
+        if (out.empty()) {
+            return {}; // each repeat is in a group written out in full
+        }
         out += tail;
         return out;
     }
@@ -2949,6 +2983,8 @@ class GroupSharer {
     std::unordered_map<std::string, size_t> ids_;
     std::vector<std::string> names_; // identifiers in the text
     std::vector<char> folds_;        // ExprTk folds the group to a constant, by id
+    std::vector<char> zero_;         // and the constant is 0, by id
+    std::vector<char> in_full_;      // written out with every group in it, by id
     std::vector<char> defined_;
     std::string prefix_;
 
@@ -2977,10 +3013,8 @@ class GroupSharer {
             "ilike", "true",  "false",    "null",   "swap",   "const"};
         for (size_t i = 0; i < text_.size();) {
             const char c = text_[i];
-            if (std::isdigit(static_cast<unsigned char>(c)) != 0 ||
-                (c == '.' && i + 1 < text_.size() &&
-                 std::isdigit(static_cast<unsigned char>(text_[i + 1])) != 0)) {
-                i = skip_number_at(i);
+            if (starts_number(text_, i)) {
+                i = skip_number_at(text_, i);
                 continue;
             }
             if (ident_start(c)) {
@@ -3001,16 +3035,24 @@ class GroupSharer {
         return true;
     }
 
-    size_t skip_number_at(size_t i) const {
+    // Whether a number starts at i in `s`, where no name or number does before.
+    static bool starts_number(const std::string &s, size_t i) {
         const auto digit = [&](size_t k) {
-            return k < text_.size() && std::isdigit(static_cast<unsigned char>(text_[k])) != 0;
+            return k < s.size() && std::isdigit(static_cast<unsigned char>(s[k])) != 0;
         };
-        while (i < text_.size() && (digit(i) || text_[i] == '.')) {
+        return digit(i) || (s[i] == '.' && digit(i + 1));
+    }
+
+    static size_t skip_number_at(const std::string &s, size_t i) {
+        const auto digit = [&](size_t k) {
+            return k < s.size() && std::isdigit(static_cast<unsigned char>(s[k])) != 0;
+        };
+        while (i < s.size() && (digit(i) || s[i] == '.')) {
             ++i;
         }
-        if (i < text_.size() && (text_[i] == 'e' || text_[i] == 'E')) {
+        if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
             size_t j = i + 1;
-            if (j < text_.size() && (text_[j] == '+' || text_[j] == '-')) {
+            if (j < s.size() && (s[j] == '+' || s[j] == '-')) {
                 ++j;
             }
             if (digit(j)) {
@@ -3035,6 +3077,270 @@ class GroupSharer {
             }
         }
         return false;
+    }
+
+    static constexpr int kZeroAdded = 1;  // a constant 0 added to something
+    static constexpr int kZeroFactor = 2; // one beside a * / % or ^
+
+    // Finds the constant 0s in a body, outside its groups, that ExprTk may
+    // drop: reads its operators as ExprTk does, and asks of each run of
+    // constants beside an operand that is none, `0`, `(1-1)` or the `6%3` of
+    // `6%3*g`, whether it is 0. A 0 taken away, or taken from, is none:
+    // ExprTk computes `g-0` and `0-g` whatever g is, and a condition `g > 0`
+    // has the residual `(g)-(0)`.
+    template <class Literal> struct ZeroOperands {
+        const GroupSharer &sharer;
+        const std::string &body;
+        const Literal &literal;
+        size_t at = 0;
+        int found = 0;
+
+        struct Operand {
+            size_t begin = 0;
+            size_t end = 0;
+            bool constant = false;
+        };
+
+        int find() {
+            while (at < body.size()) {
+                const size_t from = at;
+                sum();
+                if (at == from) {
+                    ++at; // a bracket, a comma or a comparison
+                }
+            }
+            return found;
+        }
+
+      private:
+        char peek() {
+            while (at < body.size() && std::isspace(static_cast<unsigned char>(body[at])) != 0) {
+                ++at;
+            }
+            return at < body.size() ? body[at] : '\0';
+        }
+
+        bool zero(const Operand &x) const {
+            const std::string text = body.substr(x.begin, x.end - x.begin);
+            if (text.front() == kOpen && text.find(kClose) == text.size() - 1) {
+                return sharer.zero_[std::stoul(text.substr(1))] != 0;
+            }
+            // Most are a plain number, and it is enough to see that it is not 0.
+            if (text.size() < 300 && text.find_first_not_of("0123456789.") == std::string::npos &&
+                text.find_first_of("123456789") != std::string::npos) {
+                return false;
+            }
+            double value = 1.0;
+            return literal(sharer.held(text, true), value) && value == 0.0;
+        }
+
+        Operand join(const Operand &left, char op, const Operand &right) {
+            if (left.constant != right.constant && op != '-' &&
+                zero(left.constant ? left : right)) {
+                found |= op == '+' ? kZeroAdded : kZeroFactor;
+            }
+            return {left.begin, right.end, left.constant && right.constant};
+        }
+
+        Operand sum() {
+            Operand left = product();
+            for (char op = peek(); op == '+' || op == '-'; op = peek()) {
+                ++at;
+                left = join(left, op, product());
+            }
+            return left;
+        }
+
+        Operand product() {
+            Operand left = power();
+            for (char op = peek(); op == '*' || op == '/' || op == '%'; op = peek()) {
+                ++at;
+                left = join(left, op, power());
+            }
+            return left;
+        }
+
+        // -2^2 is -(2^2), and 2^3^2 is 2^(3^2).
+        Operand power() {
+            const char sign = peek();
+            const size_t begin = at;
+            if (sign == '-' || sign == '+') {
+                ++at;
+                Operand x = power();
+                x.begin = begin;
+                return x;
+            }
+            const Operand base = operand();
+            if (peek() != '^') {
+                return base;
+            }
+            ++at;
+            return join(base, '^', power());
+        }
+
+        Operand operand() {
+            const char c = peek();
+            Operand x{at, at, false};
+            if (c == kOpen) {
+                const size_t close = body.find(kClose, at);
+                x.constant = sharer.folds_[std::stoul(body.substr(at + 1, close - at - 1))] != 0;
+                at = close + 1;
+            } else if (ident_start(c)) {
+                while (at < body.size() && ident_char(body[at])) {
+                    ++at;
+                }
+                const size_t name_end = at;
+                if (peek() == '(') {
+                    ++at;
+                    if (peek() == ')') {
+                        x.end = ++at; // `time()`
+                        return x;
+                    }
+                }
+                at = name_end; // the call the body is: its bracket is no operand
+            } else if (c != '\0' && starts_number(body, at)) {
+                at = skip_number_at(body, at);
+                x.constant = true;
+            }
+            x.end = at;
+            return x;
+        }
+    };
+
+    // Whether `body` is a sum with a number in it that is not 0: `1+g` is the
+    // same for a g of -0 and of 0.
+    static bool adds_a_number(const std::string &body) {
+        if (body.find_first_of(",<>=") != std::string::npos) {
+            return false;
+        }
+        for (size_t i = 0; i < body.size();) {
+            if (ident_start(body[i])) {
+                while (i < body.size() && ident_char(body[i])) {
+                    ++i;
+                }
+                continue;
+            }
+            if (body[i] == kOpen) {
+                i = body.find(kClose, i) + 1;
+                continue;
+            }
+            if (!starts_number(body, i)) {
+                ++i;
+                continue;
+            }
+            const size_t end = skip_number_at(body, i);
+            // A term of its own: nothing but a sum's signs on either side.
+            const size_t after = body.find_first_not_of(" \t\r\n", end);
+            const size_t sign =
+                i == 0 ? std::string::npos : body.find_last_not_of(" \t\r\n", i - 1);
+            const size_t before =
+                i == 0 ? std::string::npos : body.find_last_not_of(" \t\r\n+-", i - 1);
+            const bool first = before == std::string::npos || body[before] == '(';
+            const bool added =
+                first || (before != sign && std::strchr("*/%^", body[before]) == nullptr);
+            const bool ends =
+                after == std::string::npos || std::strchr("+-)", body[after]) != nullptr;
+            const std::string number = body.substr(i, end - i);
+            if (added && ends && number.find_first_of("eE") == std::string::npos &&
+                number.size() < 300 && number.find_first_of("123456789") != std::string::npos) {
+                return true;
+            }
+            i = end;
+        }
+        return false;
+    }
+
+    // By id, whether what the residual `root` makes of a group's value, or a
+    // call of its arguments', may tell -0 from 0: it divides by it, raises it
+    // or raises to it, or hands it to a function not known to take the two
+    // alike. Anywhere else one in place of the other changes at most the sign
+    // of another zero.
+    std::vector<char> reads_sign_of_zero(const std::string &root) const {
+        static const std::unordered_set<std::string> alike = {
+            "abs",   "sqrt",  "exp",   "expm1", "log",  "log2", "log10", "log1p", "sin",
+            "cos",   "tan",   "asin",  "acos",  "atan", "sinh", "cosh",  "tanh",  "asinh",
+            "acosh", "atanh", "floor", "ceil",  "min",  "max",  "sum",   "avg"};
+        std::vector<char> signs(bodies_.size(), 0);
+        const auto read = [&](const std::string &body, bool sign) {
+            for (size_t i = body.find(kOpen); i != std::string::npos; i = body.find(kOpen, i + 1)) {
+                const size_t close = body.find(kClose, i);
+                const size_t after = body.find_first_not_of(" \t\r\n", close + 1);
+                const size_t before =
+                    i == 0 ? std::string::npos : body.find_last_not_of(" \t\r\n+-", i - 1);
+                if (sign || (after != std::string::npos && body[after] == '^') ||
+                    (before != std::string::npos && std::strchr("/%^", body[before]) != nullptr)) {
+                    signs[std::stoul(body.substr(i + 1, close - i - 1))] = 1;
+                }
+            }
+        };
+        read(root, false);
+        // A group closes before the ones it is in, so those have the later ids.
+        for (size_t id = bodies_.size(); id-- > 0;) {
+            const std::string &body = bodies_[id];
+            size_t name_end = 0;
+            while (ident_char(body[name_end])) {
+                ++name_end;
+            }
+            if (name_end > 0 && alike.count(body.substr(0, name_end)) == 0) {
+                // Its arguments' signs are read, whatever is made of its value:
+                // those of the groups in them, and that of `0+g` written there.
+                signs[id] = 1;
+                read(body, true);
+            } else {
+                read(body, signs[id] != 0 && !adds_a_number(body));
+            }
+        }
+        return signs;
+    }
+
+    // Whether a group in `body` folds to a constant, or `body` is a call with
+    // a number among its arguments.
+    bool reads_a_constant(const std::string &body) const {
+        const bool call = body.front() != '(';
+        for (size_t i = 0; i < body.size();) {
+            if (body[i] == kOpen) {
+                const size_t close = body.find(kClose, i);
+                if (folds_[std::stoul(body.substr(i + 1, close - i - 1))] != 0) {
+                    return true;
+                }
+                i = close + 1;
+            } else if (ident_start(body[i])) {
+                while (i < body.size() && ident_char(body[i])) {
+                    ++i;
+                }
+            } else if (call && starts_number(body, i)) {
+                return true;
+            } else {
+                ++i;
+            }
+        }
+        return false;
+    }
+
+    // Whether `body` reads no name but that of the function it calls, and no
+    // group in it does (`constant` says which do not, for the groups before
+    // it).
+    static bool reads_no_name(const std::string &body, const std::vector<char> &constant) {
+        size_t i = 0;
+        while (body[i] != '(') {
+            ++i; // the name of the call, if it is one
+        }
+        while (i < body.size()) {
+            if (body[i] == kOpen) {
+                const size_t close = body.find(kClose, i);
+                if (constant[std::stoul(body.substr(i + 1, close - i - 1))] == 0) {
+                    return false;
+                }
+                i = close + 1;
+            } else if (starts_number(body, i)) {
+                i = skip_number_at(body, i);
+            } else if (ident_start(body[i])) {
+                return false;
+            } else {
+                ++i;
+            }
+        }
+        return true;
     }
 
     // Computed once: read more than once, more than a name or a number in
@@ -3120,10 +3426,8 @@ class GroupSharer {
                 out += kClose;
                 continue;
             }
-            if (std::isdigit(static_cast<unsigned char>(c)) != 0 ||
-                (c == '.' && i + 1 < text_.size() &&
-                 std::isdigit(static_cast<unsigned char>(text_[i + 1])) != 0)) {
-                const size_t j = skip_number_at(i);
+            if (starts_number(text_, i)) {
+                const size_t j = skip_number_at(text_, i);
                 out.append(text_, i, j - i);
                 i = j;
                 name_at = std::string::npos;
@@ -3147,8 +3451,8 @@ class GroupSharer {
     }
 
     // `body` as ExprTk will read it in the program: each repeated group in it
-    // as its name, each other one written out.
-    std::string held(const std::string &body) const {
+    // as its name, each other one written out. Every one is, `in_full`.
+    std::string held(const std::string &body, bool in_full) const {
         std::string out;
         out.reserve(body.size());
         for (size_t i = 0; i < body.size(); ++i) {
@@ -3159,13 +3463,13 @@ class GroupSharer {
             const size_t end = body.find(kClose, i);
             const size_t id = std::stoul(body.substr(i + 1, end - i - 1));
             i = end;
-            if (repeated(id)) {
+            if (repeated(id) && !in_full) {
                 out += '(';
                 out += prefix_;
                 out += std::to_string(id);
                 out += ')';
             } else {
-                out += held(bodies_[id]);
+                out += held(bodies_[id], in_full || in_full_[id] != 0);
             }
         }
         return out;
@@ -3173,8 +3477,8 @@ class GroupSharer {
 
     // `body` with each group and call written back: a shared one as its
     // variable (defined into `defs` first, after the ones it reads), the others
-    // as they were.
-    std::string expand(const std::string &body, std::string &defs) {
+    // as they were. Every one is as it was, `in_full`.
+    std::string expand(const std::string &body, std::string &defs, bool in_full) {
         std::string out;
         out.reserve(body.size());
         for (size_t i = 0; i < body.size(); ++i) {
@@ -3185,10 +3489,10 @@ class GroupSharer {
             const size_t end = body.find(kClose, i);
             const size_t id = std::stoul(body.substr(i + 1, end - i - 1));
             i = end;
-            if (shared(id)) {
+            if (shared(id) && !in_full) {
                 const std::string name = prefix_ + std::to_string(id);
                 if (defined_[id] == 0) {
-                    const std::string value = expand(bodies_[id], defs);
+                    const std::string value = expand(bodies_[id], defs, in_full_[id] != 0);
                     defs += "var " + name + " := " + value + ";\n";
                     defined_[id] = 1;
                 }
@@ -3196,7 +3500,7 @@ class GroupSharer {
                 out += name;
                 out += ')';
             } else {
-                out += expand(bodies_[id], defs);
+                out += expand(bodies_[id], defs, in_full || in_full_[id] != 0);
             }
         }
         return out;
@@ -3495,6 +3799,7 @@ template <class D> struct DualEvaluatorImpl {
             parser->settings().set_max_stack_depth(4096);
             parser->settings().disable_base_function(Parser::settings_t::e_bf_round);
             expr_compat::disable_non_bngl_control_structures(*parser);
+            expr_compat::compute_as_written(*parser);
         }
         return *parser;
     }

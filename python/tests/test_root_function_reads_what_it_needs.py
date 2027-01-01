@@ -20,6 +20,7 @@ tail of BioModels:
 from __future__ import annotations
 
 import math
+import re
 import time
 
 import bngsim
@@ -130,31 +131,19 @@ def test_the_residual_compiles_its_repeats_once():
 )
 def test_the_residual_reads_as_it_is_written(law):
     """What the run reads of the residual is the value of its text as written,
-    at states along the run and off it: to the last bit at most of them (96
-    to 100 in a hundred, measured), and within 1e-12 relative at every one.
-    Sharing a group changes which of ExprTk's nodes compute it, and with them
-    the rounding of the same arithmetic. Near a root the residual cancels, and
-    a few units in the last place of its terms are more of what is left: a
-    fuzz of 350 models read 1.3e-13 at worst. At the one state of a hundred
-    where the chain below differed, the shared value was the nearer one to the
-    exact value."""
+    to the bit, at states along the run and off it."""
     model = bngsim.Model.from_antimony_string(_chain(4, law))
     conds = model.state_switch_root_conditions()
     assert conds
     r = bngsim.Simulator(model, method="ode").run(t_span=(0.0, 10.0), n_points=51)
     rng = np.random.default_rng(1669)
-    exact = 0
-    total = 0
     for cond in conds:
         for t, y in zip(r.time, np.asarray(r.species, float), strict=True):
             for scale in (1.0, 1.0 + 0.3 * rng.standard_normal()):
                 compiled, written = model._core._state_switch_residual_values(
                     cond, float(t), (y * scale).tolist()
                 )
-                total += 1
-                exact += compiled == written
-                assert compiled == pytest.approx(written, rel=1e-12, abs=1e-300)
-    assert exact >= 0.75 * total
+                assert compiled == written, (cond, t)
 
 
 def test_a_group_exprtk_folds_is_no_variable_of_the_residual():
@@ -208,6 +197,194 @@ def test_a_group_exprtk_folds_is_no_variable_of_the_residual():
             residual, _ = model._core._state_switch_residual_values(cond, 0.0, [a])
             assert (residual > 0) == (multiplied > powered), (cond, a, residual)
         assert apart > 50
+
+
+# Conditions whose residual took the side of the switch the condition did not,
+# at 6 to 39 in a hundred of the A tried within a rounding error of the switch:
+# ExprTk regrouped or folded what reads a repeated group otherwise once the
+# group was a variable.
+_APART_BY_SHARING = [
+    pytest.param("A + 0.7-(A+0.1) > x + 0.7*(A+0.1)", "0.7-({c})", id="a constant less a sum"),
+    pytest.param(
+        "A + 3.3*(1.1*A) > x + 0.7*(1.1*A)", "3.3*({c})", id="a constant times a product"
+    ),
+    pytest.param("A + 3.3/(z/A) > x + 0.7*(z/A)", "3.3/({c})", id="a constant over a quotient"),
+    pytest.param(
+        "A + y/(3.3*(1.1*A)) > x + 0.7*(1.1*A)", "y/(3.3*({c}))", id="a group in a group"
+    ),
+    # Beside a zero, a group stays as it is written.
+    pytest.param("A^(0*(y+1)+3) > x + (y+1)", "(0*(y+1)+3)", id="a zero in an exponent"),
+    pytest.param("A^((1-1)*(y+1)+3) > x + (y+1)", "((1-1)*(y+1)+3)", id="a zero ExprTk works out"),
+    pytest.param("A^((y+1)*z*0+3) > x + (y+1)", "((y+1)*z*0+3)", id="a zero that ends a product"),
+    pytest.param("A^(0/(y+1)-3) > x + (y+1)", "(0/(y+1)-3)", id="a zero over a group"),
+    pytest.param("A^(0*(z*y)^2+3) > x + 0.7*(z*y)", "(0*(z*y)^2+3)", id="a zero times a square"),
+    pytest.param(
+        "A^((6%3)*(y+1)+3) > x + (y+1)", "(6%3*(y+1)+3)", id="a zero of unbracketed constants"
+    ),
+    pytest.param(
+        "A^(1e-200*1e-200*(y+1)+3) > x + (y+1)", "*(y+1)+3)", id="a product that underflows"
+    ),
+    pytest.param("A^((y+1)*(-(0*z))+3) > x + (y+1)", "((y+1)*(-(0*z))+3)", id="a zero negated"),
+    pytest.param(
+        "A^((y+1)*(pow(z,0)-1)+3) > x + (y+1)", "((y+1)*(pow(z,0)-1)+3)", id="a zero by a call"
+    ),
+    pytest.param("A^((y+1)*0.1^400+3) > x + (y+1)", "((y+1)*0.1^400+3)", id="a power that does"),
+]
+
+
+@pytest.mark.parametrize(("cond", "reads"), _APART_BY_SHARING)
+def test_the_residual_is_on_the_conditions_side_of_the_switch(cond, reads):
+    """The residual is the condition's own value to the bit, with ``x`` put so
+    that the condition is within a rounding error of its switch. The groups are
+    still computed once, but for one beside a zero (``reads`` is what the
+    residual reads there, ``{c}`` a variable)."""
+    import random
+
+    model = bngsim.Model.from_antimony_string(
+        "species A = 0.9; x = 1.3; z = 2; y = 0.5; k = 1; J1: A -> ; k*A"
+    )
+    core = model._core
+    source, program = core._state_switch_residual_program(cond)
+    assert source
+    shared = re.findall(r"var (\w+) :=", program)
+    assert len(shared) == 1, program
+    assert reads.format(c=shared[0]) in program
+    rng = random.Random(2174)
+    for _ in range(500):
+        a = rng.uniform(0.85, 0.95)
+        core.set_param("x", 0.0)
+        _, written = core._state_switch_residual_values(cond, 0.0, [a])
+        core.set_param("x", written)
+        residual, written = core._state_switch_residual_values(cond, 0.0, [a])
+        assert residual == written, (a, residual, written)
+
+
+@pytest.mark.parametrize(
+    "cond",
+    [
+        "A + (1-1)/(z-2) > x + (1-1)/(z-2)",
+        "A + (1-1)*(z*y) > x + (1-1)*(z*y)",
+        "A + 0*(z*y) > x + 1/(z*y)",
+        "A + 0*(z*y)^2 > x + 1/(z*y)",
+    ],
+)
+def test_a_zero_beside_a_group_reads_as_the_condition_reads_it(cond):
+    """0 over a group that is 0, and 0 times one that is infinite, are what
+    they are in the condition, which is NaN for some and not for others."""
+    model = bngsim.Model.from_antimony_string(
+        "species A = 1.5; x = 1.3; z = 2; y = 1; k = 1; J1: A -> ; k*A"
+    )
+    core = model._core
+    for y in (1.0, math.inf):
+        core.set_param("y", y)
+        residual, written = core._state_switch_residual_values(cond, 0.0, [1.5])
+        assert residual == written or (math.isnan(residual) and math.isnan(written)), (
+            y,
+            residual,
+            written,
+        )
+
+
+def test_an_added_zero_leaves_the_repeats_shared():
+    """``X + 0`` is X but for the sign of a zero, so the rules in X are still
+    computed once, where nothing reads that sign: written out, the residual of
+    a chain of rules doubles with each one."""
+    model = bngsim.Model.from_antimony_string(
+        "species A = 0.9; x = 1.3; z = 2; y = 0.5; k = 1; J1: A -> ; k*A"
+    )
+    core = model._core
+    chain = "A"
+    for _ in range(12):
+        chain = f"(({chain})*0.7+1/(1+({chain}))+0)"
+    source, program = core._state_switch_residual_program(f"{chain} + 0 > x")
+    assert len(source) > 50_000
+    assert program.count("var ") >= 12
+    assert len(program) < 3_000
+    for a in (0.3, 0.9, 7.0):
+        residual, written = core._state_switch_residual_values(f"{chain} + 0 > x", 0.0, [a])
+        assert residual == written
+
+
+@pytest.mark.parametrize(
+    "cond",
+    [
+        "1/(abs(y)*z+0) + A > x + abs(y)*z",
+        "A + (abs(y)*z+0)^(-1) > x + abs(y)*z",
+        "A + pow(abs(y)*z+0,-1) > x + abs(y)*z",
+        "A + pow(0+sqrt(y)/k,z-2) > x + sqrt(y)*sqrt(y)",
+        "A + atan2(0+sqrt(y)/k,z) > x + sqrt(y)",
+    ],
+)
+def test_an_added_zero_counts_where_its_sign_is_read(cond):
+    """ExprTk reads ``g + 0`` as g for some g, -0 and all, and computes it for
+    others, which makes a -0 a 0. A divisor, a power and a call may each tell
+    the two apart, so there the residual adds the zero as the condition does."""
+    model = bngsim.Model.from_antimony_string(
+        "species A = 0.9; x = 1.3; z = 2; y = 0.5; k = 1; J1: A -> ; k*A"
+    )
+    core = model._core
+    for y in (0.0, -0.0, 0.5):
+        for z in (-2.0, -0.0, 0.0, 1.0, 2.0):
+            core.set_param("y", y)
+            core.set_param("z", z)
+            residual, written = core._state_switch_residual_values(cond, 0.0, [0.9])
+            assert residual == written or (math.isnan(residual) and math.isnan(written)), (
+                y,
+                z,
+                residual,
+                written,
+            )
+
+
+def test_generated_residuals_are_their_conditions_values():
+    """Random conditions of a few groups, each group read more than once, with
+    zeros and ones among the constants: the residual is the condition's value
+    to the bit."""
+    import random
+
+    rng = random.Random(21740)
+    names = ["A", "x", "y", "z"]
+    consts = ["0", "1", "3", "1.1", "3.3", "0.7", "(1-1)", "(-3)", "2", "6%3", "0.1^400"]
+
+    def text(depth: int, groups: list[str]) -> str:
+        r = rng.random()
+        if groups and r < 0.35:
+            return rng.choice(groups)
+        if depth <= 0 or r < 0.45:
+            return rng.choice(names + consts)
+        if r < 0.52:
+            return f"{rng.choice(['exp', 'abs', 'sin', '-'])}({text(depth - 1, groups)})"
+        if r < 0.58:
+            return f"({text(depth - 1, groups)})^{rng.choice(['2', '3', '(-2)', '1.7'])}"
+        left, right = text(depth - 1, groups), text(depth - 1, groups)
+        return f"({left}{rng.choice('+-**/')}{right})"
+
+    model = bngsim.Model.from_antimony_string(
+        "species A = 0.9; x = 1.3; z = 2; y = 0.5; k = 1; J1: A -> ; k*A"
+    )
+    core = model._core
+    shared = 0
+    for _ in range(600):
+        groups: list[str] = []
+        for _ in range(3):
+            groups.append(f"({text(1, groups)}{rng.choice('+-*/')}{rng.choice(names)})")
+        cond = f"A+{text(3, groups)} > {text(3, groups)}"
+        source, program = core._state_switch_residual_program(cond)
+        if not source:
+            continue
+        shared += "var " in program
+        for _ in range(12):
+            for n in ("x", "y", "z"):
+                core.set_param(n, rng.choice((0.0, -0.0, 1.0, math.inf, rng.uniform(-3.0, 3.0))))
+            a = rng.uniform(-2.0, 2.0)
+            residual, written = core._state_switch_residual_values(cond, 0.0, [a])
+            assert residual == written or (math.isnan(residual) and math.isnan(written)), (
+                cond,
+                program,
+                residual,
+                written,
+            )
+    assert shared > 200, shared
 
 
 def test_a_chain_of_rules_under_a_switch_costs_what_the_chain_does():

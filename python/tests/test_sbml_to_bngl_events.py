@@ -953,7 +953,22 @@ def test_a_trigger_just_after_another_events_instant_is_refused(tmp_path, n_poin
         _convert(tmp_path, xml, n_points=n_points)
 
 
-_D_3_7 = _times(_ci("d"), _cn(3), _cn(7))  # the run's evaluator folds it as d*21
+# A value the run computes otherwise than the translation folds it: it
+# multiplies an integer power out, d*d*d squared, and the fold asks the math
+# library. At 1.13 the two are 2.0819517526089983 and 2.081951752608999. (The
+# power itself is a twelfth of a double from the second, so any library gives
+# that.)
+def _power_6(name: str) -> str:
+    return f"<apply><power/>{_ci(name)}{_cn(6)}</apply>"
+
+
+_RUNS_POWER, _FOLDED_POWER = 2.0819517526089983, 2.081951752608999
+
+
+def test_the_run_multiplies_a_power_out_and_the_fold_does_not():
+    """What the tests on ``_power_6`` rest on."""
+    cube = 1.13 * 1.13 * 1.13
+    assert (cube * cube, 1.13**6) == (_RUNS_POWER, _FOLDED_POWER)
 
 
 @pytest.mark.parametrize(
@@ -962,46 +977,65 @@ _D_3_7 = _times(_ci("d"), _cn(3), _cn(7))  # the run's evaluator folds it as d*2
         pytest.param(
             [
                 _a("E1", _at(_ci("T")), 4, delay=_cn(0.5), priority=_cn(1)),
-                _a(
-                    "E3",
-                    _at(_plus(_cn(0.5), _times(_cn(0.1), _cn(3), _cn(7)))),
-                    5,
-                    priority=_cn(2),
-                ),
+                _a("E3", _at(_cn(0.5 + _FOLDED_POWER)), 5, priority=_cn(2)),
             ],
             {
-                "parameters": _param("T", 0) + _param("h", 0.1),
-                "extra": _initial(T=_times(_ci("h"), _cn(3), _cn(7))),
+                "parameters": _param("T", 0) + _param("h", 1.13),
+                "extra": _initial(T=_power_6("h")),
             },
-            id="an initialAssignment the run reads as 2.1",
+            id="an initialAssignment the run multiplies out",
         ),
     ],
 )
 def test_times_a_double_apart_as_the_run_reads_them_are_refused(tmp_path, events, body):
-    """Folded left to right here, d*3*7 is 2.1000000000000005, and E1 seemed
-    due with E3. The run reads d*21 = 2.1, and executes E1 at 2.6, before E3."""
+    """As h^6 folds here, E1 seemed due with E3. The run's h^6 is a double
+    less, so it executes E1 before E3."""
     with pytest.raises(
         ConversionError,
-        match="events 'E3' and 'E1' set 'A' to different values at t = 2.6000000000000005 "
-        "and t = 2.6",
+        match=f"events 'E3' and 'E1' set 'A' to different values at t = {0.5 + _FOLDED_POWER!r} "
+        f"and t = {0.5 + _RUNS_POWER!r}",
     ):
         _convert(tmp_path, _sbml(*events, **body))
 
 
 def test_a_delay_the_run_computes_otherwise_is_refused(tmp_path):
-    """The run reads d*3*7 as d*21 = 2.1, where it folds here left to right to
-    2.1000000000000005: the two disagree, so the delay is refused."""
+    """The run's d^6 and the one folded here disagree, so the delay is
+    refused."""
     xml = _sbml(
-        _a("E1", _at(_cn(0.5)), 4, delay=_D_3_7, priority=_cn(1)),
+        _a("E1", _at(_cn(0.5)), 4, delay=_power_6("d"), priority=_cn(1)),
         _a("E3", _at(_cn(2.6)), 5, priority=_cn(2)),
-        parameters=_param("d", 0.1),
+        parameters=_param("d", 1.13),
     )
     with pytest.raises(
         ConversionError,
-        match="'E1' has a delay that the run computes as 2.1 and the translation folds to "
-        "2.1000000000000005",
+        match=f"'E1' has a delay that the run computes as {_RUNS_POWER!r} and the translation "
+        f"folds to {_FOLDED_POWER!r}",
     ):
         _convert(tmp_path, xml)
+
+
+_X_3_7 = _times(_ci("x"), _cn(3), _cn(7))  # 2.1000000000000005 at 0.1; x*21 is 2.1
+
+
+@pytest.mark.parametrize(
+    "event, fires",
+    [
+        pytest.param(
+            _a("E1", _at(_cn(0.5)), 4, delay=_X_3_7), (2.6000000000000005, 4.0), id="delay"
+        ),
+        pytest.param(_a("E1", _at(_X_3_7), 4), (2.1000000000000005, 4.0), id="time"),
+        pytest.param(
+            _event("E1", _at(_cn(1)), {"A": _X_3_7}), (1.0, 2.1000000000000005), id="value"
+        ),
+    ],
+)
+def test_a_product_the_run_computes_as_written_is_translated(tmp_path, event, fires):
+    """The run computes x*3*7 in that order, as it folds here. Each of these
+    was refused while the run read x*21."""
+    xml = _sbml(event, parameters=_param("x", 0.1))
+    report = _convert(tmp_path, xml)
+    assert _schedule(report) == [(fires[0], "A", fires[1])]
+    _assert_runs_as_the_model(xml, report)
 
 
 # A strict trigger is read a little past its threshold, where the run can take
@@ -1203,20 +1237,18 @@ def test_a_priority_the_run_reads_as_nan_is_refused_as_the_run_refuses_it(tmp_pa
         )
 
 
-_H_3_7 = _times(_ci("h"), _cn(3), _cn(7))  # the run reads h*21 = 2.1
-
-
 def test_a_value_the_run_rounds_otherwise_is_refused(tmp_path):
-    """Folded left to right here, h*3*7 is 2.1000000000000005; the run sets 2.1."""
+    """E2 sets what the run computes for E1's h^6, which folds here to another
+    double."""
     xml = _sbml(
-        _event("E1", _at(_cn(1)), {"A": _H_3_7}),
-        _event("E2", _at(_cn(1)), {"A": _cn(2.1)}),
-        parameters=_param("h", 0.1),
+        _event("E1", _at(_cn(1)), {"A": _power_6("h")}),
+        _event("E2", _at(_cn(1)), {"A": _cn(_RUNS_POWER)}),
+        parameters=_param("h", 1.13),
     )
     with pytest.raises(
         ConversionError,
-        match="'E1' assigns 'A' a value that the run computes as 2.1 and the translation folds "
-        "to 2.1000000000000005",
+        match=f"'E1' assigns 'A' a value that the run computes as {_RUNS_POWER!r} and the "
+        f"translation folds to {_FOLDED_POWER!r}",
     ):
         _convert(tmp_path, xml)
 
@@ -1255,19 +1287,20 @@ def test_a_value_is_the_models_not_the_runs_storage(tmp_path):
     "value",
     [
         pytest.param(
-            _times(f"<apply><minus/>{_H_3_7}{_cn(2.1)}</apply>", _cn("1e16")),
-            id="(h*3*7 - 2.1)*1e16",
+            _times(f"<apply><minus/>{_power_6('h')}{_cn(_RUNS_POWER)}</apply>", _cn("1e16")),
+            id="(h^6 - the run's)*1e16",
         ),
         pytest.param(
-            f"<apply><minus/>{_times(_cn('1e16'), _H_3_7)}{_cn('2.1e16')}</apply>",
-            id="1e16*(h*3*7) - 2.1e16",
+            f"<apply><minus/>{_times(_cn('1e16'), _power_6('h'))}"
+            f"{_cn(1e16 * _RUNS_POWER)}</apply>",
+            id="1e16*h^6 - 1e16*the run's",
         ),
     ],
 )
 def test_a_value_that_cancels_otherwise_in_the_run_is_refused(tmp_path, value):
-    """Folded left to right here, h*3*7 - 2.1 is 4.4e-16, scaled to 4.4 or 4.0;
-    the run reads h*21 - 2.1 = 0. The two disagree, so the value is refused."""
-    xml = _sbml(_event("E1", _at(_cn(1)), {"A": value}), parameters=_param("h", 0.1))
+    """h^6 as folded here is 4.4e-16 more than the run's, scaled to 4.4 or 4;
+    the run's own difference is 0. The two disagree, so the value is refused."""
+    xml = _sbml(_event("E1", _at(_cn(1)), {"A": value}), parameters=_param("h", 1.13))
     with pytest.raises(
         ConversionError, match="'E1' assigns 'A' a value that the run computes as 0.0 and"
     ):
@@ -1377,27 +1410,24 @@ def test_a_trigger_time_that_is_nan_beside_another_event_returns(tmp_path):
     ("value", "body"),
     [
         pytest.param(
-            _times(
-                f"<apply><minus/>{_times(_ci('p'), _cn(3), _cn(7))}{_cn(2.1)}</apply>", _cn("1e16")
-            ),
-            {"parameters": _param("p", 0.1, constant=False)},
-            id="(p*3*7 - 2.1)*1e16",
+            _times(f"<apply><minus/>{_power_6('p')}{_cn(_RUNS_POWER)}</apply>", _cn("1e16")),
+            {"parameters": _param("p", 1.13, constant=False)},
+            id="(p^6 - the run's)*1e16",
         ),
         pytest.param(
-            _times(f"<apply><minus/>{_ci('p')}{_cn(2.1)}</apply>", _cn("1e16")),
+            _times(f"<apply><minus/>{_ci('p')}{_cn(_RUNS_POWER)}</apply>", _cn("1e16")),
             {
-                "parameters": _param("p", 0, constant=False) + _param("h", 0.1),
-                "extra": _initial(p=_H_3_7),
+                "parameters": _param("p", 0, constant=False) + _param("h", 1.13),
+                "extra": _initial(p=_power_6("h")),
             },
-            id="(p - 2.1)*1e16, p set by an initialAssignment to h*3*7",
+            id="(p - the run's)*1e16, p set by an initialAssignment to h^6",
         ),
     ],
 )
 def test_a_value_on_its_own_start_value_the_run_may_round_otherwise_is_refused(
     tmp_path, value, body
 ):
-    """The run reads p*3*7 as p*21, and holds h*3*7 as 2.1: from either, it
-    sets p to 0, where the fold here gives 4.4."""
+    """The run sets p to 0 from either, where the fold here gives 4.4."""
     xml = _sbml(_event("E1", _at(_cn(1)), {"p": value}), **body)
     with pytest.raises(
         ConversionError, match="'E1' assigns 'p' a value that reads its own start value"
@@ -1406,10 +1436,10 @@ def test_a_value_on_its_own_start_value_the_run_may_round_otherwise_is_refused(
 
 
 _Q_RULE = {
-    "parameters": '<parameter id="q" constant="false"/>',
-    "extra": _rules(q=("assignmentRule", _times(_ci("k"), _cn(3), _cn(7)))),
+    "parameters": '<parameter id="q" constant="false"/>' + _param("h", 1.13),
+    "extra": _rules(q=("assignmentRule", _power_6("h"))),
 }
-_Q_CANCELS = _times(f"<apply><minus/>{_ci('q')}{_cn(2.1)}</apply>", _cn("1e16"))
+_Q_CANCELS = _times(f"<apply><minus/>{_ci('q')}{_cn(_RUNS_POWER)}</apply>", _cn("1e16"))
 
 
 @pytest.mark.parametrize(
@@ -1424,8 +1454,8 @@ _Q_CANCELS = _times(f"<apply><minus/>{_ci('q')}{_cn(2.1)}</apply>", _cn("1e16"))
 def test_a_name_an_assignment_rule_sets_that_the_run_computes_otherwise_is_refused(
     tmp_path, events
 ):
-    """q := k*3*7 is held before the run as 2.1000000000000005, the fold; the
-    run computes k*21 = 2.1 from the rule."""
+    """q := h^6 is held before the run as the fold; the run computes its own
+    double from the rule."""
     with pytest.raises(
         ConversionError, match="that reads 'q', which an assignment rule sets, and which the run"
     ):
