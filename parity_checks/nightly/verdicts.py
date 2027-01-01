@@ -407,8 +407,8 @@ HORIZON_SUBCLASSES = {
     "extended_horizon_diverged",
 }
 #: The subclasses (``ssa_attribution``'s) of a row whose engines disagree, where
-#: nothing attributes that away from bngsim: by its own ODE, by the two ODEs, or with
-#: the fault undetermined, over the horizon asked for or over another.
+#: nothing attributes that away from bngsim: bngsim's SSA leaves its own ODE, the two
+#: engines' ODEs differ, or no check says which engine is at fault.
 DISAGREEMENTS = {
     "bngsim_suspect",
     "ode_level",
@@ -632,12 +632,12 @@ def diff(
     baseline does: on a live run the runner's speed picks the horizon, so a model
     the live night passed over the full one is a fast runner, not a fix that
     regressed (issue #1603). A row the baseline holds as agreeing over that horizon
-    still alerts when it disagrees there, since that is another verdict. As in the committed-baseline diff,
-    the baseline's note is not compared: a row it holds as another refusal, or
-    as the other kind of gap, was not compared there either, and a new archive
-    that rewrites the note would otherwise alert after every live night. Either
-    kind of row still alerts between two replays, or two live nights, and where
-    the committed baseline does not record its verdict.
+    still alerts when it disagrees there, since that is another verdict. As in
+    the committed-baseline diff, the baseline's note is not compared: a row it
+    holds as another refusal, or as the other kind of gap, was not compared there
+    either, and a new archive that rewrites the note would otherwise alert after
+    every live night. Either kind of row still alerts between two replays, or two
+    live nights, and where the committed baseline does not record its verdict.
     """
     flaky = flaky or {}
     rebaselined = rebaselined or {}

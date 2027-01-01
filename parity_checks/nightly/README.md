@@ -131,10 +131,9 @@ rr_ssa picks a model's horizon by wall time on a live night only: a replay takes
 from the archive, so a weekday verdict does not depend on the runner (#1603). On
 the weekly live night, a model whose slowest replicate runs near `REP_WALL_CAP`
 (0.6 s, in `ssa_screen.py`) can still read PASS on a fast runner and DIFF
-(`partial_horizon`) on a slow one, and alert. A move between `partial_horizon`,
-`extended_horizon` and not being compared is listed and does not alert, on any night.
-Its `rep_max_sec` in `report.json`
-shows how near it is.
+(`partial_horizon`) on a slow one, and alert. Its `rep_max_sec` in `report.json`
+shows how near it is. A row that moves between `partial_horizon`, `extended_horizon`,
+TIMEOUT and REFERENCE_FAILED is listed and does not alert.
 
 `flaky.json` lists cases whose verdict or solver work measurably changes on
 identical code (with the runs that show it); their changes are reported and never

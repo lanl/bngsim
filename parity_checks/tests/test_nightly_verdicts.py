@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import ssa_attribution as SA
 import verdicts as V
 from _core import JobResult, write_report
 
@@ -191,6 +192,15 @@ def test_a_new_disagreement_is_excused_by_what_excuses_any_other_change():
     for excuse in ({"flaky": {"C|ode": "why"}}, {"rebaselined": {"C|ode": diverged}}):
         r = V.diff(last, tonight, **excuse)
         assert r["n_alerts"] == 0 and [x["case"] for x in r["changed"]] == ["C|ode"]
+
+
+def test_the_differ_knows_every_subclass_of_a_row_that_disagrees():
+    """verdicts.py is stdlib only, so it spells the SSA screen's subclasses out."""
+    horizon = {SA.STATUS_TO_SUBCLASS[s] for s in ("partial", "extended")}
+    diverged = {f"{s}{SA.DIVERGED_SUFFIX}" for s in horizon}
+    assert horizon | diverged == V.HORIZON_SUBCLASSES
+    assert SA.RED_DIFF_SUBCLASSES | {"attribution_incomplete"} | diverged == V.DISAGREEMENTS
+    assert diverged <= SA.GREEN_DIFF_SUBCLASSES
 
 
 def _committed_rr_ssa() -> dict:
