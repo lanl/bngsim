@@ -409,6 +409,8 @@ _SKIP_WARN_NAME_LIMIT = 8
 # flag (`cvode_failure_message`) and a step that collapsed to no progress
 # (`retry_while_advancing`), the second being the parked-on-a-discontinuity case
 # the FD Jacobian most often rescues. The jacobian="auto" retry is for these only.
+# In the message of nonfinite_witness_suffix, src/cvode_simulator.cpp.
+_POOL_BELOW_DOUBLES = " runs out there: "
 _CVODE_FAILURES = ("CVODE integration failed at t=", "CVODE made no progress ")
 
 # Guards a Simulator's "said once" flags for the GH #176 retry (issue #1722),
@@ -7263,7 +7265,13 @@ class Simulator:
             restore()
             opts.jacobian = "fd"
             opts.quiet_solver_errors = False  # the retry's failure is the run's
-            result = self._core_run(sim, times, opts)
+            try:
+                result = self._core_run(sim, times, opts)
+            except RuntimeError:
+                # Unless the first one says why no Jacobian could help (issue #1630).
+                if _POOL_BELOW_DOUBLES in str(e):
+                    raise e from None
+                raise
             # Only once FD has actually succeeded: a model that fails on both
             # (genuinely unintegrable) keeps surfacing its error every run. And
             # only of this Simulator's own run, which a run_until step continues;

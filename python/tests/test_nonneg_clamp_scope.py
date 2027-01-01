@@ -299,7 +299,7 @@ end"""
 
 
 def test_a_slot_put_back_once_is_not_held_at_the_threshold():
-    # At atol 1e-4 the put-back's threshold, 1e6 atols, is V = -100, below
+    # At atol 1e-4 the put-back's threshold was once 1e6 atols, V = -100, below
     # E = -70. Read at 0 above it, V falls at g E = -7; put back below it, it
     # rises at g (E - V) > 0. So V was held on the threshold: 8.9 million
     # steps, 17 s, V(40) = -100. A slot put back once is now put back at any
@@ -318,9 +318,8 @@ def test_a_slot_put_back_once_is_not_held_at_the_threshold():
 
 
 def _put_back_start():
-    # The model of the test above: at ExactAtol(1e-4) V, at -61, is above the
-    # put-back's threshold of -100, and is put back once a step tried takes it
-    # past it.
+    # The model of the test above. At ExactAtol(1.0) the put-back's threshold is
+    # V = -100, so V, at -61, is put back once a step tried takes it past there.
     model = bngsim.Model.from_antimony_string(
         (_V_BESIDE_SINK % "0").replace("k*sqrt(S);", "k*sqrt(S)*(1 + 0*V);")
     )
@@ -328,7 +327,7 @@ def _put_back_start():
     return model
 
 
-_LOOSE = {"atol": bngsim.ExactAtol(1e-4), "rtol": 1e-6, "timeout": 10}
+_LOOSE = {"atol": bngsim.ExactAtol(1.0), "rtol": 1e-6, "timeout": 10}
 
 
 def test_a_second_run_starts_with_nothing_put_back():
@@ -349,8 +348,8 @@ def test_a_second_run_starts_with_nothing_put_back():
         t_span=(0, 40), n_points=41, **_LOOSE
     )
     # The case bites only while the first run reads V at 0 for a stretch: it
-    # is then 3 from V's own ODE at t = 5, and a run with V put back from the
-    # start is not.
+    # is then 3 from V's own ODE, and a run with V put back from the start is
+    # not.
     own_ode = -70.0 + 9.0 * np.exp(-0.1 * np.asarray(first.time))
     assert np.abs(_col(first, "V") - own_ode).max() > 1.0
     np.testing.assert_array_equal(_col(fresh, "V"), _col(first, "V"))

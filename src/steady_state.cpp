@@ -40,6 +40,7 @@
 #include "bngsim/model.hpp"
 #include "bngsim/nonneg_clamp.hpp"
 #include "bngsim/types.hpp"
+#include "newton_guard.hpp"
 
 #include <cvodes/cvodes.h>
 #include <kinsol/kinsol.h>
@@ -1693,6 +1694,7 @@ class LiveStepper final : public SteadyStepper {
         if (CVodeInit(cvode_mem_, cvode_ss_rhs, 0.0, y_) != CV_SUCCESS) {
             throw std::runtime_error("CVodeInit failed (steady_state)");
         }
+        guard_newton(cvode_mem_, cvode_ss_rhs, y_);
 
         // Scalar atol, the per-species vector when the caller supplied one
         // (issue #196), or the tracking rule over that vector (issue #213). The

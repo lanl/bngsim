@@ -20,9 +20,16 @@
 namespace bngsim {
 
 // How far below 0, in a slot's own atol, no rounding of 0 reaches: the time
-// course's spare_at_pole (cvode_simulator.cpp, where the reason is given) and
-// restore_where_finite both read it.
+// course's spare_at_pole reads it (cvode_simulator.cpp, where the reason is
+// given).
 inline constexpr double kClampNoiseAtols = 1e6;
+
+// How far below 0, in its own atol, a slot is tried at its value (restore_where_finite). Trying one
+// that is only the solver's error costs readings and moves nothing, but one read at 0 for longer
+// moves the rows that read it. At 1e6 atols, 0.01 at the default tolerance, Z falling through 0 was
+// read at 0 down to -0.01 beside an emptied X whose law reads both, and Y' = ln(1 + Z) went wrong
+// by 1e-4 (issue #1630).
+inline constexpr double kPutBackAtols = 100.0;
 
 // 1 for a slot that is a concentration by construction, 0 for one that may be
 // negative by design (issue #706): a fixed species, one not reported as a
@@ -230,7 +237,7 @@ inline ClampReading read_values(const double *v, std::size_t n) {
 }
 
 // The narrowed reading's last step (issue #1661): a slot it reads at 0 that
-// is below 0 by more than kClampNoiseAtols of its atol is put back at its
+// is below 0 by more than kPutBackAtols of its atol is put back at its
 // value wherever the reading stays finite without it at 0. A row that is
 // non-finite reads every slot in it, not only the one that makes it so:
 // k*sqrt(S)*(1 + V) reads V, and V at -61 was read at 0 with S. A slot nearer
@@ -241,23 +248,30 @@ inline ClampReading read_values(const double *v, std::size_t n) {
 //
 // A slot put back once is put back at any depth below 0 for the rest of the
 // run (`kept`, bit 1). Without that the right-hand side jumps where the slot
-// crosses the threshold: at atol 1e-4 (a threshold of -100), V relaxing to
+// crosses the threshold: at atol 1e-4 and a threshold of 1e6 atols, V relaxing to
 // E = -70 read dV/dt = g E = -7 above -100 and +3 below it, and the run held V
 // at -100 for 8.9 million steps. Bit 2 marks the slots put back by the reading
 // being tried (put_back_all), until it is kept or undone; bit 4 one the last
 // try needed at 0, which the first try of the next call leaves there.
-inline bool put_back_candidate(double y, double out, double atol, char kept) {
-    return out == 0.0 && y < 0.0 && (y < -kClampNoiseAtols * atol || (kept & 1) != 0);
+//
+// Bit 8, kInfiniteAtItsValue, marks one whose own value makes the reading infinite. A NaN in the
+// same row hides that from the first reading: 1 + Z^2 past a double, beside the sqrt of a species
+// a hair below 0 (issue #1630).
+inline constexpr char kInfiniteAtItsValue = 8;
+
+inline bool put_back_candidate(double y, double out, double atol, char kept,
+                               double atols = kPutBackAtols) {
+    return out == 0.0 && y < 0.0 && (y < -atols * atol || (kept & 1) != 0);
 }
 
 // Every candidate in `out` put back at its value, but those marked needed
 // where `skip_needed`, each marked in `kept` (bit 2); how many.
 inline std::size_t put_back_all(const double *y, std::vector<double> &out,
                                 const std::vector<double> &atol, std::vector<char> &kept,
-                                bool skip_needed = false) {
+                                bool skip_needed = false, double atols = kPutBackAtols) {
     std::size_t moved = 0;
     for (std::size_t i = 0; i < out.size(); ++i) {
-        if (put_back_candidate(y[i], out[i], atol[i], kept[i]) &&
+        if (put_back_candidate(y[i], out[i], atol[i], kept[i], atols) &&
             !(skip_needed && (kept[i] & 4) != 0)) {
             out[i] = y[i];
             kept[i] = static_cast<char>(kept[i] | 2);
@@ -306,10 +320,12 @@ inline void restore_where_finite(const double *y, std::vector<double> &out,
         if (!put_back_candidate(y[i], out[i], atol[i], kept[i]))
             continue;
         out[i] = y[i];
-        last_reverted = read_at(out.data()) != ClampReading::finite;
+        const ClampReading there = read_at(out.data());
+        last_reverted = there != ClampReading::finite;
         if (last_reverted) {
             out[i] = 0.0;
-            kept[i] = static_cast<char>(kept[i] | 4);
+            kept[i] = static_cast<char>(
+                kept[i] | 4 | (there == ClampReading::infinite ? kInfiniteAtItsValue : 0));
         } else {
             kept[i] = 1;
         }
@@ -328,7 +344,10 @@ inline void restore_where_finite(const double *y, std::vector<double> &out,
 // first: a law that needs one slot at its value and another at 0, as
 // k*P^1.5*log(-V) does with V at -61, is 0 * -inf read with both at 0. The
 // band follows only a NaN where `band_after_infinite` is false: the run test
-// refuses an infinity the clamp leaves, as it did before (ss_eval_rhs). True
+// refuses an infinity the clamp leaves, as it did before (ss_eval_rhs). For it
+// the candidates put back first are those more than kClampNoiseAtols below 0:
+// S^P, infinite with S at 0, is a NaN at S = -1e-20, and the band after that
+// one read the infinity away (issue #1630). True
 // where a reading is finite, with `out` the state read and `read_at` left
 // there; false otherwise, and the caller reads as before.
 template <class ReadAt>
@@ -340,6 +359,8 @@ inline bool read_narrowed_into(const std::vector<char> &mask, const SlotsReadByR
     const std::size_t n = mask.size();
     if (kept.size() != n)
         kept.assign(n, 0);
+    for (char &k : kept)
+        k = static_cast<char>(k & ~kInfiniteAtItsValue);
     auto finite_at = [&] {
         const ClampReading first = read_at(out.data());
         if (first == ClampReading::finite)
@@ -357,7 +378,8 @@ inline bool read_narrowed_into(const std::vector<char> &mask, const SlotsReadByR
     if (atol.size() != n)
         return false;
     clamp_read_nonneg_into(mask, rows, bad_row, y, out, read, spare);
-    if (put_back_all(y, out, atol, kept) == 0)
+    if (put_back_all(y, out, atol, kept, /*skip_needed=*/false,
+                     band_after_infinite ? kPutBackAtols : kClampNoiseAtols) == 0)
         return false;
     const bool finite = finite_at();
     settle_put_back(out, kept, finite);

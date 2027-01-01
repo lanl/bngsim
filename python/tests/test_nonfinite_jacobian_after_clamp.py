@@ -89,17 +89,27 @@ def test_an_explicit_analytical_jacobian_fails_loudly(text, codegen):
 
 
 @pytest.mark.parametrize("codegen", CODEGEN.values(), ids=CODEGEN.keys())
+def test_a_pool_an_event_empties_stays_at_0(codegen):
+    # Refused until #1630, for the infinite slope at S = 0.
+    assert _end(_sim(PINNED, jacobian="analytical", codegen=codegen))[0] == 0.0
+
+
+RUNS_OUT = "species S; S = 2; k = 1.243; R1: S -> ; k*sqrt(S)"
+
+
+@pytest.mark.parametrize("codegen", CODEGEN.values(), ids=CODEGEN.keys())
 def test_the_failure_names_the_slope_not_the_domain(codegen):
     # The RHS advice ("a sqrt ... of a negative value stays nan ... Constrain the
     # species") is wrong here: S is exactly 0, inside the domain, and no
     # constraint on S removes an infinite slope at 0.
     with pytest.raises(bngsim.SimulationError) as info:
-        _end(_sim(PINNED, jacobian="analytical", codegen=codegen))
+        _end(_sim(RUNS_OUT, jacobian="analytical", codegen=codegen))
     msg = str(info.value)
     assert "Jacobian returned a non-finite value" in msg, msg
     assert "Species below zero" not in msg, msg
     assert "the slope of sqrt(S)" in msg, msg
     assert "Constrain the species" not in msg, msg
+    assert "back up from 0" not in msg, msg
 
 
 @pytest.mark.parametrize("codegen", CODEGEN.values(), ids=CODEGEN.keys())

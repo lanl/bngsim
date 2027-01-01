@@ -22,8 +22,10 @@
 
 #include <cstdlib> // std::getenv
 #include <cstring> // std::strcmp
+#include <memory>
 #include <string>
 #include <utility> // std::exchange
+#include <vector>
 
 namespace bngsim {
 
@@ -208,6 +210,8 @@ struct NVectorArrayGuard {
 
 struct CvodeMemGuard {
     void *mem = nullptr;
+    // What *mem* points into without owning (its nonlinear solvers): freed after it.
+    std::vector<std::shared_ptr<void>> kept;
 
     CvodeMemGuard() = default;
     explicit CvodeMemGuard(void *m) : mem(m) {}
@@ -221,12 +225,14 @@ struct CvodeMemGuard {
 
     CvodeMemGuard(const CvodeMemGuard &) = delete;
     CvodeMemGuard &operator=(const CvodeMemGuard &) = delete;
-    CvodeMemGuard(CvodeMemGuard &&o) noexcept : mem(std::exchange(o.mem, nullptr)) {}
+    CvodeMemGuard(CvodeMemGuard &&o) noexcept
+        : mem(std::exchange(o.mem, nullptr)), kept(std::move(o.kept)) {}
     CvodeMemGuard &operator=(CvodeMemGuard &&o) noexcept {
         if (this != &o) {
             if (mem)
                 CVodeFree(&mem);
             mem = std::exchange(o.mem, nullptr);
+            kept = std::move(o.kept);
         }
         return *this;
     }
