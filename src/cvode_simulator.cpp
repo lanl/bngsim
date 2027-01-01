@@ -467,6 +467,18 @@ void refuse_a_stall(void *cvode_mem, const char *context, const std::string &wha
 // retry while t moves and raise a diagnosable error the moment it does not,
 // naming the t and h CVODE wedged at.
 //
+// A clock can creep without any step that moves it (issue #2550): of steps of
+// 3e-17 at t = 1, one in some thirteen is rounded up to the next double, and a
+// batch of 2,000 moved the time by 3e-14, with the state where it was. Such a
+// batch is a stall as well where its steps were, on average, shorter than the
+// spacing of the doubles at t and the target is more than kStepsNeverTaken of
+// them away. Nearer than that, as at the end of a run on a far clock, it goes on.
+// So it does until kCreepingSteps steps in a row have only crept: from t = 1e16,
+// where the doubles are 2 apart, the first hundred steps of a model on a time
+// scale of 1 are shorter than that, and a max_steps of 100 is a batch of them.
+// And a run that creeps up to a pole fails on it within some 30,000 steps, with
+// the law named, which says more than this refusal.
+//
 // A collapsed step is also what a nan in the right-hand side looks like from
 // out here, so the message ends with whatever non-finite witness this run left
 // (GH #336) — the discontinuity story below is the common cause, not the only
@@ -477,6 +489,20 @@ void refuse_a_stall(void *cvode_mem, const char *context, const std::string &wha
 // with the time the batch started at. If it answers true the caller has dealt
 // with the stall itself (issue #928) and the retry ends, the flag left as it
 // is.
+constexpr double kStepsNeverTaken = 1e10;
+constexpr long kCreepingSteps = 100000;
+
+// Whether `steps` steps that took the clock from `from` to `to` only crept by its rounding, with
+// `target` out of reach at that rate.
+static bool only_creeps(double from, double to, double target, long steps) {
+    if (steps <= 0)
+        return false;
+    const double each = (to - from) / static_cast<double>(steps);
+    const double spacing =
+        std::nextafter(std::abs(to), std::numeric_limits<double>::infinity()) - std::abs(to);
+    return each < spacing && target - to > kStepsNeverTaken * each;
+}
+
 void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, sunrealtype *t_ret,
                            int &flag, const char *context, CvodeUserData &data,
                            const std::function<void()> &check_budget,
@@ -493,6 +519,8 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
     // was not finite. With `window_steps` at 0 every batch is a window.
     long window = 0;
     sunrealtype window_from = 0.0;
+    long window_first_step = 0;
+    long crept = 0; // steps in a row, of whole windows, that only crept
     while (flag == CV_TOO_MUCH_WORK) {
         if (check_budget)
             check_budget();
@@ -501,6 +529,7 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
         CVodeGetCurrentTime(cvode_mem, &t_before);
         if (window_steps <= 0) {
             window_from = t_before;
+            CVodeGetNumSteps(cvode_mem, &window_first_step);
         }
 
         flag = CVode(cvode_mem, t_target, y, t_ret, CV_NORMAL);
@@ -513,24 +542,35 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
 
         sunrealtype t_after = 0.0;
         CVodeGetCurrentTime(cvode_mem, &t_after);
-        bool stalled = !(t_after > window_from);
-        if (window_steps > 0) {
-            long taken = 0;
-            CVodeGetNumSteps(cvode_mem, &taken);
-            const long now_in = (taken - steps_at_first) / window_steps;
-            if (now_in == window) {
-                continue; // inside a window
-            }
-            stalled = stalled && window >= 1;
-            window = now_in;
-            window_from = t_after;
+        long taken = 0;
+        CVodeGetNumSteps(cvode_mem, &taken);
+        const long now_in = window_steps > 0 ? (taken - steps_at_first) / window_steps : 1;
+        if (window_steps > 0 && now_in == window) {
+            continue; // inside a window
         }
+        const bool judged = window_steps <= 0 || window >= 1;
+        const double advance = static_cast<double>(t_after - window_from);
+        const long steps = taken - window_first_step;
+        crept =
+            judged && only_creeps(static_cast<double>(window_from), static_cast<double>(t_after),
+                                  static_cast<double>(t_target), steps)
+                ? crept + steps
+                : 0;
+        const bool stalled = judged && (!(t_after > window_from) || crept >= kCreepingSteps);
+        window = now_in;
+        window_from = t_after;
+        window_first_step = taken;
         if (!stalled) {
             continue; // still climbing, however slowly — keep going
         }
 
-        refuse_a_stall(cvode_mem, context,
-                       "an entire max_steps batch advanced the internal time not at all", data);
+        std::ostringstream what;
+        what << "an entire max_steps batch advanced the internal time ";
+        if (advance > 0.0)
+            what << "by " << std::setprecision(3) << advance << ", the rounding of its steps";
+        else
+            what << "not at all";
+        refuse_a_stall(cvode_mem, context, what.str(), data);
     }
 }
 

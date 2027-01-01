@@ -116,8 +116,8 @@ def test_the_same_law_in_sbml(h, guard, numerator, rtol):
 @pytest.mark.parametrize("t_end", [20.0, 50.0, 100.0, 300.0])
 def test_a_pool_does_not_come_back_to_the_same_state_for_ever(t_end):
     """It rests at 3.5e-11, and goes above and below 0 on its way there. With the same first step
-    after each crossing it came back to the same states without end: three of these did not
-    return, and the fourth was refused after 1,000 crossings."""
+    after each crossing it came back to the same states without end: to 50 and to 100 it did not
+    return, and to 300 it was refused after 1,000 crossings."""
     model = bngsim.Model.from_antimony_string(
         "species S = 1; R1: -> S; 0.1 - piecewise(S^0.12/(0.5 + S^0.12), S > 0, 0);"
     )
