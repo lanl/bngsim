@@ -1135,9 +1135,16 @@ double held_root_tol_g(const HeldRoot &root, const held::Tolerances &tol, const 
 // refuse_a_restart_too_far's gate that step would lose the run: it is sized for
 // `target`, the next row, as the previous engine sizes its own, and refused where
 // that is past the gate too. The times are on the solver's clock `clock`.
+//
+// Where that clock has started again at 0, its guess of the step follows `horizon` to the last
+// bit, and every step after it follows the guess. Moving a switch time a little would then change
+// the error of the whole run, and the difference of two runs would be the difference of their
+// errors (1e-2 of it at the default tolerances, for 1e-6). So it is given the power of two below.
 double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y, double target,
                               double horizon, double rtol, double atol,
                               const std::vector<double> &atol_v, const SolverClock &clock) {
+    if (clock.moved())
+        horizon = std::ldexp(1.0, std::ilogb(horizon));
     if (!(scale_a_restart_overreaches(cvode_mem, model, y, horizon, rtol, atol, atol_v, clock) >
           0.0))
         return horizon;

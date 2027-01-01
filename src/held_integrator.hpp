@@ -142,6 +142,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
         const Goal last = std::isfinite(stop_.u) ? stop_ : run_end();
         return last.u < target().u ? target() : last;
     }
+    bool first_since_a_restart() const { return !stepped_ && solver_.data.clock.moved(); }
+    // What CVODES is given for its next step where no root is looked for.
+    double goal_of_a_step();
     // Whether `u`, on CVODES' last step, comes after target().
     bool past_the_target(double u) const {
         return u > target().u || time_of(u) > time_of(target());

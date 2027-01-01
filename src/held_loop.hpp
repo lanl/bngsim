@@ -160,7 +160,8 @@ class Loop {
     // Moves each of `clocks` to where the plan has it at an instant `t` (D7), where the run
     // integrated it within one instant of there: a rounding error to either side of a pulse's
     // edge, a power of the clock's distance from it is not finite, or is far from its value there.
-    // Whether it moved one.
+    // Not one that would go over a surface there, or onto it: the run finds that crossing itself,
+    // which is not the switches' of this instant. Whether it moved one.
     bool land_clocks(const HeldClocks &clocks, double t);
 
     // The end of a plan worked out again at `t`, for which there is no more to plan on the last

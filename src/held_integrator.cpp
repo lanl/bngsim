@@ -592,9 +592,20 @@ void CvodeSimulator::Impl::CvodesIntegrator::refuse_an_output_outside_the_step(d
     throw std::runtime_error(msg.str());
 }
 
-// To target() in one call of CVODES, as the previous engine integrates to an output; or
-// step by step while a rung of the columns' error floor lies before it, or where the caller
-// is to have each step.
+// target(), but for the first step after a restart, which CVODES sizes for the time it is given.
+double CvodeSimulator::Impl::CvodesIntegrator::goal_of_a_step() {
+    if (first_since_a_restart())
+        return held_first_step_target(solver_.mem, impl_.model, solver_.y, target().u, horizon().u,
+                                      solver_.rtol, solver_.atol, solver_.atol_v,
+                                      solver_.data.clock);
+    refuse_a_restart_too_far(solver_.mem, impl_.model, solver_.y, target().u, solver_.rtol,
+                             solver_.atol, solver_.atol_v, solver_.data.clock);
+    return target().u;
+}
+
+// To target() in one call of CVODES, as the previous engine integrates to an output, but for the
+// first step after a restart; or step by step while a rung of the columns' error floor lies before
+// it, or where the caller is to have each step.
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to() {
     void *mem = solver_.mem;
     const double target = this->target().u;
@@ -606,12 +617,12 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to() {
             break;
         if (columns_)
             columns_->skip_rungs_to(t_now_);
-        const bool one_step = single_steps_ || (ladder && columns_->rung_before(target));
+        const bool rung = ladder && columns_->rung_before(target);
+        const bool one_step = single_steps_ || rung || first_since_a_restart();
         const double u_before = u_now_;
-        refuse_a_restart_too_far(mem, impl_.model, solver_.y, target, solver_.rtol, solver_.atol,
-                                 solver_.atol_v, solver_.data.clock);
         sunrealtype u_ret = 0.0;
-        int flag = CVode(mem, target, solver_.y, &u_ret, one_step ? CV_ONE_STEP : CV_NORMAL);
+        int flag =
+            CVode(mem, goal_of_a_step(), solver_.y, &u_ret, one_step ? CV_ONE_STEP : CV_NORMAL);
         if (flag >= 0)
             refuse_a_clock_past_the_doubles(mem); // issue #1838
         const char *const context = "while integrating to the next output point or stop";
@@ -641,7 +652,8 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to() {
             break;
         }
         if (one_step && flag == CV_SUCCESS) {
-            columns_->took_single_step(u_before, u_now_);
+            if (rung)
+                columns_->took_single_step(u_before, u_now_);
             if (u_now_ <= target)
                 continue;
             // The step after a stop can outrun the one CVODES reported
@@ -759,10 +771,8 @@ void CvodeSimulator::Impl::CvodesIntegrator::count_a_step(bool moved, double end
 
 void CvodeSimulator::Impl::CvodesIntegrator::take_watched_step(int &standing_still) {
     void *mem = solver_.mem;
-    refuse_a_restart_too_far(mem, impl_.model, solver_.y, target().u, solver_.rtol, solver_.atol,
-                             solver_.atol_v, solver_.data.clock);
     sunrealtype u_ret = 0.0;
-    const int flag = CVode(mem, target().u, solver_.y, &u_ret, CV_ONE_STEP);
+    const int flag = CVode(mem, goal_of_a_step(), solver_.y, &u_ret, CV_ONE_STEP);
     if (flag >= 0)
         refuse_a_clock_past_the_doubles(mem); // issue #1838
     if (flag < 0)

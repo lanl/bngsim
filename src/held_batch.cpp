@@ -5,6 +5,7 @@
 #include "held_loop.hpp"
 #include "held_schedule.hpp"
 #include "held_settle.hpp"
+#include "held_surfaces.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +18,19 @@
 #include <vector>
 
 namespace bngsim::held {
+
+namespace {
+
+// Whether residuals `a` and `b` of a surface stand alike to it: both on it, or on one side.
+bool alike(const HeldRoot &root, double a, double b) {
+    double boundary = 0.0;
+    return on_exact_surface(root, a, boundary) == on_exact_surface(root, b, boundary) &&
+           std::all_of(root.slots.begin(), root.slots.end(), [&](const HeldRootSlot &sl) {
+               return same_value(slot_value_at(sl, a, 1.0), slot_value_at(sl, b, 1.0));
+           });
+}
+
+} // namespace
 
 void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &hits,
                        double root_tol) {
@@ -121,13 +135,23 @@ void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<
 bool Loop::land_clocks(const HeldClocks &clocks, double t) {
     double *x = integ.state();
     bool moved = false;
+    std::vector<double> there;
+    std::vector<double> landed;
     for (std::size_t k = 0; k < clocks.species.size(); ++k) {
         const auto i = static_cast<std::size_t>(clocks.species[k]);
         const double v = clocks.at(k, t);
-        if (v != x[i] && std::isfinite(v) && host.one_instant(x[i], v)) {
-            x[i] = v;
+        if (v == x[i] || !std::isfinite(v) || !host.one_instant(x[i], v))
+            continue;
+        host.eval_roots(t, x, there);
+        const double integrated = std::exchange(x[i], v);
+        host.eval_roots(t, x, landed);
+        bool over_one = false;
+        for (std::size_t r = 0; r < there.size(); ++r)
+            over_one = over_one || !alike(plan.roots[r], there[r], landed[r]);
+        if (!over_one)
             moved = true;
-        }
+        else
+            x[i] = integrated;
     }
     return moved;
 }
