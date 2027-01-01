@@ -12,12 +12,11 @@ carefully as the large one.
 A series' absolute floor is the base one the solver gave it (the issue #177
 floor can raise it during the run). CVODES holds a
 sensitivity to ``rtol·|s| + atolS``, and bngsim sets
-``atolS_ij = atol_i·max(|x_i(0)|, 1)/pbar_j`` (``src/cvode_simulator.cpp``,
-issues #196 and #214), with ``atol_i`` the species' own atol as applied and
-``pbar_j`` the parameter's magnitude (1 for an initial amount, or for a
-parameter at 0). A step solves a whole column at once, so every entry of it
-also carries about ``eps·max|s_j|`` (issue #177): the floor is the larger of
-the two.
+``atolS_ij = atol_i/max(pbar_j, 1)`` (``src/cvode_simulator.cpp``, issues #196
+and #2484), with ``atol_i`` the species' own atol as applied and ``pbar_j`` the
+parameter's magnitude (1 for an initial amount, or for a parameter at 0). A step
+solves a whole column at once, so an entry of it can also carry as much as
+``eps·max|s_j|`` (issue #177): the floor is the larger of the two.
 
 - ``"sensitivity"``: the sensitivities of the tolerance check's runs, at a
   tenth and a hundredth of the ``rtol`` and atol, against the run's. A
@@ -216,18 +215,13 @@ class _Columns:
             state_names = self.species[: len(state)]
         self.state_index = {n: i for i, n in enumerate(state_names)}
         self.state = state
-        x0 = np.asarray(
-            [state[self.state_index[s]] if s in self.state_index else 0.0 for s in self.species],
-            dtype=float,
-        )
         for ic in self.ics:
             v = state[self.state_index[ic]] if ic in self.state_index else None
             self.theta.append(v)
             pbar.append(1.0)
         self.pbar = np.asarray(pbar, dtype=float)
-        scale = np.maximum(np.where(np.isfinite(x0), np.abs(x0), 0.0), 1.0)
-        # atolS_ij = atol_i·max(|x_i(0)|, 1)/pbar_j, as the solver set it.
-        self.atol = (ctx.atols * scale)[:, None] / self.pbar[None, :]
+        # atolS_ij = atol_i/max(pbar_j, 1), as the solver set it.
+        self.atol = ctx.atols[:, None] / np.maximum(self.pbar, 1.0)[None, :]
         # A row the run reports as not finite throughout is refused by design.
         refused = set(getattr(result, "_ar_sens_refused", ()) or ())
         finite_any = np.isfinite(self.S).any(axis=0) if self.S.size else np.zeros(self.atol.shape)

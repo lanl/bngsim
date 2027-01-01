@@ -7060,32 +7060,26 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     // switch sensitivities back off, so this stays true for the rest of the run.
     sens_active = true;
 
-    // ── Scale-aware sensitivity error control (GH #214) ──────────────────
-    // bngsim integrates concentrations (= amount / V_compartment). For the
-    // sub-picoliter compartments of real cell-biology models, 1/V reaches
-    // ~1e11–1e14, inflating both the state and its sensitivities by that
-    // factor (Smith2013: |s|~1e18 vs AMICI's amount-based ~1e10). The default
-    // CVodeSensEEtolerances derives a single scalar absolute floor per column
-    // (atolS[iS] = atol / pbar[iS]); against a 1e18-magnitude sensitivity that
-    // floor is ~30 orders below the variable, so the CVODES error test demands
-    // sub-machine-eps relative accuracy and the step collapses across a large
-    // discontinuity (Smith's t=2880 insulin restimulation → flag -3).
+    // ── The sensitivities' absolute tolerances (GH #214, issue #2484) ────
+    // atolS[iS][i] = atol_i / max(|p_iS|, 1). The run's atol is a statement about
+    // y_i, and p·∂y_i/∂p is in the same units, so atol/|p| holds the one as the
+    // state is held: CVODES' own rule (CVodeSensEEtolerances). Under |p| = 1 that
+    // is looser than atol itself, by whatever p is under 1, and the column is held
+    // to atol as it stands, which is what AMICI does for every column.
     //
-    // Instead set a per-(state × parameter) absolute floor proportional to each
-    // sensitivity's own natural magnitude scale[i]/pbar[iS], where scale[i] is a
-    // characteristic size of state i (its initial magnitude, floored at 1). This
-    // is the non-dimensionalizing move: error control becomes relative-per-
-    // component regardless of the unit system. For a well-scaled model (every
-    // state ≤ 1 ⇒ scale[i]=1) it reduces EXACTLY to the EE floor atol/pbar[iS],
-    // so well-scaled models stay byte-identical; only large-magnitude states get
-    // a proportionally relaxed (reachable) floor. rtol still governs the
-    // relative accuracy uniformly. (CVODES clones these vectors internally, so
-    // the guard's lifetime is not load-bearing.)
+    // GH #214 put the size of y_i(0), where over 1, on top of it, for models in
+    // units that make every state 1e11 to 1e18 (Smith2013): there atol/|p| is under
+    // what the arithmetic resolves and the step collapses. But that is a factor
+    // looser than the caller asked for, and for the whole run: BIOMD0000000810's T
+    // cells start at 5.6e4, fall to 7e-15 and come back, with nothing holding
+    // their sensitivities at the bottom, and dT/dlambda_Tc1 came back 4.3e-3 off at
+    // rtol 1e-9. What the arithmetic resolves is for the floor below to say, where
+    // and when it is so (issue #177, and #2484 for what reaches each row). With
+    // it, Smith2013 runs at these tolerances.
     //
     // Issue #196: when the state axis carries a per-species atol, each column's
-    // floor is built from ROW i's tolerance rather than from the one scalar.
-    // The structure is untouched — atol_i·scale[i]/pbar[iS] — so a constant
-    // vector reproduces this atolS entry for entry, and a caller who asked for
+    // floor is built from ROW i's tolerance rather than from the one scalar. A
+    // constant vector reproduces this atolS entry for entry, and a caller who asked for
     // a decade-spanning state tolerance gets sensitivities held to the same
     // per-species statement instead of having it collapsed back onto one
     // number here.
@@ -7101,10 +7095,6 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     // the looser rule. It would also only be reachable on models that armed the
     // #177 refresh at all, so it would be a mode that silently applied to some
     // models and not others. The state axis is what tracking moves.
-    std::vector<double> sens_state_scale(static_cast<size_t>(ns));
-    for (int i = 0; i < ns; ++i) {
-        sens_state_scale[i] = std::max(std::abs(y_data[i]), 1.0);
-    }
     const bool per_species_atol = !atol_v.empty();
     sens.abstolS = NVectorArrayGuard(N_VCloneVectorArray(n_sens, y), n_sens);
     if (!sens.abstolS) {
@@ -7116,44 +7106,23 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     // division by zero, rejected as CV_ILL_INPUT before the first step (issue
     // #326). pbar is finite and non-zero by construction above, which removes
     // the way MODEL1703150000 reached that zero, but not the only way: with a
-    // well-scaled state (scale = 1) and a large enough parameter, atol/pbar
-    // underflows past the smallest subnormal from two perfectly finite numbers.
-    // Clamp to the smallest positive normal — numerically inert, since nothing
-    // in a sensitivity lives at 1e-308, and it retires the failure mode rather
-    // than moving it. (The clamp is a backstop, not the working path: it fires
-    // where the tolerance had already collapsed to nothing.)
+    // large enough parameter, atol/pbar underflows past the smallest subnormal from two perfectly
+    // finite numbers. Clamp to the smallest positive normal — numerically inert, since nothing in a
+    // sensitivity lives at 1e-308, and it retires the failure mode rather than moving it. (The
+    // clamp is a backstop, not the working path: it fires where the tolerance had already collapsed
+    // to nothing.)
     const double kMinAtolS = std::numeric_limits<double>::min();
-    // ── Why this shape stays (issue #354, settled by measurement) ────────
-    // The alternative — drop the /pbar divisor, which is what AMICI's flat atol
-    // amounts to — was swept over the full 1323-model corpus x 2 corrector
-    // methods, one variable, both arms from this binary via the hatch below.
-    // It lost on every axis, so nothing here changes:
+    // ── Why |p| stays in it (issue #354, settled by measurement) ─────────
+    // Dropping the divisor for every parameter, AMICI's rule, was swept over the
+    // 1323-model corpus: it rescued 2 rows and broke 8, six of them models on
+    // CVODES' difference quotient, whose probe the same pbar sets (above). For
+    // |p| > 1 the divisor is also what holds the column as the state is held.
     //
-    //   rescued 2 rows, broke 8   (serially re-verified; a third apparent
-    //                              rescue was a worker that died in the arm)
-    //   max_rel_err vs the same AMICI oracle: IDENTICAL on all 1946 rows that
-    //                              passed both ways — it buys no accuracy at all
-    //   steps (452 models, load-independent): median 1.032x, p90 1.407x
-    //
-    // Six of the eight breaks are difference-quotient models, i.e. the pbar
-    // consumer described above rather than this one. And the framing that
-    // motivated the change does not survive either: CVodeSensEEtolerances
-    // divides by pbar itself ("the scaled sensitivity pbar_i*yS_i has the same
-    // error weight vector calculation as the solution vector"), so the /pbar
-    // half IS CVODES' own rule and scale[i] is what bngsim adds; AMICI reaches
-    // the same place by putting parameters on a log scale and applying the
-    // chain-rule factor p itself (amici/src/model.cpp:1005), which the parity
-    // harness has to pin off to make the two tensors commensurable.
-    //
-    // BNGSIM_SENS_ATOLS=flat drops BOTH factors of the shape above and states the
-    // bare atol for every (row, column) — literally AMICI's rule, which builds
-    // one scalar per column and hands it to CVodeSensSStolerances
-    // (amici/src/solver.cpp:652). The pbar hatch alone does not get there: on a
-    // model whose states are large, scale[i] moves the tolerance further than
-    // pbar does and in the opposite direction (BIOMD0000000879 has N(0) = 2e10
-    // against delta = 1e4). Two knobs, because the two factors are separate
-    // claims and attributing a rescue to one of them means being able to turn
-    // them independently. Diagnostic only; unset is the shipped behaviour.
+    // BNGSIM_SENS_ATOLS=flat states the bare atol for every (row, column),
+    // literally AMICI's rule, which builds one scalar per column and hands it to
+    // CVodeSensSStolerances (amici/src/solver.cpp:652), and leaves the difference
+    // quotient's probe alone, which BNGSIM_SENS_PBAR=unit does not. Diagnostic
+    // only; unset is the shipped behaviour.
     const char *atols_env = std::getenv("BNGSIM_SENS_ATOLS");
     const bool atols_flat = atols_env && std::string(atols_env) == "flat";
     sens.atolS_base.resize(static_cast<size_t>(n_sens) * static_cast<size_t>(ns));
@@ -7162,7 +7131,7 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
         const double pb = pbar[iS];
         for (int i = 0; i < ns; ++i) {
             const double atol_i = per_species_atol ? atol_v[static_cast<size_t>(i)] : atol;
-            double a = atols_flat ? atol_i : (atol_i * sens_state_scale[i] / pb);
+            double a = atols_flat ? atol_i : atol_i / std::max(pb, 1.0);
             if (!(a > 0.0)) { // also catches NaN
                 a = kMinAtolS;
             }
@@ -7275,9 +7244,9 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
 
 // ─── Sensitivity error floor (issue #177) ────────────────────────────────────
 //
-// An absolute tolerance is a statement about what counts as negligible. The GH
-// #214 floor above states it in units of the *variable*: atolS[iS][i] =
-// atol·scale[i]/pbar[iS], where scale[i] is a characteristic size of state i.
+// An absolute tolerance is a statement about what counts as negligible. The base
+// one above states it in units of the *variable*: atolS[iS][i] =
+// atol_i/max(|p_iS|, 1).
 // That is the right question for a quantity you can compute to full precision.
 //
 // A sensitivity is not always such a quantity. For column iS the variational
@@ -7350,6 +7319,12 @@ static constexpr double kSensFloorTauFraction = 1e-3;
 // the hysteresis is free.
 static constexpr double kSensUnresolvableRelease = 1e6;
 
+// How many times over what reaches a row by a coupling must exceed the roundoff
+// it has, to raise it (issue #2484). A noise estimate is good to a factor of
+// about two, and a loop of couplings that gains a little each time round would
+// be followed for thousands of turns at anything near 1.
+static constexpr double kSensNoiseRaise = 2.0;
+
 void CvodeSimulator::Impl::setup_sens_error_floor(const SolverOptions &opts, int ns, double rtol,
                                                   double horizon, CvodeUserData &user_data,
                                                   SensitivityState &sens) {
@@ -7405,6 +7380,8 @@ void CvodeSimulator::Impl::setup_sens_error_floor(const SolverOptions &opts, int
     sens.floor_unresolvable.assign(static_cast<size_t>(sens.n_total) * static_cast<size_t>(ns),
                                    0.0);
     sens.floor_jac.assign(sens.floor_do_jac_terms ? static_cast<size_t>(spat.nnz) : 0, 0.0);
+    sens.floor_row_tau.assign(static_cast<size_t>(ns), sens.floor_tau);
+    sens.floor_reach.assign(static_cast<size_t>(ns), 0.0);
     // BNGSIM_SENS_FLOOR_UNRESOLVABLE=0 restores the pre-#183 tolerances from the
     // same binary, which is what makes this change's corpus A/B a one-variable
     // experiment rather than a two-build comparison (as BNGSIM_SENS_ERROR_FLOOR=0
@@ -7442,6 +7419,26 @@ void CvodeSimulator::Impl::refresh_sens_error_floor(void *cvode_mem, double t, N
             model.fill_sparse_analytical_jacobian(t, y_data, sens.floor_jac.data());
         }
     }
+
+    // How long a row keeps the roundoff put into it: τ, or 1/|J_ii| where it
+    // decays faster, since an implicit step divides what ṡ_i is wrong by through
+    // 1 + γ|J_ii| (issue #2484). With τ for every row, a species cleared at 1e20
+    // a unit of time had a tolerance of 1e3 times its own sensitivity
+    // (MODEL1812040006's virus), and the run that tolerance was to save failed.
+    std::fill(sens.floor_row_tau.begin(), sens.floor_row_tau.end(), sens.floor_tau);
+    if (want_jac) {
+        for (int j = 0; j < ns; ++j) {
+            for (int64_t k = spat.col_ptrs[static_cast<size_t>(j)];
+                 k < spat.col_ptrs[static_cast<size_t>(j) + 1]; ++k) {
+                const double loss = -sens.floor_jac[static_cast<size_t>(k)];
+                if (spat.row_indices[static_cast<size_t>(k)] == j && loss > 0.0) {
+                    sens.floor_row_tau[static_cast<size_t>(j)] =
+                        sens.floor_tau / (1.0 + sens.floor_tau * loss);
+                }
+            }
+        }
+    }
+    const bool want_reach = want_jac && sens.floor_do_col_norm;
 
     CodegenSensUserDataForSO so_data;
     so_data.param_values = user_data.codegen_param_values;
@@ -7509,18 +7506,89 @@ void CvodeSimulator::Impl::refresh_sens_error_floor(void *cvode_mem, double t, N
                 col_norm = std::max(col_norm, std::abs(s[i]));
             }
         }
-        const double col_floor = kSensFloorEps * col_norm;
+        const double col_cap = kSensFloorEps * col_norm;
+
+        // ε‖s‖∞ bounds that error; it is not what a row carries (issue #2484).
+        // A column's entries are in the units of their own species, and a row
+        // the large ones do not feed keeps its own digits however small it gets.
+        // Taken as every row's noise, the bound handed BIOMD0000000923's
+        // osteoclasts, 1e-10 in each trough beside an osteoblast entry of 1e2, a
+        // tolerance as large as themselves, and the regrowth carried the error
+        // up with them: 1.3e-3 off at rtol 1e-9, where 6e-5 is to be had.
+        //
+        // So each row's share is the roundoff that reaches it: its own, that of
+        // the terms it is summed from, and what the couplings carry on from the
+        // rows it reads, and from the rows those read. Smith's Akt_P2 (#183)
+        // gets its noise this way, over rows whose own entries are as small as
+        // its own. No share is more than the largest any row starts with, which
+        // at t = 0, where s is 0, is that of the terms: with ε‖s‖∞ for the limit
+        // a column of 1e30 (a parameter of 1e-30) had none to pass on there, the
+        // rows past the first were held to 1e-12, and the first step failed
+        // (MODEL0848062679). Without an analytical Jacobian there are no
+        // couplings to follow and the bound is all there is.
+        bool reach = false;
+        double most = col_cap;
+        if (want_reach) {
+            for (int i = 0; i < ns; ++i) {
+                most = std::max(most, kSensFloorEps * sens.floor_row_tau[i] * sens.floor_terms[i]);
+            }
+            // Only where that much noise would move a tolerance at all: this is
+            // the costly part of a refresh.
+            for (int i = 0; i < ns && !reach; ++i) {
+                const double s_i = std::abs(s[i]);
+                reach = most > base[i] ||
+                        (sens.floor_do_unresolvable &&
+                         (sens.floor_unresolvable[static_cast<size_t>(iS) * ns + i] > base[i] ||
+                          (sens.floor_rtol * s_i < most &&
+                           std::min(s_i, sens.floor_unresolvable_cap * most) > base[i])));
+            }
+        }
+        if (reach) {
+            std::vector<double> &n = sens.floor_reach;
+            for (int i = 0; i < ns; ++i) {
+                n[i] = kSensFloorEps *
+                       std::max(std::abs(s[i]), sens.floor_row_tau[i] * sens.floor_terms[i]);
+            }
+            // Bellman-Ford over the couplings.
+            bool raised = true;
+            while (raised) {
+                raised = false;
+                for (int j = 0; j < ns; ++j) {
+                    const double n_j = n[static_cast<size_t>(j)];
+                    if (!(n_j > 0.0)) {
+                        continue;
+                    }
+                    for (int64_t k = spat.col_ptrs[static_cast<size_t>(j)];
+                         k < spat.col_ptrs[static_cast<size_t>(j) + 1]; ++k) {
+                        const auto i =
+                            static_cast<size_t>(spat.row_indices[static_cast<size_t>(k)]);
+                        if (i == static_cast<size_t>(j)) {
+                            continue;
+                        }
+                        double &n_i = n[i];
+                        const double in = std::min(
+                            most, sens.floor_row_tau[i] *
+                                      std::abs(sens.floor_jac[static_cast<size_t>(k)]) * n_j);
+                        if (in > 0.0 && n_i < most && in >= kSensNoiseRaise * n_i) {
+                            n_i = in;
+                            raised = true;
+                        }
+                    }
+                }
+            }
+        }
 
         for (int i = 0; i < ns; ++i) {
+            const double col_floor = reach ? sens.floor_reach[static_cast<size_t>(i)] : col_cap;
             double noise =
-                std::max(kSensFloorEps * sens.floor_tau * sens.floor_terms[i], col_floor);
+                std::max(kSensFloorEps * sens.floor_row_tau[i] * sens.floor_terms[i], col_floor);
             // ── Rows the column cannot resolve to rtol (issue #183) ──────────
             //
-            // col_floor = ε‖s‖∞ is the absolute noise every entry of the column
-            // carries. A row asked for rtol·|s_i| tighter than that is being
-            // asked for digits the column does not have, and no step size
-            // supplies them: rtol·|s_i| < ε‖s‖∞ says exactly "row i's relative
-            // band is finer than the column's own noise". #177 floored atolS at
+            // col_floor is the absolute noise row i carries: its share as above,
+            // or ε‖s‖∞ where that is not known. A row asked for rtol·|s_i|
+            // tighter than that is being asked for digits it does not have, and
+            // no step size supplies them: rtol·|s_i| < col_floor says exactly
+            // "row i's relative band is finer than its own noise". #177 floored atolS at
             // the roundoff of the sum that FORMS ṡ; this is the roundoff of the
             // column that CARRIES s, and neither implies the other.
             //

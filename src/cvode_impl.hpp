@@ -1209,7 +1209,7 @@ struct SensitivityState {
     // ── Sensitivity error floor (issue #177) ─────────────────────────────
     // The per-(state × column) absolute tolerance handed to
     // CVodeSensSVtolerances, kept alive past setup so it can be refreshed
-    // mid-run, plus the GH #214 static floor it is a max() against.
+    // mid-run, plus the base tolerance it is a max() against.
     NVectorArrayGuard abstolS;
     std::vector<double> atolS_base; // n_sens*ns, column-major by column
     // Per (row, column): the largest |s_i| at which row i was found unresolvable
@@ -1218,6 +1218,8 @@ struct SensitivityState {
     std::vector<double> floor_unresolvable; // n_sens*ns
     std::vector<double> floor_terms;        // ns scratch: Σ|term| of one column's row
     std::vector<double> floor_jac;          // nnz scratch: the analytical Jacobian
+    std::vector<double> floor_row_tau;      // ns scratch: how long a row keeps its roundoff (#2484)
+    std::vector<double> floor_reach;        // ns scratch: one column's roundoff, row by row (#2484)
     double floor_tau = 0.0;                 // time scale ε·Σ|term| is multiplied by
     double floor_rtol = 0.0;                // reltolS, needed to re-tell CVODES
     bool floor_active = false;

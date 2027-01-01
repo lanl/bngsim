@@ -596,7 +596,12 @@ def main(argv: list[str]) -> None:
     n_clamp = ids["kClampNoiseAtols"]
     new_hdr = rewrite_header(hdr.read_text(), n_clamp)
     new_py = rewrite_py(py.read_text(), ids)
+    first = next(iter(texts))
     for rel, text in texts.items():
+        # The first file holds what reads a knob, and src/held_hypot_corner.cpp
+        # does not include it.
+        if rel.suffix == ".cpp" and "bngsim_tune_" in text:
+            text = f'#include "{first.name}"\n' + text
         (root / rel).write_text(text)
     hdr.write_text(new_hdr)
     py.write_text(new_py)

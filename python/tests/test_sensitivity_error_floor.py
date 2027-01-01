@@ -5,8 +5,7 @@ that whoever fixes it has a failing test to turn green and a statement of what
 must NOT change while doing it.
 
 ``setup_forward_sensitivities`` hands CVODES a per-(state × column) absolute
-tolerance ``atolS[iS][i] = atol·scale[i]/pbar[iS]``, where ``scale[i]`` is a
-characteristic size of state *i* (GH #214). For column ``iS`` the variational
+tolerance ``atolS[iS][i] = atol_i/max(pbar[iS], 1)``. For column ``iS`` the variational
 equation is ``ṡ = J·s + ∂f/∂p``, so row *i*'s value is assembled by summing over
 row *i*, and its roundoff is not zero but ``ε·(the terms summed)``. A row whose
 own ``|s_i|`` has decayed to ~0 contributes nothing to ``rtol·|s_i|``, leaving
