@@ -124,7 +124,8 @@ CARRY_QUEUE = (
             "break or continue in a loop body twice), and the statements ExprTk has no setting "
             "for (a ~ block, a [*] multi-switch, var, an assignment, null, assert, the "
             "statement form of if) refused where the host's statement_form() names one (GH "
-            "#2338). Upstream's copies (6347f13, 5a84aa3, "
+            "#2338), and arithmetic computed in the order it is written, through the host's "
+            "exprtk_as_written.hpp and compute_as_written(). Upstream's copies (6347f13, 5a84aa3, "
             "1a40608) go; its "
             "one-statement check (9e41755, RuleWorld/nfsim#155) is kept after the host's. On the "
             "9b00d42 base this was six carries (reserved-symbol-remap, mratio-builtin, "
@@ -134,7 +135,7 @@ CARRY_QUEUE = (
         ),
         "commits": [
             {
-                "commit": "809d1c9e59dbd2583ea1fb0acfcfa2782955199c",
+                "commit": "fbe36503c7d684501bbc864e40ea0888efa7eb2f",
                 "summary": "bngsim: forward the ExprTk shim's BNG compatibility to the host single source",
             },
         ],

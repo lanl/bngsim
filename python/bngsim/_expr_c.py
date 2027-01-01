@@ -8,13 +8,13 @@ ExprTk's operator spellings, ``%``, ``if()``, the engine's functions, integer
 literals, names, ``^``, comparisons read as numbers), each with its own reading
 of ExprTk's grammar.
 
-**What the C computes is what ExprTk computes, operation for operation,** but
-where ExprTk rewrites the arithmetic itself when it parses: it folds a literal
-zero operand away (``0*x`` is 0 whatever ``x`` is), where the C computes it
-(#1514); and it regroups, ``(a/b)/c`` as ``a/(b*c)`` and about a hundred rules
-more (#2169). The C computes the text as written there, as the C before this
-printer did. One rewrite the C does follow: ExprTk raises to a constant integer
-power by repeated multiplication, and so does the C (#1802).
+**What the C computes is what ExprTk computes, operation for operation,** in
+the order the text gives: the engine turns off ExprTk's regroupings, such as
+``(a/b)/c`` as ``a/(b*c)`` (``include/bngsim/exprtk_as_written.hpp``).
+One rewrite of ExprTk's the C does not follow: it folds a literal zero operand
+away (``0*x`` is 0 whatever ``x`` is), where the C computes it. One it does
+follow: ExprTk raises to a constant integer power by repeated multiplication,
+and so does the C.
 The tree is ExprTk's reading of the text, and the C is written so that a C
 compiler reads the same tree:
 
@@ -43,9 +43,11 @@ compiler reads the same tree:
   source's prelude defines the ones C has no function for, or has with other
   arithmetic (``bngsim_max``, ``bngsim_abs``, ``bngsim_mratio``...).
 
-The generated C builds with ``-ffp-contract=off``, as the engine does, so the
-compiled and interpreted right-hand sides agree to the bit, but for the
-rewrites above.
+The generated C builds with ``-ffp-contract=off``, as the engine does, so an
+expression has one value to the bit, compiled and interpreted, but for that
+zero and for a ``pow()`` the C compiler replaces: clang computes ``pow(x, 0.5)`` as
+``sqrt(x)``, and ``pow(2.0, x)`` and ``pow(10.0, x)`` with functions of their
+own, a last bit from ``pow()`` at a few ``x`` in a thousand.
 
 **Names.** What a name is, the model decides: :func:`to_c` is given the C
 reference of every name the C may read (``p[3]``, ``obs[1]``, ``func[0]``, a
@@ -545,31 +547,34 @@ class Folded(NamedTuple):
     - ``"constant"``: ExprTk folds it to a literal, ``value`` (None where this
       module does not know the double: ``roundn`` past an ``int`` of digits);
     - ``"name"``: the name alone, as ExprTk leaves ``y``, ``y+0``, ``1*y``,
-      ``y/1``, ``y^1``, ``max(y)``, ``if(1,y,2)`` and ``-(-y)``;
+      ``y/1``, ``y^1``, ``max(y)`` and ``if(1,y,2)``;
     - ``"name or call"``: ``f()``, which the engine reads as the name ``f``
       where ``f`` is a symbol of the model, and as a call where it is a
       function it registers (a table's ``tfun_<name>()``), and what ExprTk
       leaves of it as it leaves a name;
     - ``"folds"``: no constant and no name, a node a constant zero times or
       over folds to 0 (NaN for ``x/0``): a call, the clock, a negation, a
-      conditional, a power ExprTk multiplies out;
-    - ``"other"``: no constant and no name, a node this claims no zero fold
-      over: ExprTk takes ``y+1``, ``y<z``, ``y*y`` into a form of three
-      operands first and computes the zero, and decides its own forms of
-      three and four operands (``0*(y+1+z)`` folds, ``0*(y*2*3)`` does not);
+      conditional, a power ExprTk multiplies out, and arithmetic of three
+      operands or more but for the next two kinds;
+    - ``"pair"``: ``y+1``, ``y*z``, ``y^2``, ``y<z``: one operation, ``op``,
+      on two names, or a name and a constant (``of_constant``). ExprTk takes
+      ``0*(y+1)`` for a form of three operands and computes the zero;
+    - ``"triple"``: three or four operands ExprTk has no form for,
+      ``(y-x)-z`` and those with a ``%``, a comparison or a power. Whether a
+      zero folds over one depends on the side it is on;
+    - ``"other"``: no constant and no name, a node this claims nothing over;
     - ``"unknown"``: this cannot tell whether ExprTk folds it to a constant
-      (a zero over an ``"other"`` node, say), and claims nothing through it.
-
-    ``negates`` is, for a negation, what it negates: ExprTk reads ``-(-x)``
-    as ``x``."""
+      (a zero over an ``"other"`` node, say), and claims nothing through it."""
 
     kind: str
     value: float | None = None
-    negates: Folded | None = None
+    op: str | None = None
+    of_constant: bool = False
 
 
 _NAME = Folded("name")
 _FOLDS = Folded("folds")
+_TRIPLE = Folded("triple")
 _OTHER = Folded("other")
 _UNKNOWN = Folded("unknown")
 _CONSTANT_OF_NO_KNOWN_VALUE = Folded("constant")
@@ -588,7 +593,7 @@ _ZERO_FOLDS_OVER = ("name", "name or call", "folds")
 
 
 def _not_constant(f: Folded) -> bool:
-    return f.kind in ("name", "name or call", "folds", "other")
+    return f.kind in ("name", "name or call", "folds", "pair", "triple", "other")
 
 
 def _power(base: Folded, exponent: Folded) -> Folded:
@@ -607,11 +612,11 @@ def _power(base: Folded, exponent: Folded) -> Folded:
     if base.kind == "unknown":
         return _UNKNOWN
     if n is None:
-        return _OTHER  # std::pow, which ExprTk keeps whole
+        return _node("^", base, exponent)  # std::pow, which ExprTk keeps whole
     if base.kind in ("name", "name or call"):
         # synthesize_voc_expression: y^1 is y, y^2 is y*y, y^n an ipow node.
         # A call's is a bipow node, which a zero folds over too, but not y*y.
-        return base if n == 1 else (_OTHER if n == 2 else _FOLDS)
+        return base if n == 1 else (Folded("pair", op="*") if n == 2 else _FOLDS)
     return _FOLDS  # a bipow node over a node that is no name
 
 
@@ -628,21 +633,52 @@ def _arith(op: str, left: Folded, right: Folded) -> Folded:
         if c.value == 0.0 and op in ("*", "/"):
             # synthesize_cov_expression, synthesize_cob_expression and their
             # twins fold a zero times or over a name or one of the nodes of
-            # "folds" (#1514); over the rest, ExprTk's forms of three and four
-            # operands decide.
+            # "folds" (#1514). It computes the zero over a pair, and over a
+            # triple it depends on the side: this claims nothing.
             if x.kind in _ZERO_FOLDS_OVER:
                 return _constant(0.0 if op == "*" or on_left else math.nan)
             return _UNKNOWN
-        if x.kind in ("name", "name or call") and (
+        if x.kind in ("name", "name or call", "triple") and (
             (op == "+" and c.value == 0.0) or (op == "*" and c.value == 1.0)
         ):
             return x  # synthesize_voc_expression and synthesize_boc_expression
-        if x.kind in ("name", "name or call") and op == "/" and not on_left and c.value == 1.0:
+        if (
+            x.kind in ("name", "name or call", "triple")
+            and op == "/"
+            and not on_left
+            and c.value == 1.0
+        ):
             # y/1 is y, but a call over 1 a node of its own (synthesize_boc_
             # expression), which this claims no zero fold over.
             return x if x.kind == "name" else _UNKNOWN
+    return _node(op, left, right)
+
+
+# The operators ExprTk has forms of three and four operands for.
+_FORM_OPS = ("+", "-", "*", "/")
+
+
+def _node(op: str, left: Folded, right: Folded) -> Folded:
+    """The node ExprTk makes of ``left op right``, which it computes: a pair,
+    or a node a zero folds over, but for the operands it has no form for."""
+    kinds = (left.kind, right.kind)
+    if "unknown" in kinds:
+        return _UNKNOWN
+    if "other" in kinds:
         return _OTHER
-    return _UNKNOWN if "unknown" in (left.kind, right.kind) else _OTHER
+    leaves = [k in ("name", "name or call", "constant") for k in kinds]
+    if all(leaves):
+        return Folded("pair", op=op, of_constant="constant" in kinds)
+    pairs = [f for f in (left, right) if f.kind == "pair"]
+    if len(pairs) + sum(leaves) < 2:
+        return _FOLDS
+    if "constant" in kinds and pairs[0].of_constant:
+        return _FOLDS
+    if op not in _FORM_OPS or any(f.op not in _FORM_OPS for f in pairs):
+        return _TRIPLE
+    if left.kind == "pair" and leaves[1] and op == left.op == "-":
+        return _TRIPLE  # (a-b)-c: the form exprtk_as_written.hpp leaves out
+    return _FOLDS
 
 
 def _no_fold_unless_constant(kids: list[Folded], value: Callable[[list[float]], float]) -> Folded:
@@ -676,14 +712,14 @@ def _folded(n: Node, kids: list[Folded]) -> Folded:
         (x,) = kids
         if x.kind == "constant":
             return _constant(None if x.value is None else -x.value)
-        if x.kind == "unknown":
-            return _UNKNOWN
-        return x.negates or Folded("folds", negates=x)
+        return _FOLDS if _not_constant(x) else _UNKNOWN
     if isinstance(n, Arith):
         if n.op == "^":
             return _power(kids[0], kids[1])
         return _arith(n.op, kids[0], kids[1])
     if isinstance(n, Compare):
+        if any(_not_constant(k) for k in kids):
+            return _node(n.op, kids[0], kids[1])
         compare = _COMPARE_FOLD[n.op]
         return _no_fold_unless_constant(kids, lambda v: 1.0 if compare(v[0], v[1]) else 0.0)
     if isinstance(n, Logic):

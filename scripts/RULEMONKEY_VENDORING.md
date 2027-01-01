@@ -203,11 +203,12 @@ all seven rules of `rm_dot_context_reactant.bngl` as the network does.
   vendored has them (not as the candidate checkout has them), still match
   BNGsim's current `expression.cpp` and every bngsim file it reaches by
   `#include`:
-  `exprtk.hpp`, `expression.hpp`, `expr_compat.hpp`, `dual.hpp`,
-  `c_locale_numbers.hpp`, `exprtk_dual_pre.hpp` and `exprtk_dual.hpp` (the
-  `EXPRTK_SYNC_FILES` set). A file left out would pass the guard while
+  `exprtk.hpp`, `expression.hpp`, `expr_compat.hpp`, `exprtk_as_written.hpp`,
+  `dual.hpp`, `c_locale_numbers.hpp`, `exprtk_dual_pre.hpp` and
+  `exprtk_dual.hpp` (the `EXPRTK_SYNC_FILES` set). A file left out would pass the guard while
   RuleMonkey's copy of it kept old text: `expr_compat.hpp` was added after
-  GH #49, and the last four after GH #1330 and GH #1235.
+  GH #49, and the last four after GH #1330 and GH #1235. RuleMonkey's own
+  `FILES` table has to gain `exprtk_as_written.hpp` before its next refresh.
   `python/tests/test_rulemonkey_exprtk_sync_closure.py` walks the includes and
   fails when the set is not exactly what they reach, so a new include in
   `expression.cpp` names the file to add here and to the `FILES` table of

@@ -335,7 +335,8 @@ Current carry topics:
   in a loop body twice), and the statements ExprTk has no setting for (a `~`
   block, a `[*]` multi-switch, `var`, an assignment, `null`, `assert`, the
   statement form of `if`) refused where the host's `statement_form()` names one
-  in the text (GH #2338). Since v2.0.1 upstream's shim has its own copies of most of these
+  in the text (GH #2338), and arithmetic computed in the order it is written,
+  through the host's `exprtk_as_written.hpp` and `compute_as_written()`. Since v2.0.1 upstream's shim has its own copies of most of these
   (`6347f13`, `5a84aa3`, `1a40608`); the carry replaces them with the host's.
   Upstream's check that the expression compiles in brackets as one statement
   (`9e41755`, RuleWorld/nfsim#155) stays, after the host's checks: it also
@@ -1126,8 +1127,11 @@ then re-run `vendor_nfsim.py`.
   ExprTk convergence (ADR-005 collapsed the duplicated *logic*; #126 collapses
   the duplicated *file*).
 - The NFsim build is configured with `NFSIM_USE_EXPRTK=ON`, so the `mu::Parser`
-  shim (`src/NFfunction/nfsim_funcparser.h`) still does `#include "exprtk.hpp"`.
-  After the prune that include resolves against the **single host snapshot**
+  shim (`src/NFfunction/nfsim_funcparser.h`) still compiles ExprTk. It includes
+  it through the host's `bngsim/exprtk_as_written.hpp`, never as `exprtk.hpp`
+  alone, so that it and the host compile the same ExprTk (see "Wrapper
+  Ownership" in EXPRTK_VENDORING.md). That header's `#include "exprtk.hpp"`
+  resolves, after the prune, against the **single host snapshot**
   `bngsim/third_party/exprtk/exprtk.hpp`: the parent `CMakeLists.txt` adds
   `${BNGSIM_EXPRTK_DIR}` to the `NFsim_objects` / `nfsim` target include paths
   right where it already links `bngsim::expression` into them (issue #49 wiring).

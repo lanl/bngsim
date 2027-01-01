@@ -73,3 +73,61 @@ def test_exprtk_vendor_metadata_matches_header():
 
     missing = [token for token in EXPECTED_REQUIRED_TOKENS if token not in header_text]
     assert missing == []
+
+
+AS_WRITTEN = BNGSIM_ROOT / "include" / "bngsim" / "exprtk_as_written.hpp"
+
+
+def test_the_wrappers_three_operand_table_is_exprtks_less_one_entry():
+    """``exprtk_as_written.hpp`` fills ExprTk's table of three-operand forms
+    itself, to leave out the entry that reads ``(a-b)-c`` as ``a-(b+c)``. A
+    refresh that adds a form, or another entry of that kind, has to be
+    followed there."""
+    header = EXPRTK_HEADER.read_text(encoding="utf-8")
+    start = header.index("inline void load_sf3_map(sf3_map_t& sf3_map)")
+    body = header[start : header.index("inline void load_sf4_map", start)]
+    exprtks = re.findall(r"register_sf3\((\d+)\)", body)
+    assert len(exprtks) > 20
+    assert re.findall(r"register_sf3_extid\((\"[^)]*\)[^,]*,\d+)\)", body) == ['"(t-t)-t",23']
+    assert (
+        re.findall(r"^ *BNGSIM_SF3\((\d+)\);", AS_WRITTEN.read_text(encoding="utf-8"), re.M)
+        == exprtks
+    )
+
+
+def test_exprtks_node_tests_are_asked_only_where_it_regroups():
+    """The wrapper has these four answer no for every node. That turns off the
+    regroupings behind them and nothing else, as long as nothing else asks: a
+    refresh that changes a count needs the new place read."""
+    header = EXPRTK_HEADER.read_text(encoding="utf-8")
+    asked = {
+        name: len(re.findall(rf"\b{name}\s*\(", header)) - 1  # less its definition
+        for name in ("is_cob_node", "is_boc_node", "is_uv_node", "is_neg_unary_node")
+    }
+    assert asked == {
+        "is_cob_node": 5,
+        "is_boc_node": 5,
+        "is_uv_node": 4,
+        "is_neg_unary_node": 3,
+    }
+
+
+def test_exprtk_is_included_through_the_wrapper_alone():
+    """A file that compiles ``exprtk.hpp`` without the wrapper's specializations
+    gives the program a second definition of ExprTk's templates, and the linker
+    keeps either."""
+    roots = [BNGSIM_ROOT / d for d in ("include", "src", "tests", "third_party/nfsim/src")]
+    sources = [
+        p for r in roots for p in sorted(r.rglob("*")) if p.suffix in (".h", ".hpp", ".cpp", ".cc")
+    ]
+    assert len(sources) > 100
+    direct = [
+        p.relative_to(BNGSIM_ROOT).as_posix()
+        for p in sources
+        if re.search(
+            r"^\s*#\s*include\s*[<\"][^>\"]*\bexprtk\.hpp",
+            p.read_text(encoding="utf-8", errors="replace"),
+            re.M,
+        )
+    ]
+    assert direct == ["include/bngsim/exprtk_as_written.hpp"]

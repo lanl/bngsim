@@ -10,7 +10,8 @@ The shim needs these BNG-compatibility features:
   * a reserved-symbol remap, so a model symbol named like an ExprTk built-in
     (e.g. ``frac``) resolves to the model quantity instead of the built-in.
   * the ``rint(x)`` built-in, BNG's ``floor(x + 0.5)`` (issue #771); and
-  * numeric literals read as strtod reads them, not as ExprTk's own parser does.
+  * numeric literals read as strtod reads them, not as ExprTk's own parser does; and
+  * arithmetic computed in the order the text gives it, not as ExprTk regroups it.
 
 Per issue #49 the shim no longer carries a hand-ported copy of this logic: it
 **forwards** each feature to the host single source ``bngsim::expr_compat``
@@ -142,6 +143,28 @@ _LITERAL_CASES = {
 def test_nfsim_shim_reads_a_literal_as_strtod(parity_sim_cols, col, want):
     _, cols = parity_sim_cols
     assert col in cols, f"{col} did not compile/appear as an NFsim function column"
+    np.testing.assert_array_equal(cols[col], want)
+
+
+# Columns in exprtk_shim_parity.xml that ExprTk, as it ships, regroups when it
+# parses: frac/0.1/0.1 as frac/(0.1*0.1), 699.9999999999999. The oracle is
+# Python's floats in the text's order, which the host's evaluator follows too.
+_ORDER_CASES = {
+    "order_quotient": _FRAC_OBS / 0.1 / 0.1,
+    "order_product": _FRAC_OBS * 0.1 * 0.7,
+    "order_difference": _FRAC_OBS - 0.1 - 0.1,
+}
+
+
+@pytest.mark.parametrize("col, want", list(_ORDER_CASES.items()))
+def test_nfsim_shim_computes_in_the_texts_order(parity_sim_cols, col, want):
+    regrouped = {
+        "order_quotient": _FRAC_OBS / (0.1 * 0.1),
+        "order_product": _FRAC_OBS * (0.1 * 0.7),
+        "order_difference": _FRAC_OBS - (0.1 + 0.1),
+    }
+    assert want != regrouped[col]
+    _, cols = parity_sim_cols
     np.testing.assert_array_equal(cols[col], want)
 
 

@@ -1839,7 +1839,20 @@ def test_a_tread_on_zero_at_each_edge_of_a_window_is_no_flicker(tmp_path, call, 
     assert (at == 1.0).any() and (at == 0.0).any()
 
 
-_PULSE = "(1 + sign(1e-08 - (time()*time() - 10*time() + 25)))/2"
+# One where (t - 5)^2 is under 1e-08. The constants are taken together: the
+# quadratic left, near -25, moves in treads of 3.6e-15, and the difference is
+# exactly zero on one of them at each edge.
+_PULSE = "(1 + sign((1e-08 - 25) - (time()*time() - 10*time())))/2"
+
+
+@pytest.mark.parametrize("edge", [4.9999, 5.0001])
+def test_the_pulse_is_a_half_on_one_tread_at_each_edge(tmp_path, edge):
+    """What the two tests below rest on."""
+    core = _model(tmp_path, _PULSE)._core
+    at = edge + np.arange(-300_000, 300_001) * np.spacing(edge)
+    values = core.evaluate_over_times(_PULSE, at)
+    assert np.unique(values).tolist() == [0.0, 0.5, 1.0]
+    assert np.count_nonzero(values == 0.5) > 10_000
 
 
 @pytest.mark.parametrize(
