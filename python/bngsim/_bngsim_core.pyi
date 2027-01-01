@@ -6,7 +6,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldComparison', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'HeldTimer', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SensitivitySeedEnd', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
+__all__: list[str] = ['COUNTS_ROUNDOFF_STEPS', 'CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldComparison', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'HeldTimer', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SensitivitySeedEnd', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
 class CvodeSimulator:
     def __init__(self, model: NetworkModel) -> None:
         """
@@ -2731,6 +2731,7 @@ def ssa_propensity_plan(model: NetworkModel) -> dict:
     """
     Per reaction its rate parameter, reactant multiplicities (in the order the SSA multiplies them) and read plan; per function group, in evaluation order, its functions, the parameters they write, and whether it reads a species and the clock; per function, the parameter it writes (issue #2349).
     """
+COUNTS_ROUNDOFF_STEPS: bool = ...
 HAS_KLU: bool = ...
 HAS_LAPACK_DENSE: bool = ...
 HAS_MIR: bool = ...

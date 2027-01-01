@@ -24,13 +24,16 @@ file the change adds, asks two things:
   it, by a glob, a directory (one a shell glob expands to included) or as
   written, or runs the whole of python/tests, and no ``--deselect``/``--ignore``
   argument of that same command leaves it out: each command is a pytest run of
-  its own. forced-jit.yml and sanitizers.yml run the whole suite nightly, and
-  on a pull request only when their own files change.
+  its own, and a line may hold several (``a && b``). One after ``||`` runs only
+  where the one before it fails, and one that only reports (``--collect-only``)
+  runs no test, so neither counts. forced-jit.yml and sanitizers.yml run the
+  whole suite nightly, and on a pull request only when their own files change.
 
 What a text read cannot settle never counts as running the file: a pytest
 argument that is a shell variable or array or a matrix value, a ``-k``/``-m``
 expression, a trigger filter this does not read (``branches:``, or ``types:``
-without ``synchronize``). The warning names such a workflow as one it could not
+without ``synchronize``), a trigger written as a flow mapping
+(``pull_request: {...}``). The warning names such a workflow as one it could not
 read. Dispatch inputs (``inputs.pytest_args``, and an env var set from one) are
 empty on a pull request, so they are read as nothing.
 
@@ -49,12 +52,13 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import glob
 import posixpath
 import re
-import shlex
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,27 +79,33 @@ SHARD_DIR = re.compile(r"^python-tests-log-(?P<leg>.+)-(?P<shard>\d+)$")
 
 #: pytest options whose argument is a path or node id it does not run.
 _EXCLUDING = frozenset({"--deselect", "--ignore", "--ignore-glob"})
-#: pytest options that narrow a run by an expression this does not evaluate.
-_NARROWING = frozenset({"-k", "-m"})
+#: pytest's (and xdist's) one-letter options that take an argument, joined to
+#: them (``-kfoo``) or the next word. ``-k`` and ``-m`` narrow the run by an
+#: expression this does not evaluate.
+_SHORT_TAKES_ARG = "kmrpcoWn"
 #: Other pytest options that take a separate argument, which is not a test path.
 _TAKES_ARG = frozenset(
-    {"-p", "-c", "-o", "-n", "-W", "--rootdir", "--confcutdir", "--basetemp", "--junitxml"}
+    {"--rootdir", "--confcutdir", "--basetemp", "--junitxml"}
     | {"--dist", "--tb", "--durations", "--maxfail", "--max-worker-restart", "--cov"}
     | {"--cov-report", "--override-ini", "--config-file", "--log-file", "--import-mode"}
     # A path each, which is no test path: ``.`` or ``python`` after one is not
     # the suite.
     | {"--junit-xml", "--rsyncdir", "--cov-config"}
 )
-#: pytest options after which it runs no test: it reports and stops.
+#: pytest options with which it runs no test, whatever else the command names:
+#: it reports and stops. ``-h`` and ``-V`` are read with the one-letter options.
 _RUNS_NONE = frozenset(
-    {"--version", "-V", "-h", "--help", "--fixtures", "--funcargs", "--fixtures-per-test"}
-    | {"--markers", "--co", "--collect-only", "--setup-plan"}
+    {"--version", "--help", "--fixtures", "--funcargs", "--fixtures-per-test", "--markers"}
+    | {"--co", "--collect-only", "--collectonly", "--setup-plan", "--setup-only", "--cache-show"}
 )
 #: pyproject.toml's ``testpaths`` (a test pins it): what pytest runs when its
 #: command names no path.
 _TESTPATHS = ("python/tests",)
-#: Shell words that end a command: what follows is another command.
-_COMMAND_ENDS = frozenset({"|", "||", "&&", ";", "&", "|&"})
+#: bash's operators between words, longest first: what ends a command, and the
+#: redirects.
+_OPERATOR = re.compile(r"&>>|<<<|&>|>>|<<|<>|<&|>&|>\||&&|\|\||\|&|[;&|<>]")
+#: Commands that print their arguments: a pytest command after one is not run.
+_PRINTS = frozenset({"echo", "printf"})
 
 #: pytest's default ``python_files`` (pyproject.toml sets none; a test pins it).
 _TEST_FILE = re.compile(r"^python/tests/(?:.+/)?(?:test_[^/]*|[^/]*_test)\.py$")
@@ -106,24 +116,26 @@ _TEST_FILE = re.compile(r"^python/tests/(?:.+/)?(?:test_[^/]*|[^/]*_test)\.py$")
 #: uses one is not evaluated: a ``?`` read as bash reads it can say a workflow
 #: runs on a change it does not run on.
 _FILTER_UNREAD = re.compile(r"[?+\[\]]")
+#: A ``[...]`` class of a shell glob. A ``]`` right after the ``[`` (or after the
+#: ``!`` or ``^`` that negates it) is one of its characters.
+_CLASS = re.compile(r"\[[!^]?\]?[^]/]*\]")
 
-#: A ``${{ ... }}`` expression, swapped for one word before the shell split.
+#: A ``${{ ... }}`` expression.
 _EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
-#: A word in quotes that holds a glob character, which the shell leaves as is:
-#: a whole word, or an option's argument after ``=`` (``--ignore='x*.py'``).
-#: A shell expansion (``"${files[@]}"``) is no glob: it is left to be read as one.
-_QUOTED_GLOB = re.compile(r"""(?<![^\s=])(['"])([^'"\s$]*[*?[][^'"\s$]*)\1(?!\S)""")
+#: A glob character or brace in quotes or after a backslash is one bash leaves as
+#: it is. Such a character is held as a stand-in, so that ``_GLOB`` and ``_BRACES``
+#: find only those bash expands; :func:`_literal` gives back the word pytest receives.
+_GLOB = re.compile(r"[*?[]")
+_BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
+_STAND_INS = "\ue000\ue001\ue002\ue003"
+_HIDE = str.maketrans("*?[{", _STAND_INS)
+_SHOW = str.maketrans(_STAND_INS, "*?[{")
 #: An ``--ignore`` path in ``Workflow.excluded``. pytest leaves it out only where
 #: it finds it walking down a directory it was given, as with ``--ignore-glob``.
 _IGNORE = "ignore:"
 #: A ``--deselect`` argument in ``Workflow.excluded``, as written: pytest leaves
-#: out each test whose node id starts with it, wherever the test came from. An
-#: entry with no mark is a ``--deselect`` glob the shell expands first.
+#: out each test whose node id starts with it, wherever the test came from.
 _PREFIX = "prefix:"
-#: The mark a quoted glob carries through the shell split, so that an option's
-#: argument keeps it and a test path does not. Its text follows in hex, so that
-#: no character of it (``#``, ``;``, ``|``) is read as shell syntax.
-_QUOTED = "@@quoted:"
 #: An ``--ignore-glob`` pattern in ``Workflow.excluded``: pytest matches it with
 #: fnmatch, whose ``*`` and ``?`` cross directories and whose ``[...]`` is a class.
 _FNMATCH = "fnmatch:"
@@ -133,14 +145,16 @@ _INPUT = re.compile(r"^(?:github\.event\.)?inputs\.[\w-]+$")
 
 def glob_re(pattern: str) -> re.Pattern[str]:
     """A path glob: ``*`` and ``?`` stay within one directory, ``**`` crosses
-    directories, as GitHub reads ``*`` and ``**`` in a paths filter. A pytest
-    argument reaches it with ``**`` already read as ``*``, as bash without
-    globstar reads it. GitHub's other filter characters are not read here (see
+    directories, as GitHub reads ``*`` and ``**`` in a paths filter: ``**/``
+    where a path part starts is any number of directories, none included. A
+    pytest argument reaches it with ``**`` already read as ``*``, as bash
+    without globstar reads it. ``[...]`` is bash's class. GitHub's other filter
+    characters, its own ``[...]`` among them, are not read here (see
     :data:`_FILTER_UNREAD`)."""
     out = []
     i = 0
     while i < len(pattern):
-        if pattern.startswith("**/", i):
+        if pattern.startswith("**/", i) and (i == 0 or pattern[i - 1] == "/"):
             out.append("(?:.*/)?")
             i += 3
         elif pattern.startswith("**", i):
@@ -152,6 +166,15 @@ def glob_re(pattern: str) -> re.Pattern[str]:
         elif pattern[i] == "?":
             out.append("[^/]")
             i += 1
+        elif cls := _CLASS.match(pattern, i):
+            # Asked of fnmatch character by character, so that a range bash
+            # takes for empty (``[9-1]``) is empty here too, not an error.
+            one = cls[0].replace("[^", "[!", 1)
+            held = [
+                c for c in map(chr, range(32, 127)) if c != "/" and fnmatch.fnmatchcase(c, one)
+            ]
+            out.append(f"[{re.escape(''.join(held))}]" if held else r"(?!)")
+            i = cls.end()
         else:
             out.append(re.escape(pattern[i]))
             i += 1
@@ -240,9 +263,9 @@ def _named_dirs(path: str, selector: str) -> list[str]:
 
 
 def _may_reach_suite(path: str) -> bool:
-    """``path``, a test path or an ``--ignore`` argument, is python, python/tests
-    or under it, or is a shell glob whose first two parts can expand to them
-    (``pyth*``, ``python/te*/sub``, ``*/tests``)."""
+    """``path``, a test path, is python, python/tests or under it, or is a shell
+    glob whose first two parts can expand to them (``pyth*``, ``python/te*/sub``,
+    ``*/tests``)."""
     if path.startswith("python/tests"):
         return True
     parts = zip(("python", "tests"), path.split("/"), strict=False)
@@ -250,15 +273,9 @@ def _may_reach_suite(path: str) -> bool:
 
 
 def _deselects(path: str, entry: str) -> bool:
-    """``entry``, a ``--deselect`` entry of ``Workflow.excluded``, leaves ``path`` out."""
-    if entry.startswith(_PREFIX):
-        # Every node id of the file starts with ``path::``.
-        return (path + "::").startswith(entry[len(_PREFIX) :])
-    if entry.startswith((_FNMATCH, _IGNORE)):
-        return False
-    # A glob the shell expands: each word it expands to is a prefix of the node
-    # ids, so a file, a directory, or a sibling that shares the prefix.
-    return any(matches(path[:k], entry) for k in range(1, len(path) + 1))
+    """``entry``, of ``Workflow.excluded``, is a ``--deselect`` that leaves ``path`` out."""
+    # Every node id of the file starts with ``path::``.
+    return entry.startswith(_PREFIX) and (path + "::").startswith(entry[len(_PREFIX) :])
 
 
 def _ignores(path: str, root: str, entry: str) -> bool:
@@ -271,14 +288,9 @@ def _ignores(path: str, root: str, entry: str) -> bool:
     below = 0 if root == "." else len(root.split("/"))
     tops = ["/".join(parts[:k]) for k in range(below + 1, len(parts) + 1)]
     if entry.startswith(_FNMATCH):
-        glob = entry[len(_FNMATCH) :]
-        return any(fnmatch.fnmatchcase(top, glob) for top in tops)
-    if entry.startswith(_IGNORE):
-        ignored = entry[len(_IGNORE) :]
-        if ignored.endswith("/**"):
-            return ignored[:-3] in tops
-        return any(matches(top, ignored) for top in tops)
-    return False
+        pattern = entry[len(_FNMATCH) :]
+        return any(fnmatch.fnmatchcase(top, pattern) for top in tops)
+    return entry.startswith(_IGNORE) and entry[len(_IGNORE) :] in tops
 
 
 def _strip_comments(text: str) -> str:
@@ -287,9 +299,31 @@ def _strip_comments(text: str) -> str:
     return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
 
 
+def _unfold(lines: list[str]) -> list[str]:
+    """Each folded block (``run: >``) as YAML folds it: its lines joined with
+    spaces, and a blank one a line's end."""
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        out.append(lines[i])
+        i += 1
+        head = re.match(r"(\s*(?:-\s+)?)run:\s*>[-+\d]*\s*(?:#.*)?$", out[-1])
+        if not head:
+            continue
+        folded: list[list[str]] = [[]]
+        while i < len(lines) and re.match(rf"\s{{{len(head[1]) + 1}}}|\s*$", lines[i]):
+            if lines[i].strip():
+                folded[-1].append(lines[i].strip())
+            else:
+                folded.append([])
+            i += 1
+        out += [" ".join(part) for part in folded]
+    return out
+
+
 def pytest_commands(text: str) -> list[str]:
-    """Each pytest command in a workflow, continuation lines joined."""
-    lines = _strip_comments(text).splitlines()
+    """Each line of a workflow that holds a pytest command, continuation lines joined."""
+    lines = _unfold(_strip_comments(text).splitlines())
     out: list[str] = []
     for i, line in enumerate(lines):
         # ``python -m pytest``, or ``pytest`` as the line's first word: not a
@@ -311,168 +345,244 @@ def dispatch_env(text: str) -> set[str]:
 
 def _selector(path: str) -> str:
     """A path argument as a glob over file paths: a file or glob as written, a
-    directory as everything under it."""
-    path = path.rstrip("/")
-    if path.endswith(".py") or any(c in path for c in "*?["):
+    directory, or a glob's directories (``su?/``), as everything under it."""
+    if path.endswith("/"):
+        return f"{path}**"
+    if path.endswith(".py") or _GLOB.search(path):
         return path
     return f"{path}/**"
 
 
-def read_command(command: str, wf: Workflow, empty: Iterable[str] = ()) -> None:
-    """Add one pytest command's selectors, exclusions and unknowns to ``wf``,
-    and the command, read on its own, to ``wf.commands``.
+class _Operator(str):
+    """A word of a shell line that is one of bash's operators. A ``";"`` in
+    quotes is a word like any other."""
+
+
+def _literal(word: str) -> str:
+    """``word`` as pytest receives it where bash expands nothing in it."""
+    return word.translate(_SHOW)
+
+
+def _shell_words(line: str) -> list[str]:
+    """``line`` split into words and operators as bash splits it, quotes read
+    and a comment dropped. Raises ``ValueError`` on an unclosed quote."""
+    out: list[str] = []
+    word: str | None = None  # the word being read: None between words
+    quote = ""
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if expr := _EXPR.match(line, i):
+            # GitHub puts its value in before bash reads the line. A dispatch
+            # input has none on a pull request; any other is kept as written,
+            # for its ``$`` to be seen.
+            i = expr.end()
+            if not _INPUT.match(expr[1]):
+                word = (word or "") + expr[0]
+            continue
+        i += 1
+        if quote:
+            if c == quote:
+                quote = ""
+            elif quote == '"' and c == "\\" and i < len(line) and line[i] in '"\\$`':
+                word = (word or "") + line[i]
+                i += 1
+            else:
+                word = (word or "") + c.translate(_HIDE)
+        elif c in "'\"":
+            quote, word = c, word or ""
+        elif c == "\\" and i < len(line):
+            word = (word or "") + line[i].translate(_HIDE)
+            i += 1
+        elif c == "#" and word is None:
+            break  # a # starts a comment only where a word would start
+        elif (op := _OPERATOR.match(line, i - 1)) or c.isspace():
+            # The digit joined to a redirect (``2>&1``) is its file descriptor.
+            if word is not None and not (op and c in "<>" and word.isdigit()):
+                out.append(word)
+            word = None
+            if op:
+                out.append(_Operator(op[0]))
+                i = op.end()
+        else:
+            word = (word or "") + c
+    if quote:
+        raise ValueError("No closing quotation")
+    return out if word is None else [*out, word]
+
+
+def _commands(words: list[str]) -> list[list[str]]:
+    """The commands on a shell line, redirects dropped. One after a pytest
+    command and ``||``, with the rest of its pipeline, runs only where pytest
+    fails: on a check that passes it ran nothing, so it is left out."""
+    out: list[list[str]] = [[]]
+    fallback = False
+    it = iter(words)
+    for word in it:
+        if not isinstance(word, _Operator):
+            if not fallback:
+                out[-1].append(word)
+        elif "<" in word or ">" in word:
+            next(it, None)
+        else:
+            if word not in ("|", "|&"):
+                fallback = word == "||" and any(_pytest_args(c) is not None for c in out)
+            out.append([])
+    return out
+
+
+def _pytest_args(command: list[str]) -> list[str] | None:
+    """What ``command`` passes to pytest, or None where it runs no pytest:
+    ``pip install pytest`` and ``echo python -m pytest`` do not."""
+    if not command or command[0] in _PRINTS:
+        return None
+    if command[0] == "pytest" or command[0].endswith("/pytest"):
+        return command[1:]
+    for i in range(2, len(command) + 1):
+        if command[i - 2 : i] == ["-m", "pytest"]:
+            return command[i:]
+    return None
+
+
+def _braces(word: str) -> list[str]:
+    """The words bash makes of a brace list: ``test_{a,b}.py`` is two."""
+    m = None if "$" in word else _BRACES.search(word)
+    if not m:
+        return [word]
+    made = (word[: m.start()] + part + word[m.end() :] for part in m[1].split(","))
+    return [w for one in made for w in _braces(one)]
+
+
+def _expand(word: str, tree: Path) -> list[str]:
+    """What bash makes of ``word`` in the directory ``tree``: the paths a glob
+    matches there, in order, or the word as it is where it matches none."""
+    if "$" in word or not _GLOB.search(word):
+        return [word]
+    # glob.glob negates a class with ``!`` only, and takes ``[*]`` for a plain ``*``.
+    pattern = word.replace("[^", "[!")
+    pattern = re.sub(f"[{_STAND_INS}]", lambda m: f"[{_literal(m[0])}]", pattern)
+    return sorted(p.translate(_HIDE) for p in glob.glob(pattern, root_dir=tree)) or [word]
+
+
+def read_command(
+    command: str, wf: Workflow, empty: Iterable[str] = (), tree: Path = REPO_ROOT
+) -> None:
+    """Add the selectors, exclusions and unknowns of each pytest command on the
+    line ``command`` to ``wf``, and each command, read on its own, to
+    ``wf.commands``.
 
     ``empty`` names the shell variables that are empty on a pull request.
+    ``tree`` is the checkout the command runs in: bash expands a glob there.
     ``python/tests`` is the whole suite; a node id selects its file.
     """
-    one = Workflow(wf.name)
-    _read_command(command, one, empty)
-    wf.commands.append(one)
-    for pooled in ("selectors", "node_ids", "above", "excluded", "unreadable"):
-        getattr(wf, pooled).extend(getattr(one, pooled))
-    wf.whole = wf.whole or one.whole
-    wf.keep_duplicates = wf.keep_duplicates or one.keep_duplicates
-
-
-def _read_command(command: str, wf: Workflow, empty: Iterable[str]) -> None:
-    empty = set(empty)
-
-    def word(m: re.Match[str]) -> str:
-        return " @@input@@ " if _INPUT.match(m[1]) else f"@@expr:{m[1].replace(' ', '')}@@"
-
-    # A glob in quotes reaches pytest as written, and pytest does not expand
-    # it: as a test path it names no file (pytest stops on the path it cannot
-    # find). As an option's argument (``--ignore-glob 'x*.py'``) it is the
-    # pattern pytest itself matches, so it is marked here, not dropped. After
-    # an ``=`` the mark stays joined to its option.
-    def mark(m: re.Match[str]) -> str:
-        joined = m.start() > 0 and m.string[m.start() - 1] == "="
-        return f"{'' if joined else ' '}{_QUOTED}{m[2].encode().hex()}@@ "
-
-    command = _QUOTED_GLOB.sub(mark, command)
-
-    def literal(tok: str) -> str:
-        """A word as pytest receives it: a marked word's own text."""
-        if not tok.startswith(_QUOTED):
-            return tok
-        try:
-            return bytes.fromhex(tok[len(_QUOTED) : -2]).decode()
-        except ValueError:  # the mark's own text, written in a command
-            return tok
-
-    lex = shlex.shlex(_EXPR.sub(word, command), posix=True, punctuation_chars=";&|<>")
-    lex.whitespace_split = True
+    # The line as the shell gets it, without YAML's ``- run:``.
+    line = re.sub(r"^\s*(?:-\s+)?(?:run:\s+)?", "", command)
     try:
-        tokens = list(lex)
+        commands = [_pytest_args(c) for c in _commands(_shell_words(line))]
     except ValueError as e:  # an unclosed quote
         wf.unreadable.append(f"it does not split as shell words ({e})")
         return
-    start = next((i for i, t in enumerate(tokens) if t == "pytest" or t.endswith("/pytest")), None)
-    if start is None:
-        return
-    words = tokens[start + 1 :]
-    # A redirect's file descriptor (``2>&1`` splits as 2, >&, 1) is no argument.
-    redirects = {">", ">>", ">&", "<"}
-    words = [
-        w
-        for i, w in enumerate(words)
-        if not (w.isdigit() and i + 1 < len(words) and words[i + 1] in redirects)
-    ]
-    it = iter(words)
+    for args in commands:
+        one = Workflow(wf.name)
+        words = deque(w for arg in args or () for w in _braces(arg))
+        if args is None or not _read_args(words, one, set(empty), tree):
+            continue
+        wf.commands.append(one)
+        for pooled in ("selectors", "node_ids", "above", "excluded", "unreadable"):
+            getattr(wf, pooled).extend(getattr(one, pooled))
+        wf.whole = wf.whole or one.whole
+        wf.keep_duplicates = wf.keep_duplicates or one.keep_duplicates
+
+
+def _read_args(args: deque[str], wf: Workflow, empty: set[str], tree: Path) -> bool:
+    """Read one pytest command's arguments into ``wf``. False where it runs no test."""
+
+    def take() -> str:
+        """The next word, as an option's argument. bash expands a glob there
+        like any other: its first match is the argument, and the others are
+        words after it, which pytest reads as test paths."""
+        if not args:
+            return ""
+        first, *rest = _expand(args.popleft(), tree)
+        args.extendleft(reversed(rest))
+        return _literal(first)
+
     # Whether the command names a path, or something that may be one; with
     # none, pytest runs testpaths. An empty input or variable names none.
     named = False
-    runs_none = False
-    for tok in it:
-        if tok in _COMMAND_ENDS:
-            break
-        whole_quoted = tok.startswith(_QUOTED) and literal(tok).startswith("-")
-        if whole_quoted:
-            tok = literal(tok)  # a whole option in quotes (``"--ignore-glob=x*.py"``)
-        if tok in {">", ">>", ">&", "<"}:
-            next(it, None)
-            continue
-        if tok == "@@input@@" or tok.lstrip("$").strip("{}") in empty:
+    while args:
+        tok = args.popleft()
+        if _literal(tok).lstrip("$").strip("{}") in empty:
             continue
         opt, eq, val = tok.partition("=")
+        if opt in _RUNS_NONE:
+            return False
         if opt in _EXCLUDING:
-            raw = val if eq else next(it, "")
-            arg = literal(raw)
-            if "$" in arg or "@@expr" in arg:
+            arg = _literal(val) if eq else take()
+            if "$" in arg:
                 wf.unreadable.append(f"`{opt} {arg}` is not read")
             elif opt == "--ignore-glob":
                 # Whatever it starts with: ``*/tests/test_h*.py`` matches too.
                 # pytest makes it absolute first, which drops ``./``, ``//``
                 # and a trailing ``/``.
                 wf.excluded.append(_FNMATCH + posixpath.normpath(arg))
-            elif raw.startswith(_QUOTED) or whole_quoted or (eq and re.search(r"[*?[]", arg)):
-                # --ignore and --deselect take a path or a node id as written:
-                # a glob the shell leaves alone (in quotes, or after ``=``)
-                # names none, and leaves nothing out.
+            elif "::" in arg.rstrip(":") or _GLOB.search(arg):
+                # A node id deselects one test, not the file. Both options take
+                # a path as written: a glob the shell left alone (in quotes,
+                # after ``=``, or with no match) names none, and leaves nothing
+                # out.
                 pass
             elif opt == "--ignore":
                 # Made absolute by pytest as well (``./python/tests/x.py``).
-                path = posixpath.normpath(arg)
-                if _may_reach_suite(path):
-                    wf.excluded.append(_IGNORE + _selector(path))
-            elif "::" in arg.rstrip(":"):
-                pass  # a node id deselects one test, not the file
-            elif re.search(r"[*?[]", arg):
-                # After a space the shell expands it, and the first match is
-                # the argument: each match is read as left out.
-                wf.excluded.append(_selector(arg))
+                wf.excluded.append(_IGNORE + posixpath.normpath(arg))
             else:
                 # A prefix of the node ids as written, whatever it starts with.
                 wf.excluded.append(_PREFIX + arg)
             continue
-        if opt in _NARROWING:
-            if not eq:
-                next(it, None)
-            wf.unreadable.append(f"it narrows the run with `{opt}`, which is not evaluated")
-            continue
         if opt in _TAKES_ARG:
             if not eq:
-                next(it, None)
+                take()
             continue
         if tok == "--keep-duplicates":
             wf.keep_duplicates = True
             continue
-        if tok in _RUNS_NONE:
-            runs_none = True
+        if re.match(r"-[^-]", tok):
+            # One-letter options may be joined (``-xq``), the last one's
+            # argument as well (``-xkfoo``).
+            at = next((i for i, c in enumerate(tok) if c in _SHORT_TAKES_ARG), len(tok))
+            if set("hV") & set(tok[:at]):
+                return False
+            if at == len(tok) - 1:
+                take()
+            if tok[at : at + 1] in ("k", "m"):
+                wf.unreadable.append(
+                    f"it narrows the run with `-{tok[at]}`, which is not evaluated"
+                )
             continue
         if tok.startswith("-"):
             continue
         named = True
-        if tok.startswith(_QUOTED):
-            # A quoted node id whose test id holds the glob character
-            # (``'f.py::test[a-1]'``) selects its file; a quoted glob path
-            # names none.
-            file, sep, _ = literal(tok).partition("::")
-            # Made absolute by pytest, as an unquoted path is (below).
-            file = posixpath.normpath(file) if file else file
-            if sep and file.startswith("python/tests") and not re.search(r"[*?[]", file):
-                wf.node_ids.append(file)
+        if "$" in tok:
+            wf.unreadable.append(f"it passes `{_literal(tok)}`, which is not read")
             continue
-        if "$" in tok or "@@expr" in tok:
-            shown = tok.replace("@@expr:", "${{ ").replace("@@", " }}")
-            wf.unreadable.append(f"it passes `{shown}`, which is not read")
-            continue
+        file, node, _ = tok.partition("::")
         # Made absolute by pytest, so ``./python/tests`` and ``python//tests`` are
         # python/tests, and ``.`` or ``python`` is a directory above it.
-        path = posixpath.normpath(tok.split("::", 1)[0])
+        path = posixpath.normpath(file)
         if path in (".", "python"):
             wf.whole = True
             wf.above.append(path)
             continue
         # A shell glob may expand to python, python/tests or a directory under
         # it (``pyth*``, ``python/te*``, ``*/tests/sub``): each such directory
-        # is one named, and is walked.
-        if not _may_reach_suite(path):
+        # is one named, and is walked. A glob character bash leaves alone is in
+        # no file's name, so pytest stops on the path it cannot find.
+        if not _may_reach_suite(path) or path != _literal(path):
             continue
-        globbed = re.search(r"[*?[]", path) is not None
+        globbed = _GLOB.search(path) is not None
         if path == "python/tests":
             wf.whole = True
-        elif "::" in tok:
+        elif node:
             # A node id's file; as a glob it matches no file, so names none.
             if not globbed:
                 wf.node_ids.append(path)
@@ -484,9 +594,11 @@ def _read_command(command: str, wf: Workflow, empty: Iterable[str]) -> None:
             wf.above.append("python")
         else:
             # The shell's glob, not GitHub's: without globstar, bash reads ``**``
-            # as ``*``, which stays within one directory.
-            wf.selectors.append(_selector(re.sub(r"\*\*+", "*", path)))
-    if not named and not runs_none:
+            # as ``*``, which stays within one directory. One that ends in ``/``
+            # matches directories only.
+            only_dirs = "/" if globbed and file.endswith("/") else ""
+            wf.selectors.append(_selector(re.sub(r"\*\*+", "*", path) + only_dirs))
+    if not named:
         # ``pytest -x`` alone runs testpaths, from the repository's root
         # (where a step runs unless it says otherwise).
         for path in _TESTPATHS:
@@ -494,17 +606,34 @@ def _read_command(command: str, wf: Workflow, empty: Iterable[str]) -> None:
                 wf.whole = True
             else:
                 wf.selectors.append(_selector(path))
+    return True
 
 
 # --- does a workflow run on this pull request -------------------------------
 
 
+#: The key :func:`pull_request_trigger` gives a trigger it does not read.
+_UNREAD = "{...}"
+
+
+def _uncommented(line: str) -> str:
+    """``line`` less a trailing comment."""
+    return re.sub(r"(?:^|\s)#.*", "", line).strip()
+
+
+def _value(line: str) -> str:
+    """What follows the key on ``line``, less an anchor and a trailing comment."""
+    return re.sub(r"^&[\w-]+\s*", "", _uncommented(line.split(":", 1)[1]))
+
+
 def _block(lines: list[str], i: int) -> list[str]:
-    """The lines nested under ``lines[i]``."""
+    """The lines nested under the key ``lines[i]``. YAML lets a list's items
+    stand in the same column as their key."""
     indent = len(lines[i]) - len(lines[i].lstrip())
     out = []
     for nxt in lines[i + 1 :]:
-        if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
+        item = re.match(r"\s*-\s", nxt) is not None
+        if nxt.strip() and len(nxt) - len(nxt.lstrip()) < indent + (not item):
             break
         out.append(nxt)
     return out
@@ -513,16 +642,16 @@ def _block(lines: list[str], i: int) -> list[str]:
 def _items(lines: list[str], i: int, every: list[str]) -> list[str]:
     """The list under key ``lines[i]``: block items, a flow list, or an alias
     to a list anchored anywhere in ``every``."""
-    rest = lines[i].split(":", 1)[1].strip()
+    rest = _value(lines[i])
     alias = re.fullmatch(r"\*([\w-]+)", rest)
     if alias:
         for j, ln in enumerate(every):
-            if re.match(rf"^\s*[\w-]+:\s*&{re.escape(alias[1])}\s*$", ln):
+            if re.match(rf"^\s*[\w-]+:\s*&{re.escape(alias[1])}(?:\s|$)", ln):
                 return _items(every, j, every)
         return []
-    rest = re.sub(r"^&[\w-]+\s*", "", rest)
-    if rest.startswith("["):
-        return [s.strip().strip("\"'") for s in rest.strip("[]").split(",") if s.strip()]
+    if rest.startswith("["):  # on one line, or closed on a later one
+        rest = " ".join([rest, *map(_uncommented, _block(lines, i))])
+        return [s.strip().strip("\"'") for s in rest.strip("[] ").split(",") if s.strip()]
     out = []
     for ln in _block(lines, i):
         m = re.match(r"""^\s*-\s*["']?([^"'#]+?)["']?\s*(?:#.*)?$""", ln)
@@ -534,23 +663,32 @@ def _items(lines: list[str], i: int, every: list[str]) -> list[str]:
 def pull_request_trigger(text: str) -> dict[str, list[str]] | None:
     """``None`` when the workflow has no ``pull_request`` trigger, else its
     filters by key (``paths``, ``paths-ignore``, ``branches``, ``types`` ...),
-    empty when it fires on every pull request."""
+    empty when it fires on every pull request. One written as a flow mapping
+    (``{paths: [...]}``) or an alias is not read: its one key is ``_UNREAD``."""
     lines = _strip_comments(text).splitlines()
     on = next((i for i, ln in enumerate(lines) if re.match(r"^[\"']?on[\"']?:", ln)), None)
     if on is None:
         return None
-    inline = lines[on].split(":", 1)[1].strip()
-    if inline:
-        return {} if re.search(r"\bpull_request\b(?!_)", inline) else None
+    inline = _value(lines[on])
     block = _block(lines, on)
+    if inline.startswith("{"):
+        flow = " ".join([inline, *block])
+        return {_UNREAD: []} if re.search(r"\bpull_request\b(?!_)", flow) else None
+    first = next((ln.lstrip() for ln in block if ln.strip()), "")
+    if inline.startswith("[") or first.startswith("- "):
+        return {} if "pull_request" in _items(lines, on, lines) else None
+    if inline:
+        return {} if inline.strip("\"'") == "pull_request" else None
     for j, ln in enumerate(block):
         if not re.match(r"^\s+pull_request:", ln):
             continue
+        if _value(ln).replace(" ", "") not in ("", "{}", "null", "~"):
+            return {_UNREAD: []}
         depth = len(ln) - len(ln.lstrip())
         sub = _block(block, j)
         filters = {}
         for k, s in enumerate(sub):
-            key = re.match(r"^\s*([\w-]+):", s)
+            key = re.match(r"^\s*[\"']?([\w-]+)[\"']?:", s)
             if key and len(s) - len(s.lstrip()) > depth:
                 filters[key[1]] = _items(sub, k, lines)
         return filters
@@ -563,6 +701,13 @@ def fires_on(text: str, changed: list[str]) -> tuple[bool | None, str]:
     trig = pull_request_trigger(text)
     if trig is None:
         return False, "it has no pull_request trigger"
+    if _UNREAD in trig:
+        return None, "its pull_request trigger is a flow mapping or an alias, which is not read"
+    if "paths" in trig and "paths-ignore" in trig:
+        return (
+            False,
+            "its pull_request trigger has both paths and paths-ignore, which GitHub refuses",
+        )
     if "branches" in trig or "branches-ignore" in trig:
         return None, "its pull_request trigger has a branches filter, which is not read"
     if "types" in trig and "synchronize" not in trig["types"]:

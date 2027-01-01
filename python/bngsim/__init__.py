@@ -161,6 +161,14 @@ try:
 except (ImportError, AttributeError):
     HAS_LAPACK_DENSE = False
 
+# Whether the C++ extension counts the steps CVODE takes where t + h == t, and
+# so can warn of them (RoundoffStepWarning; issue #1929). False in a build
+# against a system SUNDIALS, which installs no header to read the count through.
+try:
+    from bngsim._bngsim_core import COUNTS_ROUNDOFF_STEPS as _COUNTS_ROUNDOFF_STEPS
+except (ImportError, AttributeError):
+    _COUNTS_ROUNDOFF_STEPS = False
+
 # True when the vendored MIR micro-JIT codegen backend is compiled in
 # (BNGSIM_ENABLE_MIR=ON, GH #78), as in every published wheel (issue #1852):
 # codegen falls back to it where no C toolchain can build, and
@@ -657,7 +665,7 @@ def capabilities() -> dict[str, Any]:
         ``libsbml``, ``antimony``, ``vivarium``, ``pysb``, ``bngl``,
         ``sbml_import``, ``sbml_ssa``, ``sbml_psa``, ``antimony_import``, ``codegen``,
         ``output_sensitivities``, ``effective_ic_sensitivity``,
-        ``klu_ordering``, ``event_sensitivities``,
+        ``klu_ordering``, ``roundoff_steps``, ``event_sensitivities``,
         ``cross_compartment_sensitivities``, ``per_species_atol``,
         ``tracking_atol``.
         ``"missing"`` is empty when every feature is available.
@@ -690,6 +698,12 @@ def capabilities() -> dict[str, Any]:
         so large/sparse models factorize the full N×N Jacobian at O(N³) — use
         this to detect a dense-only install before a slow genome-scale run
         (GH #209).
+
+        ``roundoff_steps`` reports whether an ODE run counts the steps its
+        solver took without moving its clock, and warns
+        :class:`RoundoffStepWarning` of them (issue #1929). ``False`` in a build
+        against a system SUNDIALS, where ``solver_stats["n_roundoff_steps"]``
+        is 0 whatever the run did.
 
         ``lapack_dense`` reports whether a BLAS/LAPACK backend was linked for
         the optional optimized dense factor (GH #84). Unlike ``klu`` this one
@@ -783,6 +797,7 @@ def capabilities() -> dict[str, Any]:
         # Simulator(klu_ordering=) picks KLU's ordering for one Simulator
         # (issue #2306): there is a KLU to order, and a core that takes it.
         "klu_ordering": HAS_KLU and _klu_ordering_available(),
+        "roundoff_steps": _COUNTS_ROUNDOFF_STEPS,
         # Behaviour keys (GH #431): what this build computes, not what it
         # exposes. Each probe is documented at its definition above.
         "event_sensitivities": _event_sensitivities_available(),
@@ -830,6 +845,15 @@ def capabilities() -> dict[str, Any]:
             "-DCMAKE_PREFIX_PATH if it lives on a non-standard prefix. "
             "The manylinux and Windows wheels are intentionally built without "
             "one."
+        )
+    if not _COUNTS_ROUNDOFF_STEPS:
+        missing["roundoff_steps"] = (
+            "this install was built against a system SUNDIALS, which has no "
+            "header to count the steps too small to move the ODE solver's clock "
+            "through: a run that takes them gives no RoundoffStepWarning, and "
+            "solver_stats['n_roundoff_steps'] reads 0. Every published wheel "
+            "counts them; a source build does with its default, "
+            "-DBNGSIM_USE_SYSTEM_SUNDIALS=OFF."
         )
     if not HAS_MIR:
         # The one compiled backend that had no entry here at all, so a caller

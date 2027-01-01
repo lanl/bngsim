@@ -5,7 +5,7 @@ ports_schema / next_update / calculate_timestep, construction from a model or a
 pre-built kernel, and the headline parity invariant — driving a model through a
 Vivarium ``Engine`` reproduces the same model advanced step-wise through the
 bare :class:`bngsim.ReactionKernel` (a single-process composite is just the
-kernel, so they must agree exactly).
+kernel, so they must agree, to the rounding of the store's deltas).
 
 Skipped entirely when vivarium-core is not installed.
 """
@@ -141,7 +141,9 @@ class TestHooks:
 
 class TestEngineParity:
     """A single bngsim process in a composite is just the kernel — the Engine
-    trajectory must match a bare ReactionKernel advance loop exactly."""
+    trajectory must match a bare ReactionKernel advance loop. Only to rounding:
+    the store holds ``old + (new - old)``, which can miss ``new`` by its last bit,
+    and each step starts from the store."""
 
     def test_engine_matches_kernel_loop(self):
         dt, T, n = 2.0, 20.0, 5
@@ -153,7 +155,7 @@ class TestEngineParity:
         for _ in range(int(round(T / dt))):
             kernel.advance(dt)
 
-        np.testing.assert_array_equal(viv_final, kernel.get_state())
+        np.testing.assert_allclose(viv_final, kernel.get_state(), rtol=1e-13)
 
     def test_engine_observables_match_kernel(self):
         dt, T, n = 2.0, 20.0, 5

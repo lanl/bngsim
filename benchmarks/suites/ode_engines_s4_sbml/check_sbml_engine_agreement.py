@@ -32,8 +32,9 @@ figure's own output grid (issue #1250). The two questions need it:
 
 A comparison is a relative error, ``|a - r| / max(|a|, |r|)``, over the values above
 a floor tied to what the run resolves: ``RESOLVED`` times the reference's absolute
-tolerance for the verdict, and the timed run's own absolute tolerance for its
-accuracy (below it a solver controls only the absolute error). It never passes for
+tolerance for the verdict, which puts a hundred times that tolerance within
+``AGREE_TOL`` of every value compared, and the timed run's own absolute tolerance for
+its accuracy (below it a solver controls only the absolute error). It never passes for
 want of a comparison: a value that is not finite is a disagreement, and species
 that cannot be matched one to one (one the reference has and the engine does not,
 or the other way round), or no value above the floor, leave agreement not
@@ -98,14 +99,20 @@ MODELS = [
 REF_RTOL, REF_ATOL = 1e-12, 1e-15
 # An engine at the reference tolerances further than this from the reference
 # computes a different trajectory: the timing row compares different solves. The
-# rr_parity oracle's tolerance (ode_jobs.json, `oracle.tol`). Converged, the S4
-# engines agree to 4e-6 or better over their trajectories.
+# rr_parity oracle's tolerance (ode_jobs.json, `oracle.tol`). Converged, bngsim
+# and libRoadRunner agree to 5e-6 or better on five of the S4 models and to 6e-5
+# on Koo2013, at one steep instant where libRoadRunner itself moves by 5e-5 at a
+# tenth of these tolerances.
 AGREE_TOL = 1e-4
-# For the verdict, a value is compared where the reference resolves it: above
-# this many times REF_ATOL (1e-12). Below, its relative error measures the
-# tolerance, not the engine. The accuracy at the timing tolerances is read over
-# the values above the timed run's own atol, not this many times it.
-RESOLVED = 1e3
+# For the verdict, a value is compared where the reference resolves it to well
+# inside AGREE_TOL: above this many times REF_ATOL (1e-9). Below, its relative
+# error measures the tolerance, not the engine. Two runs at one absolute tolerance
+# end several times it apart (on Smith2013, bngsim and libRoadRunner are up to 9x
+# REF_ATOL apart on values under 1e-8), so a hundred times it has to fit in the
+# bar. At 1e3 a 2e-15 difference failed bngsim on Smith2013 (issue #1811). The
+# accuracy at the timing tolerances is read over the values above the timed run's
+# own atol, not this many times it.
+RESOLVED = 100 / AGREE_TOL
 
 
 def _sedml_initial_time(sedml_path, output_start, t_end):

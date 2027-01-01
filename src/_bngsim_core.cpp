@@ -6060,6 +6060,13 @@ PYBIND11_MODULE(_bngsim_core, m) {
     m.attr("HAS_LAPACK_DENSE") = false;
 #endif
 
+    // Issue #1929: whether a run counts the steps CVODE takes where t + h == t.
+#ifdef BNGSIM_SUNDIALS_COUNTS_ROUNDOFF_STEPS
+    m.attr("COUNTS_ROUNDOFF_STEPS") = true;
+#else
+    m.attr("COUNTS_ROUNDOFF_STEPS") = false;
+#endif
+
     // Build-provenance stamp (issue #125): the source commit this binary was
     // compiled from, set via the BNGSIM_BUILD_COMMIT_STR compile define. Unlike
     // __version__ (which only moves on a pyproject bump), this moves with every
