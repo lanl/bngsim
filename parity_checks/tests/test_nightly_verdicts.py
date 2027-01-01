@@ -535,7 +535,9 @@ def test_a_replay_over_the_recorded_horizon_after_a_live_pass_is_reported(subcla
     )
     # Between two replays, two live nights, or where the baseline holds the row as
     # a pass or over the other kind of horizon, it is a change and alerts.
-    other = {"partial_horizon": "extended_horizon", "extended_horizon": "partial_horizon"}[subclass]
+    other = {"partial_horizon": "extended_horizon", "extended_horizon": "partial_horizon"}[
+        subclass
+    ]
     passed = night(ARCHIVE, {**REPLAYED, GAP_ROW: rec("PASS")})
     another = night(ARCHIVE, {**REPLAYED, GAP_ROW: {**recorded, "subclass": other}})
     for before, after, baseline in (

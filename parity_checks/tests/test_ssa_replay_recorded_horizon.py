@@ -159,7 +159,9 @@ def test_a_replay_gives_the_recorded_verdict_at_any_speed(tmp_path, screen, reco
     live, _ = screen(xml, recorded_at, record_to=arch)
     # The live run's horizon is the runner's: full under the cap, a tenth or a
     # hundredth of it past the cap.
-    at = {0.06: None, 0.59: None, 0.61: T_END / 10, 1.2: T_END / 10, 12.0: T_END / 100}[recorded_at]
+    at = {0.06: None, 0.59: None, 0.61: T_END / 10, 1.2: T_END / 10, 12.0: T_END / 100}[
+        recorded_at
+    ]
     assert live.get("partial_horizon") == at
     assert live["status"] == ("pass" if at is None else "partial")
     assert live["n_compared"] > 0
