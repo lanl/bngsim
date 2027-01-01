@@ -97,7 +97,8 @@ struct NewtonGuard {
     bool may_be_unsolved = false; // the last residual was above the tolerances, and is in *before*
     N_Vector weights = nullptr;
     bool failed_reading = false; // this solve met a state its equation was not solved at
-    bool no_rates = false;       // ... where the rates themselves could not be read
+    bool no_reading = false;     // ... where the rates or their derivatives could not be read
+    bool no_rates = false;       // ... where the rates could not
 
     // The state being solved for: CVODES' prediction and its work vector.
     N_Vector predicted = nullptr;
@@ -190,6 +191,7 @@ int counted_residual(N_Vector correction, N_Vector out, void *guard) {
             });
     } else if (flag > 0) {
         g.failed_reading = true;
+        g.no_reading = true;
         g.no_rates = true;
         g.unreadable = true;
         // The prediction itself cannot be read. Unless the Jacobian is marked current, CVODES'
@@ -218,6 +220,7 @@ int noted_setup(sunbooleantype jbad, sunbooleantype *jcur, void *guard) {
         // The rates' derivatives cannot be read here. CVODES' solver asks for the setup again as
         // long as the Jacobian is not marked current, without end.
         g.failed_reading = true;
+        g.no_reading = true;
         *jcur = SUNTRUE;
         return flag;
     }
@@ -548,15 +551,18 @@ int mend_below_zero(NewtonGuard &g, N_Vector correction, N_Vector weights, doubl
     return 0;
 }
 
-// Whether a solve that failed on rates that cannot be read has to do with a component running out:
-// one last above 0 that the prediction or the last state read has at 0 or below. ln(1 - A) has none
-// as A comes to 1, and there the failure is CVODES' to count: dropping the order each time let it
-// go on without end.
+// Whether a solve that failed on a reading has to do with a component running out: one last above 0
+// that the prediction or the last state read has at 0 or below or, where the rates could be read,
+// that is predicted to fall, or below its tolerance. A solution that grows past every bound, or
+// ln(1 - A) as A comes to 1, has none, and there the failure is CVODES' to count: rescued, such a
+// run went on in steps that no longer move the time.
 bool runs_out(const NewtonGuard &g) {
-    const double *p = data_of(g.predicted), *y = data_of(g.state);
+    const double *p = data_of(g.predicted), *y = data_of(g.state), *w = data_of(g.weights);
     const double *last_positive = data_of(g.positive);
     for (sunindextype i = 0; i < g.n; ++i)
-        if (last_positive[i] > 0.0 && (p[i] <= 0.0 || y[i] <= 0.0))
+        if (last_positive[i] > 0.0 &&
+            (p[i] <= 0.0 || y[i] <= 0.0 ||
+             (!g.no_rates && (p[i] < last_positive[i] || p[i] * w[i] <= 1.0))))
             return true;
     return false;
 }
@@ -570,6 +576,7 @@ int guarded_solve(SUNNonlinearSolver nls, N_Vector y0, N_Vector correction, N_Ve
     g.may_be_unsolved = false;
     g.failed_reading = false;
     g.no_rates = false;
+    g.no_reading = false;
     g.stale_setups = 0;
     const int flag = g.solve(nls, y0, correction, weights, tol, call_setup, &g);
     if (flag == 0 && g.starved != nullptr)
@@ -580,7 +587,7 @@ int guarded_solve(SUNNonlinearSolver nls, N_Vector y0, N_Vector correction, N_Ve
         return flag;
     if (flag == 0)
         return mend_below_zero(g, correction, weights, static_cast<double>(tol));
-    if (flag < 0 || g.rhs == nullptr || !g.failed_reading || (g.no_rates && !runs_out(g)))
+    if (flag < 0 || g.rhs == nullptr || !g.failed_reading || (g.no_reading && !runs_out(g)))
         return flag;
     const int solved = solve_from_above(g, correction, weights, static_cast<double>(tol));
     return solved != kNoRescue ? solved : flag;
