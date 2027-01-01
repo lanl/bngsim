@@ -122,13 +122,14 @@ _CLASS = re.compile(r"\[[!^]?\]?[^]/]*\]")
 
 #: A ``${{ ... }}`` expression.
 _EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
-#: A glob character in quotes or after a backslash is one bash leaves as it is.
-#: Such a character is held as a stand-in, so that ``_GLOB`` finds only those
-#: bash expands; :func:`_literal` gives back the word pytest receives.
+#: A glob character or brace in quotes or after a backslash is one bash leaves as
+#: it is. Such a character is held as a stand-in, so that ``_GLOB`` and ``_BRACES``
+#: find only those bash expands; :func:`_literal` gives back the word pytest receives.
 _GLOB = re.compile(r"[*?[]")
-_STAND_INS = "\ue000\ue001\ue002"
-_HIDE = str.maketrans("*?[", _STAND_INS)
-_SHOW = str.maketrans(_STAND_INS, "*?[")
+_BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
+_STAND_INS = "\ue000\ue001\ue002\ue003"
+_HIDE = str.maketrans("*?[{", _STAND_INS)
+_SHOW = str.maketrans(_STAND_INS, "*?[{")
 #: An ``--ignore`` path in ``Workflow.excluded``. pytest leaves it out only where
 #: it finds it walking down a directory it was given, as with ``--ignore-glob``.
 _IGNORE = "ignore:"
@@ -298,9 +299,27 @@ def _strip_comments(text: str) -> str:
     return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
 
 
+def _unfold(lines: list[str]) -> list[str]:
+    """Each folded block (``run: >``) as one line: YAML joins its lines with spaces."""
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        out.append(lines[i])
+        i += 1
+        head = re.match(r"(\s*(?:-\s+)?)run:\s*>[-+\d]*\s*(?:#.*)?$", out[-1])
+        if not head:
+            continue
+        folded = []
+        while i < len(lines) and re.match(rf"\s{{{len(head[1]) + 1}}}|\s*$", lines[i]):
+            folded.append(lines[i].strip())
+            i += 1
+        out.append(" ".join(folded))
+    return out
+
+
 def pytest_commands(text: str) -> list[str]:
     """Each line of a workflow that holds a pytest command, continuation lines joined."""
-    lines = _strip_comments(text).splitlines()
+    lines = _unfold(_strip_comments(text).splitlines())
     out: list[str] = []
     for i, line in enumerate(lines):
         # ``python -m pytest``, or ``pytest`` as the line's first word: not a
@@ -389,9 +408,9 @@ def _shell_words(line: str) -> list[str]:
 
 
 def _commands(words: list[str]) -> list[list[str]]:
-    """The commands on a shell line, redirects dropped. One after ``||``, with
-    the rest of its pipeline, runs only where the one before it fails: on a
-    check that passes it ran nothing, so it is left out."""
+    """The commands on a shell line, redirects dropped. One after a pytest
+    command and ``||``, with the rest of its pipeline, runs only where pytest
+    fails: on a check that passes it ran nothing, so it is left out."""
     out: list[list[str]] = [[]]
     fallback = False
     it = iter(words)
@@ -403,7 +422,7 @@ def _commands(words: list[str]) -> list[list[str]]:
             next(it, None)
         else:
             if word not in ("|", "|&"):
-                fallback = word == "||"
+                fallback = word == "||" and any(_pytest_args(c) is not None for c in out)
             out.append([])
     return out
 
@@ -419,6 +438,15 @@ def _pytest_args(command: list[str]) -> list[str] | None:
         if command[i - 2 : i] == ["-m", "pytest"]:
             return command[i:]
     return None
+
+
+def _braces(word: str) -> list[str]:
+    """The words bash makes of a brace list: ``test_{a,b}.py`` is two."""
+    m = None if "$" in word else _BRACES.search(word)
+    if not m:
+        return [word]
+    made = (word[: m.start()] + part + word[m.end() :] for part in m[1].split(","))
+    return [w for one in made for w in _braces(one)]
 
 
 def _expand(word: str, tree: Path) -> list[str]:
@@ -452,7 +480,8 @@ def read_command(
         return
     for args in commands:
         one = Workflow(wf.name)
-        if args is None or not _read_args(deque(args), one, set(empty), tree):
+        words = deque(w for arg in args or () for w in _braces(arg))
+        if args is None or not _read_args(words, one, set(empty), tree):
             continue
         wf.commands.append(one)
         for pooled in ("selectors", "node_ids", "above", "excluded", "unreadable"):
@@ -479,7 +508,7 @@ def _read_args(args: deque[str], wf: Workflow, empty: set[str], tree: Path) -> b
     named = False
     while args:
         tok = args.popleft()
-        if tok.lstrip("$").strip("{}") in empty:
+        if _literal(tok).lstrip("$").strip("{}") in empty:
             continue
         opt, eq, val = tok.partition("=")
         if opt in _RUNS_NONE:
@@ -583,10 +612,14 @@ def _read_args(args: deque[str], wf: Workflow, empty: set[str], tree: Path) -> b
 _UNREAD = "{...}"
 
 
+def _uncommented(line: str) -> str:
+    """``line`` less a trailing comment."""
+    return re.sub(r"(?:^|\s)#.*", "", line).strip()
+
+
 def _value(line: str) -> str:
     """What follows the key on ``line``, less an anchor and a trailing comment."""
-    rest = re.sub(r"(?:^|\s)#.*", "", line.split(":", 1)[1]).strip()
-    return re.sub(r"^&[\w-]+\s*", "", rest)
+    return re.sub(r"^&[\w-]+\s*", "", _uncommented(line.split(":", 1)[1]))
 
 
 def _block(lines: list[str], i: int) -> list[str]:
@@ -613,7 +646,7 @@ def _items(lines: list[str], i: int, every: list[str]) -> list[str]:
                 return _items(every, j, every)
         return []
     if rest.startswith("["):  # on one line, or closed on a later one
-        rest = " ".join([rest, *(ln.strip() for ln in _block(lines, i))])
+        rest = " ".join([rest, *map(_uncommented, _block(lines, i))])
         return [s.strip().strip("\"'") for s in rest.strip("[] ").split(",") if s.strip()]
     out = []
     for ln in _block(lines, i):

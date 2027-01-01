@@ -356,6 +356,13 @@ jobs: {}
         ),
         ("on:\n- push\n- pull_request\njobs: {}\n", ["anything"], True),
         ("on:\n  - push\njobs: {}\n", ["anything"], False),
+        # A comment in such a list ends at its line.
+        (
+            "on:\n  pull_request:\n    paths-ignore: [\n"
+            "      'docs/**',  # text\n      'a/**'\n    ]\n",
+            ["a/b"],
+            False,
+        ),
         (
             "on:\n  pull_request:\n    paths-ignore: [\n      'docs/**',\n      'a/**'\n    ]\n",
             ["docs/a.md"],
@@ -762,9 +769,9 @@ _SUB = {"sub/test_x", "sub/test_w", "sub/test_h3", "sub/deep/test_d"}
 _PY = "python -m pytest"
 
 
-# What ran is what pytest 9.2.0 ran under bash in that tree, each command run as
-# written. Most of these were misread (#1866, #1885); the others, such as those
-# marked "as before", are beside them as controls.
+# What ran is what pytest 9.2.0 ran under bash in that tree, its test_a holding a
+# test_b[#1], each command run as written. Most of these were misread (#1866,
+# #1885); the others, such as those marked "as before", are beside them as controls.
 @pytest.mark.parametrize(
     "command,ran",
     [
@@ -821,6 +828,14 @@ _PY = "python -m pytest"
         (f"{_PY} {_A} || {_PY} {_H1}", {"test_a"}),
         (f"{_PY} {_A} || echo x | {_PY} {_H1}", {"test_a"}),
         (f"{_PY} {_A} || true && {_PY} {_H1}", {"test_a", "test_h1"}),
+        # Where the command before || is no pytest, it is there to run this one.
+        (f"[ -n '' ] || {_PY} {_A}", {"test_a"}),
+        # A brace list is a word for each, unless quoted.
+        (f"{_PY} python/tests/test_{{a,h1}}.py", {"test_a", "test_h1"}),
+        (f"{_PY} python/tests --ignore python/tests/{{sub,subx}}", _ALL - _SUB),
+        (f"{_PY} python/tests --ignore=python/tests/{{sub,subx}}", _ALL - _SUB - {"subx/test_y"}),
+        (f"{_PY} python/tests --deselect python/tests/test_{{a,h1}}.py", _ALL - {"test_a"}),
+        (f"{_PY} python/tests --deselect 'python/tests/test_{{a,h1}}.py'", _ALL),
         # A command that only says pytest runs none.
         (f"echo pytest && {_PY} {_A}", {"test_a"}),
         (f"echo {_PY} {_A}", set()),
@@ -868,6 +883,21 @@ def test_a_class_bash_takes_for_empty_matches_nothing_and_raises_nothing():
         assert not ntc.matches("python/tests/test_5.py", f"python/tests/{odd}"), odd
     assert ntc.matches("a]b", "a[]]b") and ntc.matches("a]b", "a[!x]b")
     assert not ntc.matches("a/b", "a[!x]b")
+
+
+@pytest.mark.parametrize(
+    "head", ["- run: >", "- run: >-", "- name: x\n        run: >  # one line"]
+)
+def test_a_folded_block_is_one_line(tmp_path, head):
+    # YAML joins its lines, so the path is the command's, which is not bare pytest.
+    (tmp_path / "w.yml").write_text(
+        f"on:\n  pull_request:\njobs:\n  j:\n    steps:\n      {head}\n"
+        f"          python -m pytest -x\n          {_A}\n\n"
+        f"      - run: python -m pytest {_H1}\n",
+        encoding="utf-8",
+    )
+    w = ntc.read_workflows([_A], tmp_path)["w.yml"]
+    assert not w.whole and w.selectors == [_A, _H1]
 
 
 def test_a_second_command_on_a_line_is_found_in_a_workflow(tmp_path):
