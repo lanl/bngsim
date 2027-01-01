@@ -8073,8 +8073,15 @@ class Simulator:
                 # Issue #2164: the rows' observables and functions, where the
                 # result keeps them or what is done with it after the run
                 # reads them.
-                if record == "species" and not self._stop_conditions:
-                    opts.record_observables, opts.record_functions = self._outputs_stamp_reads()
+                if record == "species":
+                    reads_observables, reads_functions = self._outputs_stamp_reads()
+                    if not self._stop_conditions:
+                        opts.record_observables = reads_observables
+                        opts.record_functions = reads_functions
+                    # Issue #2553: nor their sensitivities, which a stop
+                    # condition does not read.
+                    opts.output_sens_observables = reads_observables
+                    opts.output_sens_functions = reads_functions
                 opts.timeout_seconds = timeout_seconds
                 opts.steady_state = bool(steady_state)
                 opts.steady_state_tol = ss_tol_value
@@ -8326,7 +8333,7 @@ class Simulator:
         # (GH #242). An event-free ODE run stays seed-less (Result.seed is None),
         # preserving the "ODE is deterministic" contract (test_ode_seed_is_none).
         result = self._stamp(
-            Result(core_result),
+            Result(core_result, _take_sensitivities=True),
             seed=used_seed if seed_is_meaningful else None,
             ic_seed=ic_seed,
         )
@@ -10819,7 +10826,7 @@ class Simulator:
                 SimulationError(f"Batch simulation {index} failed: {e}")
             ) from e
 
-        result = Result(core_result)
+        result = Result(core_result, _take_sensitivities=True)
         if self._method != "ode" or clone._core.events_draw:
             result._seed = row_seed
         if self._method in ("ssa", "psa"):
@@ -11753,7 +11760,9 @@ class Simulator:
         # Against the clone the chunk ran on: the stamp writes each rule target
         # back into the model it names (#1510), and this call never advances
         # the caller's model, which other chunks are cloning meanwhile.
-        result = self._stamp(Result(core_result), ic_seed=chunk_ic_seed, model=clone)
+        result = self._stamp(
+            Result(core_result, _take_sensitivities=True), ic_seed=chunk_ic_seed, model=clone
+        )
         result._started_from = started_from
         result._start_state = start_state
         self._raise_if_nonfinite_sensitivities(result, sens_params)

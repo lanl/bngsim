@@ -477,6 +477,9 @@ class Result:
         # hand-built result, or a file that predates saving them) ⇒ the inert
         # zero dict, whose backend reads "unknown" because nothing ran to say.
         _ssa_diagnostics: dict[str, Any] | None = None,
+        # Issue #2553: take the sensitivity blocks out of *core* rather than copy
+        # them, for the Simulator, which made *core* and reads it no more.
+        _take_sensitivities: bool = False,
     ) -> None:
         self._core = core
         self._species_view: list[Any] = []
@@ -500,8 +503,9 @@ class Result:
                 self._expression_names = []
 
             # Sensitivity data (CVODES forward sensitivities)
+            sens_block = _take_core_sens_block if _take_sensitivities else _core_sens_block
             if hasattr(core, "n_sens_params") and core.n_sens_params > 0:
-                self._sensitivities: NDArray[np.float64] = core.sensitivity_data
+                self._sensitivities: NDArray[np.float64] = sens_block(core, "sensitivity_data")
                 self._sensitivity_params: list[str] = list(core.sens_param_names)
             else:
                 self._sensitivities = np.empty((0, 0, 0))
@@ -509,7 +513,9 @@ class Result:
 
             # IC sensitivity data
             if hasattr(core, "n_sens_ic_species") and core.n_sens_ic_species > 0:
-                self._sensitivities_ic: NDArray[np.float64] = core.sensitivity_ic_data
+                self._sensitivities_ic: NDArray[np.float64] = sens_block(
+                    core, "sensitivity_ic_data"
+                )
                 self._sensitivity_ic_species: list[str] = list(core.sens_ic_species_names)
             else:
                 self._sensitivities_ic = np.empty((0, 0, 0))
@@ -523,16 +529,16 @@ class Result:
             # ODE run with sensitivities and empty (0, 0, 0) otherwise. The
             # param/IC axes are shared with the species blocks above (no separate
             # name lists).
-            self._observable_sensitivities: NDArray[np.float64] = _core_sens_block(
+            self._observable_sensitivities: NDArray[np.float64] = sens_block(
                 core, "observable_sensitivity_data"
             )
-            self._expression_sensitivities: NDArray[np.float64] = _core_sens_block(
+            self._expression_sensitivities: NDArray[np.float64] = sens_block(
                 core, "expression_sensitivity_data"
             )
-            self._observable_sensitivities_ic: NDArray[np.float64] = _core_sens_block(
+            self._observable_sensitivities_ic: NDArray[np.float64] = sens_block(
                 core, "observable_sensitivity_ic_data"
             )
-            self._expression_sensitivities_ic: NDArray[np.float64] = _core_sens_block(
+            self._expression_sensitivities_ic: NDArray[np.float64] = sens_block(
                 core, "expression_sensitivity_ic_data"
             )
 
@@ -5955,6 +5961,14 @@ def _core_sens_block(core: Any, attr: str) -> NDArray[np.float64]:
     """
     block = getattr(core, attr, None)
     return np.empty((0, 0, 0)) if block is None else block
+
+
+def _take_core_sens_block(core: Any, attr: str) -> NDArray[np.float64]:
+    """:func:`_core_sens_block`'s array, moved out of *core* instead of copied
+    (issue #2553), so the run's sensitivities are held once. *core* raises where
+    the block is read from it again."""
+    block: NDArray[np.float64] = core._take_sensitivity_block(attr)
+    return block
 
 
 def _is_auto_rate_law(name: str) -> bool:
