@@ -47,6 +47,10 @@ void guard_newton(CvodeMemGuard &mem, CVRhsFn rhs, N_Vector y, int *starved = nu
 // A new run on memory that is kept: nothing the guard learned in the last one holds.
 void restart_guard(CvodeMemGuard &mem, N_Vector y);
 
+// The solver's time starts at 0 again, where it stood at `t` (issue #1836). What the guard learned
+// holds: the run goes on.
+void restart_guard_clock(CvodeMemGuard &mem, double t);
+
 // The same for the sensitivity columns: the staggered solve, or the simultaneous one, which holds
 // the state too. After CVodeSensInit1. The guard alone: a rescue is the state's.
 void guard_newton_sens(CvodeMemGuard &mem, int n_sens, int sens_method, N_Vector y);

@@ -17,7 +17,7 @@ namespace bngsim {
 // The CVODES instance a held run steps, and the settings it was built with. A plain run's
 // is the warm cache's, a sensitivity run's its own.
 struct HeldSolver {
-    void *mem;
+    CvodeMemGuard &mem;
     SUNContext ctx;
     N_Vector y;
     SUNLinearSolver ls;

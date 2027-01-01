@@ -654,6 +654,11 @@ void restart_guard(CvodeMemGuard &mem, N_Vector y) {
     }
 }
 
+void restart_guard_clock(CvodeMemGuard &mem, double t) {
+    for (const std::shared_ptr<void> &kept : mem.kept)
+        static_cast<NewtonGuard *>(kept.get())->emptied_t -= t;
+}
+
 void guard_newton(CvodeMemGuard &mem, CVRhsFn rhs, N_Vector y, int *starved, const long *off_y,
                   const long *far_off_y, const std::vector<char> *unread_rows) {
     auto g = make_guard(mem, SUNNonlinSol_Newton(y, y->sunctx), y, y);

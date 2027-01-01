@@ -5,6 +5,7 @@
 #include "held_engine.hpp"
 #include "held_guard.hpp"
 #include "held_slides.hpp"
+#include "newton_guard.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -200,6 +201,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::reinit(double t, double u) {
                                  std::to_string(t) + ": flag " + std::to_string(flag));
     CVodeSetInitStep(solver_.mem, start_.first_step(u));
     solver_.data.clock.restart(t, u);
+    restart_guard_clock(solver_.mem, u);
     if (columns_)
         columns_->reinit(t);
     t_restart_ = t;
