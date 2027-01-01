@@ -699,8 +699,9 @@ if(BNGSIM_BUILD_NFSIM)
         endif()
         # GH #126: the vendored NFsim tree no longer carries its own byte-identical
         # src/NFfunction/exprtk/exprtk.hpp (pruned from the vendor export). The
-        # mu::Parser shim's `#include "exprtk.hpp"` now resolves against the single
-        # host snapshot in third_party/exprtk. The vendored NFsim CMakeLists still
+        # mu::Parser shim includes the host's bngsim/exprtk_as_written.hpp, whose
+        # `#include "exprtk.hpp"` resolves against the single host snapshot in
+        # third_party/exprtk. The vendored NFsim CMakeLists still
         # appends its (now-absent) src/NFfunction/exprtk to the include path — a
         # harmless dead -I, mirroring the long-standing pruned-muParser pattern — so
         # we supply the real header directory on the NFsim targets here rather than

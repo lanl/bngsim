@@ -41,10 +41,14 @@ same tree.
   the same language. Phase 3's engine reads #1922's table as data, and compiled
   code or ExprTk text, never the tree itself.
 - **The interpreter stays ExprTk, reading text the tree printed** (#1921's first
-  option, done [below](#the-interpreter)). The interpreted and compiled
-  right-hand sides agree to the bit because both read one text: ExprTk and a C
-  compiler given `-ffp-contract=off` (but where ExprTk rewrites the arithmetic
-  as it parses, filed [below](#the-generated-c)).
+  option, done [below](#the-interpreter)). The interpreter and the
+  compiled code give an expression the same value, to the bit, because both read
+  one text: ExprTk, with its regrouping of the arithmetic turned off, and a C
+  compiler given `-ffp-contract=off` (but for the two exceptions named
+  [below](#the-generated-c)). A mass-action rate is no expression: the engine
+  multiplies `k` by the statistical factor and then by the product of the
+  reactants, and the C multiplies them one after another, so those rates, and
+  the derivatives summed from them, can part in the last bits.
   ExprTk also carries bngsim's instrumented `ln` (a non-finite warning) and its
   dual-number twin for derivatives. A C++ evaluator of the tree would be a
   second interpreter, to be kept bit-identical with both.
@@ -249,15 +253,33 @@ does (both below). The printer carries what C reads differently from ExprTk:
   does not, so `1/abs(x)` at `x = -0.0` was `+inf` compiled and `-inf`
   interpreted. The derivatives' C reads it too.
 
-ExprTk rewrites some more of the arithmetic when it parses, and there the C
-computes the text as written, as the C before #1919 did. Two such differences
-are filed. ExprTk folds a literal zero operand (`0*x` is 0 and `x/0` NaN
-whatever `x` is), where the C computes it (#1514); a power over such a fold
-follows ExprTk (above), but where only ExprTk's forms of three operands fold
-it (`0*(y+1+z)`) it does not. And it regroups: `(a/b)/c`
-is `a/(b*c)` and `(c0*v)*c1` is `(c0*c1)*v`, among about a hundred rules, so
-`a/3/7` parts in the last bit, and `y/b/a` can be finite interpreted and `inf`
-compiled (#2169).
+**The order of the operations is the text's, in the interpreter as in the C.**
+As it ships, ExprTk regroups the arithmetic when it parses: `(a/b)/c` is
+`a/(b*c)` and `(c0*v)*c1` is `(c0*c1)*v`, among about a hundred rules. `a/3/7`
+then parts from the C in the last bit, and `y/b/a` can be finite interpreted
+and `inf` compiled. The engine turns all of them off
+(`include/bngsim/exprtk_as_written.hpp`), without a change to `exprtk.hpp`:
+
+- `disable_strength_reduction()`, ExprTk's own setting, for most of the rules;
+- four of its tests on nodes (`is_cob_node`, `is_boc_node`, `is_uv_node` and
+  `is_neg_unary_node`), specialized to answer no, for the ones it does not
+  gate: a constant beside a node of a constant and a branch, and sums and
+  differences of negations;
+- its table of three-operand forms (`parser::load_sf3_map`), specialized to
+  leave out the one entry that reads `(a-b)-c` as `a-(b+c)`.
+
+A specialization has to be seen before the class is used, so **every file that
+compiles ExprTk includes `exprtk_as_written.hpp`, never `exprtk.hpp` alone**, and
+calls `compute_as_written()` on each parser. NFsim's shim does. RuleMonkey
+evaluates through the engine's evaluator.
+
+The interpreter and the C can still part in two places. ExprTk folds a literal
+zero operand (`0*x` is 0 and `x/0` NaN whatever `x` is), where the C computes
+it (#1514); a power over such a fold follows ExprTk (above), but where only
+ExprTk's forms of three operands fold it (`0*(y+1+z)`) it does not. And clang
+replaces some calls to `pow()` at `-O1` and above: `pow(x, 0.5)` by `sqrt(x)`,
+and `pow(2.0, x)` and `pow(10.0, x)` by functions of their own, which part from
+`pow()` in the last bit at a few `x` in a thousand.
 
 It declines, while the expression is in hand, what the old translator
 declined (and a few texts the old one wrote as C that did not build, such as a
@@ -269,8 +291,10 @@ the printer as the name of its table, which the emitter maps to the call.
 
 **How it is checked.** `python/tests/test_expr_c.py` compiles every text the
 tree is checked against ExprTk with (above) and holds its C to ExprTk, bit for
-bit, letting pass only a difference in the shape of #1514. Its points seldom
-reach #2169's rules, for which it has no shape. It also holds every integer
+bit, letting pass only a difference in the shape of #1514. Those points seldom
+part a regrouped text from the text as written, so the shapes ExprTk regroups,
+and generated arithmetic, are held to the C at points of their own, and a few
+to Python's floats. It also holds every integer
 power ExprTk multiplies out, and #1802's switch, to the engine at points where
 `pow()` parts from it, the derivatives' printers likewise, and
 `folded_value` to the value the engine folds each function and operator on

@@ -85,6 +85,9 @@ EXPRTK_SYNC_FILES = {
     "third_party/bngsim_expr/include/bngsim/expr_compat.hpp": (
         BNGSIM_ROOT / "include" / "bngsim" / "expr_compat.hpp"
     ),
+    "third_party/bngsim_expr/include/bngsim/exprtk_as_written.hpp": (
+        BNGSIM_ROOT / "include" / "bngsim" / "exprtk_as_written.hpp"
+    ),
     "third_party/bngsim_expr/include/bngsim/dual.hpp": (
         BNGSIM_ROOT / "include" / "bngsim" / "dual.hpp"
     ),

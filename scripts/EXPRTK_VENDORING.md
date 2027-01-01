@@ -199,6 +199,19 @@ vendored header:
   frees a `break` or `continue` used as an operand in a loop body twice, which
   aborts the process on `while (1 < 0) { -break }`; with loops off, no such
   node is ever built (GH #1489)
+- the regrouping of arithmetic (`(a/b)/c` as `a/(b*c)`, `a*3*7` as `21*a`)
+  turned off on every parser, the vendored NFsim shim's included, through
+  `bngsim::expr_compat::compute_as_written()`, so an expression is computed in
+  the order it is written, as the generated C computes it. ExprTk's
+  `disable_strength_reduction()` covers most of it. The rest is explicit
+  specializations in `include/bngsim/exprtk_as_written.hpp` of
+  `details::is_cob_node`, `is_boc_node`, `is_uv_node` and `is_neg_unary_node`,
+  and of `parser::load_sf3_map`, whose body there is ExprTk's own less one
+  entry. **Every translation unit includes that header, never `exprtk.hpp`
+  alone**, or the program holds two definitions of one class. After a refresh,
+  compare `load_sf3_map` with the header's copy, and look for new callers of
+  the four tests: `test_expr_c.py`'s tests of the text's order hold the
+  interpreter to compiled C over the shapes ExprTk regroups
 - the statements ExprTk has no setting for refused by name, on the host's
   path without the Python printer and in the vendored NFsim shim, through
   `bngsim::expr_compat::statement_form()`: a `~` block, a `[*]` multi-switch,

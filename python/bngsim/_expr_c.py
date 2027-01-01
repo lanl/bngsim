@@ -8,13 +8,13 @@ ExprTk's operator spellings, ``%``, ``if()``, the engine's functions, integer
 literals, names, ``^``, comparisons read as numbers), each with its own reading
 of ExprTk's grammar.
 
-**What the C computes is what ExprTk computes, operation for operation,** but
-where ExprTk rewrites the arithmetic itself when it parses: it folds a literal
-zero operand away (``0*x`` is 0 whatever ``x`` is), where the C computes it
-(#1514); and it regroups, ``(a/b)/c`` as ``a/(b*c)`` and about a hundred rules
-more (#2169). The C computes the text as written there, as the C before this
-printer did. One rewrite the C does follow: ExprTk raises to a constant integer
-power by repeated multiplication, and so does the C (#1802).
+**What the C computes is what ExprTk computes, operation for operation,** in
+the order the text gives: the engine turns off ExprTk's regroupings, such as
+``(a/b)/c`` as ``a/(b*c)`` (``include/bngsim/exprtk_as_written.hpp``).
+One rewrite of ExprTk's the C does not follow: it folds a literal zero operand
+away (``0*x`` is 0 whatever ``x`` is), where the C computes it. One it does
+follow: ExprTk raises to a constant integer power by repeated multiplication,
+and so does the C.
 The tree is ExprTk's reading of the text, and the C is written so that a C
 compiler reads the same tree:
 
@@ -43,9 +43,11 @@ compiler reads the same tree:
   source's prelude defines the ones C has no function for, or has with other
   arithmetic (``bngsim_max``, ``bngsim_abs``, ``bngsim_mratio``...).
 
-The generated C builds with ``-ffp-contract=off``, as the engine does, so the
-compiled and interpreted right-hand sides agree to the bit, but for the
-rewrites above.
+The generated C builds with ``-ffp-contract=off``, as the engine does, so an
+expression has one value to the bit, compiled and interpreted, but for that
+zero and for a ``pow()`` the C compiler replaces: clang computes ``pow(x, 0.5)`` as
+``sqrt(x)``, and ``pow(2.0, x)`` and ``pow(10.0, x)`` with functions of their
+own, a last bit from ``pow()`` at a few ``x`` in a thousand.
 
 **Names.** What a name is, the model decides: :func:`to_c` is given the C
 reference of every name the C may read (``p[3]``, ``obs[1]``, ``func[0]``, a
@@ -545,7 +547,7 @@ class Folded(NamedTuple):
     - ``"constant"``: ExprTk folds it to a literal, ``value`` (None where this
       module does not know the double: ``roundn`` past an ``int`` of digits);
     - ``"name"``: the name alone, as ExprTk leaves ``y``, ``y+0``, ``1*y``,
-      ``y/1``, ``y^1``, ``max(y)``, ``if(1,y,2)`` and ``-(-y)``;
+      ``y/1``, ``y^1``, ``max(y)`` and ``if(1,y,2)``;
     - ``"name or call"``: ``f()``, which the engine reads as the name ``f``
       where ``f`` is a symbol of the model, and as a call where it is a
       function it registers (a table's ``tfun_<name>()``), and what ExprTk
@@ -558,14 +560,10 @@ class Folded(NamedTuple):
       operands first and computes the zero, and decides its own forms of
       three and four operands (``0*(y+1+z)`` folds, ``0*(y*2*3)`` does not);
     - ``"unknown"``: this cannot tell whether ExprTk folds it to a constant
-      (a zero over an ``"other"`` node, say), and claims nothing through it.
-
-    ``negates`` is, for a negation, what it negates: ExprTk reads ``-(-x)``
-    as ``x``."""
+      (a zero over an ``"other"`` node, say), and claims nothing through it."""
 
     kind: str
     value: float | None = None
-    negates: Folded | None = None
 
 
 _NAME = Folded("name")
@@ -676,9 +674,7 @@ def _folded(n: Node, kids: list[Folded]) -> Folded:
         (x,) = kids
         if x.kind == "constant":
             return _constant(None if x.value is None else -x.value)
-        if x.kind == "unknown":
-            return _UNKNOWN
-        return x.negates or Folded("folds", negates=x)
+        return _FOLDS if _not_constant(x) else _UNKNOWN
     if isinstance(n, Arith):
         if n.op == "^":
             return _power(kids[0], kids[1])

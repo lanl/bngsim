@@ -9,18 +9,17 @@ compiled as generated C is (codegen's own compile command, so
 ``-ffp-contract=off``), and evaluated at the points ExprTk evaluates them at.
 The values are read at run time, so the compiler folds nothing.
 
-Two differences are filed, both ExprTk rewriting the arithmetic when it
-parses, where the C computes the text as written (as the string translator's C
-did too):
+One difference is let pass, in its shape: ExprTk folds a literal zero operand
+away when it parses (``0*x`` is 0, ``x/0`` NaN, ``x+0`` is ``x``, -0 kept),
+where the C computes the text as written, as the string translator's C did
+too.
 
-- **#1514**: ExprTk folds a literal zero operand away when it parses (``0*x``
-  is 0, ``x/0`` NaN, ``x+0`` is ``x``, -0 kept), where the C computes it. It is
-  let pass here, in its shape.
-- **#2169** is ExprTk regrouping (``(a/b)/c`` as ``a/(b*c)``, and about a
-  hundred rules more). The points here seldom reach it, and there is no shape
-  for it: a text that reaches one fails here, and belongs to #2169.
+ExprTk's regroupings (``(a/b)/c`` as ``a/(b*c)``, and about a hundred rules
+more) are turned off in the engine (``include/bngsim/exprtk_as_written.hpp``).
+The points of the texts above seldom part a regrouped text from the text as
+written, so the regroupings have texts and points of their own below.
 
-A third rewrite the C follows since #1802: ExprTk raises to a constant integer
+A rewrite the C follows: ExprTk raises to a constant integer
 power by repeated multiplication, and so does the C (``bngsim_ipow``), where it
 called ``pow()``, which parts from it in the last bit at some ``x``. The
 powers, and the switch #1802 was found at, are held to the engine at points
@@ -380,7 +379,7 @@ def test_folded_value_claims_a_zero_fold_only_where_exprtk_makes_it(tmp_path):
     assert math.isnan(folded_value(parse("a/0", symbols={"a"})))
     for text in (
         "0*(a+1)", "(a*2)*0", "0*a^2", "0*(2^a)", "0*(a<1)", "0*(a*2*3)", "0*if(1,a+1,2)",
-        "0*max(a+1)", "0*-(-(a+1))", "0*(a+0)^2", "0*max(a)^2", "0*pow(a^1,2)",
+        "0*max(a+1)", "0*(a+0)^2", "0*max(a)^2", "0*pow(a^1,2)",
         "0*if(0*(a+1+a)<1,a+1,a)", "0*(0*(a+1+a)+a)", "roundn(2.5,1e300)/0",
         "0*zz_f1()^2", "0*(zz_f1()+0)^2", "0*max(zz_f1())^2",
     ):  # fmt: skip
@@ -428,12 +427,13 @@ def test_a_zero_exprtk_computes_leaves_the_exponent_to_pow(tmp_path):
     names = ["x", "y"]
     texts = [
         "x^(0*(y+0)^2+3)", "x^(0*(1*y)^2+3)", "x^(0*max(y)^2+3)", "x^(0*if(1,y,2)^2+3)",
-        "x^(0*pow(y^1,2)+3)", "x^(0*(-(-y))^2+3)", "x^(0*if(0*(y+1+y)<1,y+1,y)+3)",
+        "x^(0*pow(y^1,2)+3)", "x^(0*if(0*(y+1+y)<1,y+1,y)+3)",
         # A symbol written as a call is the name to the engine: squared, a name
         # times a name.
         "x^(0*zz_f1()^2+3)", "x^(zz_f1()^2*0+5)", "x^(0*(zz_f1()+0)^2-2)",
         # The folds it claims.
-        "x^(0*y+3)", "x^(0*(y+0)^3+3)", "x^(0*(-(-y))+3)", "x^(0*max(y)^1-2)",
+        "x^(0*y+3)", "x^(0*(y+0)^3+3)", "x^(0*(-(-y))+3)", "x^(0*(-(-y))^2+3)",
+        "x^(0*(-(-(y+1)))+3)", "x^(0*max(y)^1-2)",
         "x^(0*if(1,sin(y),2)+4)", "x^(0*zz_f1()^3+3)", "x^(0*zz_f1()+5)",
     ]  # fmt: skip
     points = [
@@ -664,3 +664,115 @@ def test_the_expression_tables_compute_in_c_what_exprtk_does(tmp_path, filename)
     assert not wrong, wrong[:10]
     print(f"{filename}: compared {compared}; differing in the shape of #1514: {filed}")
     assert compared >= _TABLE_FLOORS.get(filename, 1), f"{filename}: {compared} compared"
+
+
+# ─── The order of the operations ─────────────────────────────────────────────
+
+# The shapes ExprTk regroups when it parses, as exprtk.hpp lists them: chains of
+# names, of names and constants, products and quotients of two pairs, constants
+# on either side of what is no name (its nodes of a constant and a branch),
+# negations, and a power of a power.
+_REGROUPED = [
+    "a/b/x", "a/(b/x)", "a-b-x", "(a/b)*(x/y)", "(a/b)/(x/y)", "(a+b)/(x/y)", "(a-b)/(x/y)",
+    "(a*b)/(x/y)", "a/3/7", "3/a/7", "a*3*7", "3*a*7", "3*(7*a)", "3/(7*a)", "3/(7/a)",
+    "3/(a/7)", "(a/3)*7", "(3/a)*7", "a+3+0.7", "3+a+0.7", "a-3-0.7", "3-a-0.7", "0.7-(a+3)",
+    "0.7-(3-a)", "0.7+(a-3)", "(a*3)*(b*7)", "(3*a)*(7*b)", "(a*3)+(b*3)", "(3*a)-(3*b)",
+    "(a/3)+(b/3)", "(a/3)*(b/7)", "(a/3)/(b/7)", "(3/a)*(7/b)", "(3/a)/(7/b)", "(a+3)+(b+0.7)",
+    "(a-3)-(b-0.7)", "(3-a)-(0.7-b)", "3*exp(a)*7", "3*(7*exp(a))", "exp(a)/3/7", "3/(7*exp(a))",
+    "exp(a)*3*0.7", "exp(a)+3+0.7", "exp(a)-3-0.7", "3-(0.7-exp(a))", "0.7+(3-exp(a))",
+    "exp(a)/3*7", "7*(3/exp(a))", "(a*b+x)/3/7", "3*(a*b-x)*0.7", "-a-b", "-a + -b", "-a - -b",
+    "-(a*x)-b*y", "-exp(a)-exp(b)", "-exp(a) + -exp(b)", "-a*b", "a*-b", "-a/-b", "(a^1.7)^3",
+    "(a^3)^1.7", "((a+b)^1.7)^1.3", "a*b/x*y", "a*b*x/y/z", "a-b-x-y", "(a-b-x)*y", "a-b-x+y",
+    "k*1e-3/60",
+]  # fmt: skip
+
+_ORDER_NAMES = ["a", "b", "k", "x", "y", "z"]
+
+
+def _order_points(rng: random.Random) -> list[dict[str, float]]:
+    """Ordinary values, where a regrouping shows in the last bit; and zeros of
+    either sign and the ends of the range, where it shows in a sign, an
+    infinity or a NaN."""
+    ends = [0.0, -0.0, 1.0, -1.0, 0.1, 0.7, 1.3, 1e300, 2e300, -1e300, 1e-300, math.inf]
+    ordinary = [
+        {n: rng.choice((1.0, 1.0, -1.0)) * rng.uniform(0.01, 9.0) for n in _ORDER_NAMES}
+        for _ in range(40)
+    ]
+    return ordinary + [{n: rng.choice(ends) for n in _ORDER_NAMES} for _ in range(40)]
+
+
+def _arithmetic_text(rng: random.Random, depth: int) -> str:
+    """Arithmetic of names, constants that are not 0, negations, calls and
+    powers, bracketed or not. No constant base, and no exponent of 0.5: the C
+    compiler may compute those powers with another function than ``pow()``."""
+    if depth <= 0 or rng.random() < 0.15:
+        return rng.choice(_ORDER_NAMES * 2 + ["3", "7", "0.7", "60", "1e-3", "1.1", "3.3", "1000"])
+    r = rng.random()
+    sub = lambda: _arithmetic_text(rng, depth - 1)  # noqa: E731
+    if r < 0.08:
+        return f"-({sub()})"
+    if r < 0.14:
+        return f"-{rng.choice(_ORDER_NAMES)}"
+    if r < 0.22:
+        return f"{rng.choice(['exp', 'sqrt', 'abs', 'sin'])}({sub()})"
+    if r < 0.28:
+        return f"({rng.choice(_ORDER_NAMES)}*{sub()})^{rng.choice(['2', '3', '(-2)', '1.7'])}"
+    left, right = sub(), sub()
+    if rng.random() < 0.5:
+        left = f"({left})"
+    if rng.random() < 0.5:
+        right = f"({right})"
+    return f"{left}{rng.choice('+-**//')}{right}"
+
+
+def _parting_from_the_c(tmp_path: Path, texts: list[str], points: list[dict[str, float]]) -> list:
+    """The texts, less those with a constant-zero operand, whose C and engine
+    values differ, each with the first point where they do."""
+    probe = T.Probe(tmp_path, set(_ORDER_NAMES))
+    names = set(_ORDER_NAMES)
+    trees = [(t, parse(t, symbols=names)) for t in dict.fromkeys(texts)]
+    trees = [(t, tree) for t, tree in trees if not _holds_a_filed_shape(tree, probe)]
+    assert len(trees) > 0.9 * len(set(texts))
+    refs = {n: f"p[{i}]" for i, n in enumerate(_ORDER_NAMES)}
+    lib = _Compiled(tmp_path, [to_c(tree, refs) for _, tree in trees], len(_ORDER_NAMES))
+    compiled = _compiled_at(lib, _ORDER_NAMES, points)
+    parting = []
+    for j, (text, _) in enumerate(trees):
+        for k, engine in enumerate(_engine_at(probe, text, points)):
+            if not same_double(engine, compiled[k][j]):
+                parting.append((text, points[k], engine, compiled[k][j]))
+                break
+    return parting
+
+
+@needs_cc
+def test_the_engine_computes_the_operations_in_the_texts_order(tmp_path):
+    """Each shape ExprTk regroups when it parses is computed as it is written,
+    by the interpreter as by the C, to the bit."""
+    parting = _parting_from_the_c(tmp_path, _REGROUPED, _order_points(random.Random(2169)))
+    assert not parting, parting[:10]
+
+
+@needs_cc
+@pytest.mark.parametrize("seed", [1, 2])
+def test_generated_arithmetic_is_computed_in_the_texts_order(tmp_path, seed):
+    rng = random.Random(seed)
+    texts = [_arithmetic_text(rng, rng.randint(2, 5)) for _ in range(1500)]
+    parting = _parting_from_the_c(tmp_path, texts, _order_points(rng))
+    assert not parting, (len(parting), parting[:10])
+
+
+def test_the_interpreter_against_pythons_doubles(tmp_path):
+    """With no C compiler in it: Python's floats, in the text's order. ``a/3/7``
+    is a last bit off read as ``a/21``, and ``y/b/a`` overflows where
+    ``y/(b*a)`` is 2e300."""
+    probe = T.Probe(tmp_path, {"a", "b", "y"})
+    a, b, y = 0.1, 1e-300, 2e300
+    point = [{"a": a, "b": b, "y": y}]
+    assert _engine_at(probe, "a/3/7", point) == [a / 3 / 7] != [a / 21]
+    assert _engine_at(probe, "a*3.3*1.1", point) == [a * 3.3 * 1.1] != [a * (3.3 * 1.1)]
+    assert _engine_at(probe, "y/b/a", point) == [math.inf]
+    point = [{"a": 1e300, "b": b, "y": y}]
+    assert _engine_at(probe, "y/b/a", point) == [math.inf]
+    point = [{"a": 0.3, "b": 0.1, "y": 0.7}]
+    assert _engine_at(probe, "a-b-y", point) == [0.3 - 0.1 - 0.7] != [0.3 - (0.1 + 0.7)]

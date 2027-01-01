@@ -13,6 +13,9 @@
                                 again). BNG's rint is floor(x + 0.5), so a
                                 negative half rounds up: rint(-2.5) = -2
                                 (issue #771; the shim used std::round).
+       * the order of the operations -> the order_* functions below, which
+                                ExprTk as it ships computes in another order
+                                (frac/(0.1*0.1)), a last bit apart.
      `frac` counts molecules of F; no rule touches F, so frac == 7 for all time.
      These function columns are computed by NFsim's shim (FuncFactory::Eval),
      not the host bngsim::ExprTkEvaluator (see nfsim_simulator.cpp). -->
@@ -169,6 +172,24 @@
         <ListOfReferences>
         </ListOfReferences>
         <Expression> if(0.49999999999999997 &lt; 0.5, 1, 0) </Expression>
+      </Function>
+      <Function id="order_quotient">
+        <ListOfReferences>
+          <Reference name="frac" type="Observable"/>
+        </ListOfReferences>
+        <Expression> frac/0.1/0.1 </Expression>
+      </Function>
+      <Function id="order_product">
+        <ListOfReferences>
+          <Reference name="frac" type="Observable"/>
+        </ListOfReferences>
+        <Expression> frac*0.1*0.7 </Expression>
+      </Function>
+      <Function id="order_difference">
+        <ListOfReferences>
+          <Reference name="frac" type="Observable"/>
+        </ListOfReferences>
+        <Expression> frac-0.1-0.1 </Expression>
       </Function>
       <Function id="reserved_frac">
         <ListOfReferences>

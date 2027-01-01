@@ -63,7 +63,9 @@
 // BNG is case-sensitive for parameter names (e.g., k3 ≠ K3).
 // ExprTk defaults to case-insensitive, which silently merges k3/K3.
 #define exprtk_disable_caseinsensitivity
-#include "exprtk.hpp"
+// exprtk.hpp, by the host's header that has it compute arithmetic in the order
+// the text gives it. Every file that compiles ExprTk has to include that one.
+#include "bngsim/exprtk_as_written.hpp"
 
 // Host single source of truth for mratio(), rint() + the BNG↔ExprTk identifier mapping
 // (issue #49). Linked into the vendored NFsim target via bngsim::expression.
@@ -328,6 +330,9 @@ private:
         // No loops, switch or return, as in the host's parsers: not BNG, and a
         // loop is where ExprTk 1e4a80b frees a node twice (bngsim issue #1489).
         bngsim::expr_compat::disable_non_bngl_control_structures(parser);
+        // Each operation of the text, in the text's order, as in the host's
+        // parsers and as muParser does.
+        bngsim::expr_compat::compute_as_written(parser);
         if (!parser.compile(expr_string_, expression_)) {
             throw exception_type(
                 "ExprTk compilation failed for '" + original_expr_string_ +
