@@ -549,8 +549,10 @@ struct NetworkModel::Impl {
     struct SsaReadsSlot {
         std::once_flag rates_once;
         std::once_flag groups_once;
+        std::once_flag time_once;
         std::vector<NetworkModel::RateReads> rates;
         std::vector<NetworkModel::GroupReads> groups;
+        NetworkModel::TimeReads time;            // rates_reading_time() (issue #2371)
         std::atomic<bool> rates_declined{false}; // ssa_rates_declined() (issue #2371)
     };
     std::shared_ptr<SsaReadsSlot> ssa_reads = std::make_shared<SsaReadsSlot>();

@@ -18,6 +18,8 @@ show the refresh is no longer one per firing.
 
 from __future__ import annotations
 
+import random
+
 import bngsim
 import numpy as np
 import pytest
@@ -313,3 +315,77 @@ def test_a_clone_reads_what_its_parent_walked(monkeypatch):
     bngsim.Simulator(a, method="ssa", codegen=False).run(t_span=(0.0, 5.0), n_points=3, seed=2)
     bngsim.Simulator(b, method="ssa", codegen=False).run(t_span=(0.0, 5.0), n_points=3, seed=2)
     assert (a._core.read_walk_count, b._core.read_walk_count) == (2, 0)
+
+
+def _reading_clock(core):
+    """The functions found to read the clock, but for the builder's own (each
+    law it is given is written into a function `_rateN`)."""
+    return {name for name in core.functions_reading_clock if not name.startswith("_rate")}
+
+
+def _clock_network(seed):
+    """A random network, and what reads the clock in it by how it was written."""
+    rng = random.Random(seed)
+    b = bngsim.ModelBuilder()
+    b.add_parameter("k", 1.5)
+    for name in ("A", "C"):
+        b.add_species(name, 10.0)
+    clocked, bodies = set(), []
+    for i in range(rng.randint(2, 9)):
+        name = f"f{i}"
+        reads = rng.sample(bodies, rng.randint(0, min(2, len(bodies))))
+        own = rng.random() < 0.25
+        terms = [rng.choice(["k", "A", "k*C"]), *reads, *(["sin(time())"] if own else [])]
+        b.add_function(name, " + ".join(terms))
+        bodies.append(name)
+        if own or clocked.intersection(reads):
+            clocked.add(name)
+    rates = [rng.choice([*bodies, "k"]) for _ in range(rng.randint(1, 4))]
+    for law in rates:
+        if law == "k":
+            b.add_reaction(["A"], ["C"], rate="k")
+        else:
+            b.add_reaction(["A"], ["C"], law=law)
+    return b.build(), clocked, bool(clocked.intersection(rates))
+
+
+def test_what_reads_the_clock_is_found_through_every_definition():
+    """Issue #2371: one pass answers for every function and rate. The expected
+    answers come from how each network was written, not from bngsim."""
+    seen = set()
+    for seed in range(150):
+        model, clocked, rate = _clock_network(seed)
+        for core in (model._core, model.clone()._core):
+            assert _reading_clock(core) == clocked, seed
+            assert core.rate_laws_read_clock == rate, seed
+            assert core.ssa_reads_clock == rate, seed
+        seen.add((bool(clocked), rate))
+    assert seen == {(False, False), (True, False), (True, True)}
+
+
+def test_a_clone_asks_what_reads_the_clock_of_its_parents_walk():
+    """Issue #2371: each clone's first run read every definition again, once a
+    reaction. A body replaced on a clone is its own, and not its parent's."""
+    b = bngsim.ModelBuilder()
+    b.add_parameter("k", 1.5)
+    b.add_species("A", 50.0)
+    b.add_function("inner", "1 + 0.5*sin(time())")
+    b.add_function("outer", "k*inner")
+    b.add_reaction(["A"], [], law="outer")
+    parent = b.build()
+    run = {"t_span": (0.0, 1.0), "n_points": 3, "seed": 1}
+    bngsim.Simulator(parent, method="ssa", codegen=False).run(**run)
+    clone = parent.clone()
+    bngsim.Simulator(clone, method="ssa", codegen=False).run(**run)
+    assert parent._core.read_walk_count > 0
+    assert clone._core.read_walk_count == 0
+
+    assert clone._core.set_function_eval_expression("outer", "k*time()")
+    assert clone._core.set_function_eval_expression("inner", "1")
+    other = parent.clone()
+    assert clone._core.read_walk_count == 0
+    assert _reading_clock(clone._core) == {"inner", "outer"}
+    assert clone._core.read_walk_count == 1
+    assert _reading_clock(parent._core) == {"inner", "outer"}
+    assert _reading_clock(other._core) == {"inner", "outer"}
+    assert other._core.read_walk_count == 0
