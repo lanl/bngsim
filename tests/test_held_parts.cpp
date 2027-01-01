@@ -1108,9 +1108,12 @@ static int test_a_time_of_the_run_is_the_first_of_the_solvers_not_before_it() {
         const double t = part(gen) < 0.2 ? start : some(true);
         const double u = clock.own(t);
         CHECK(clock.time(u) >= t && clock.time(std::nextafter(u, -kInf)) < t);
-        const double v = some(false);
-        const double at = clock.time(v);
-        CHECK(clock.own(at) <= v && clock.own(std::nextafter(at, kInf)) > v);
+        // Any time, and one a few doubles of the run's from where the solver started again.
+        const double here = clock.time(0.0);
+        for (const double v : {some(false), 8.0 * part(gen) * (std::nextafter(here, kInf) - here)}) {
+            const double at = clock.time(v);
+            CHECK(clock.own(at) <= v && clock.own(std::nextafter(at, kInf)) > v);
+        }
     }
     return 0;
 }

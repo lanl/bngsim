@@ -133,11 +133,13 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     double time_of(double u) const { return solver_.data.clock.time(u); }
     double time_of(const Goal &goal) const { return std::isnan(goal.t) ? time_of(goal.u) : goal.t; }
     Goal goal_at(double t) const { return {t, own(t)}; }
+    // goal_at(t_end_), which each step asks for.
+    Goal run_end() const { return {t_end_, t_end_ == t_now_ ? u_now_ : u_end_}; }
     // The nearer of the two step_toward() was given.
     const Goal &target() const { return stop_.u < row_.u ? stop_ : row_; }
     // The next stop, or the run's end: no row, but where one is past both.
     Goal horizon() const {
-        const Goal last = std::isfinite(stop_.u) ? stop_ : goal_at(t_end_);
+        const Goal last = std::isfinite(stop_.u) ? stop_ : run_end();
         return last.u < target().u ? target() : last;
     }
     // Whether `u`, on CVODES' last step, comes after target().
@@ -271,6 +273,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     WallClockBudget &budget_;
     int n_;
     double t_end_;
+    double u_end_; // on the solver's clock
     HeldRootRuntime *roots_;
     const std::vector<double> *branches_;
     std::unique_ptr<HeldColumns> columns_;

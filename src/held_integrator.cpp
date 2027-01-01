@@ -25,7 +25,7 @@ CvodeSimulator::Impl::CvodesIntegrator::CvodesIntegrator(Impl &impl, const HeldS
                                                          const std::vector<double> *branches,
                                                          std::unique_ptr<HeldColumns> columns)
     : impl_(impl), solver_(solver), budget_(budget), n_(impl.model.n_species()), t_end_(t_end),
-      roots_(roots), branches_(branches), columns_(std::move(columns)),
+      u_end_(t_end), roots_(roots), branches_(branches), columns_(std::move(columns)),
       start_(restart_limit_, solver.data, n_, columns_ ? columns_->count() : 0), t_now_(t0),
       u_now_(t0), t_restart_(t0), u_scanned_(t0), u_internal_(t0),
       x_internal_(state(), state() + n_), u_watched_(t0), u_returned_(t0) {
@@ -201,6 +201,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::reinit(double t, double u) {
                                  std::to_string(t) + ": flag " + std::to_string(flag));
     CVodeSetInitStep(solver_.mem, start_.first_step(u));
     solver_.data.clock.restart(t, u);
+    u_end_ = solver_.data.clock.own(t_end_);
     restart_guard_clock(solver_.mem, u);
     if (columns_)
         columns_->reinit(t);
@@ -412,7 +413,7 @@ bool CvodeSimulator::Impl::CvodesIntegrator::pass_the_root() {
         return false;
     sunrealtype u_ret = 0.0;
     solver_.data.held_roots_as = &g_ahead_;
-    const int flag = CVode(solver_.mem, own(t_end_), solver_.y, &u_ret, CV_ONE_STEP);
+    const int flag = CVode(solver_.mem, run_end().u, solver_.y, &u_ret, CV_ONE_STEP);
     solver_.data.held_roots_as = nullptr;
     // It takes a new step instead where the root is the end of the last one to within rounding.
     if (flag != CV_SUCCESS || u_ret != u_internal_)
@@ -722,8 +723,11 @@ bool CvodeSimulator::Impl::CvodesIntegrator::stops_by(double to, double instant)
 bool CvodeSimulator::Impl::CvodesIntegrator::too_short_for_long(double from, double end,
                                                                 int steps) {
     const double h = (end - from) / steps;
-    const double t = time_of(end);
-    if (!solver_.data.clock.moved() || t + h != t || h > 0x1p-40 * (own(t_end_) - end)) {
+    const auto moves_the_time = [&] {
+        const double t = time_of(end);
+        return t + h != t;
+    };
+    if (!solver_.data.clock.moved() || h > 0x1p-40 * (run_end().u - end) || moves_the_time()) {
         too_short_ = 0;
         return false;
     }
@@ -990,7 +994,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::screened_to_the_end() { screened_to
 // No step follows one that goes past the run's end, and the run ends before it: a trigger that is
 // on its threshold there still is so for the next run.
 void CvodeSimulator::Impl::CvodesIntegrator::screened_to(double u) {
-    if (u <= own(t_end_))
+    if (u <= run_end().u)
         screen_->move_on();
     u_scanned_ = u;
 }

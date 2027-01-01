@@ -3,6 +3,8 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -32,15 +34,19 @@ class SolverClock {
         return rest > 0.0 ? std::nextafter(u, std::numeric_limits<double>::infinity()) : u;
     }
 
-    // The time of the run at `u`.
+    // The time of the run at `u`. The screen of a step asks it at each point it reads, so this has
+    // no branch that goes either way: `past_` is less than a double, which leaves `t` and the two
+    // beside it. What is left over of the sum is compared with 0 and with the double after `t`, and
+    // the one comparison that rounding can decide is left to time_of_any().
     double time(double u) const {
-        if (!moved_ || !std::isfinite(u))
+        if (!moved_)
             return u;
-        const double most = std::numeric_limits<double>::max();
-        if (!std::isfinite(u + origin_))
-            return std::copysign(most, u);
-        const auto [t, rest] = sum(u, origin_, past_);
-        return rest < 0.0 ? std::nextafter(t, -most) : t;
+        const auto [t, rest] = add(u, origin_);
+        const double over = past_ - (neighbour(t, 1) - t);
+        const double to_next = over + rest;
+        if (!(t > 0.0) || !(over < 0.0) || to_next == 0.0)
+            return time_of_any(u);
+        return neighbour(t, int{to_next > 0.0} - int{rest + past_ < 0.0});
     }
 
     // The solver starts at 0 where it stood at `u`, at time `t` of the run.
@@ -55,6 +61,25 @@ class SolverClock {
     bool moved() const { return moved_; }
 
   private:
+    double time_of_any(double u) const {
+        if (!std::isfinite(u))
+            return u;
+        const double most = std::numeric_limits<double>::max();
+        if (!std::isfinite(u + origin_))
+            return std::copysign(most, u);
+        const auto [t, rest] = sum(u, origin_, past_);
+        return rest < 0.0 ? std::nextafter(t, -most) : t;
+    }
+
+    // The double `by` places after t, for t > 0.
+    static double neighbour(double t, int by) {
+        std::int64_t bits = 0;
+        std::memcpy(&bits, &t, sizeof bits);
+        bits += by;
+        std::memcpy(&t, &bits, sizeof bits);
+        return t;
+    }
+
     // a + b, and what is left over of the exact sum.
     static std::pair<double, double> add(double a, double b) {
         const double s = a + b;
