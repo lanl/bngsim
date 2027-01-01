@@ -417,6 +417,34 @@ void refuse_a_clock_past_the_doubles(void *cvode_mem) {
 static std::string nonfinite_witness_suffix(CvodeUserData &data); // defined below
 static std::string sensitivity_restart_hint(double t_now, const CvodeUserData &data); // likewise
 
+// The refusal of a run whose steps do not get on, `what` of them. The words are for the common
+// cause.
+void refuse_a_stall(void *cvode_mem, const char *context, const std::string &what,
+                    CvodeUserData &data) {
+    sunrealtype tn = 0.0;
+    CVodeGetCurrentTime(cvode_mem, &tn);
+    sunrealtype h_now = 0.0;
+    CVodeGetCurrentStep(cvode_mem, &h_now);
+    long n_steps = 0;
+    CVodeGetNumSteps(cvode_mem, &n_steps);
+    const double t_stalled = data.clock.time(static_cast<double>(tn));
+    std::ostringstream msg;
+    msg << "CVODE made no progress " << context << ": " << what
+        << ", at t=" << std::setprecision(17) << t_stalled << " with step size h=" << h_now
+        << " (after " << n_steps << " steps). Retrying "
+        << "cannot help — the step size has collapsed, typically at a discontinuity such as "
+        << "an if(t >= sigma) rate jump, where t + h == t. A crossing at a time bngsim can "
+        << "resolve is stopped on exactly, so what is left here is one it "
+        << "cannot: a threshold over live state, or one whose time is not constant over the "
+        << "run. Loosen rtol/atol, or move the discontinuity onto an event — its trigger "
+        << "leaves the right-hand side smooth in t and applies the jump at the root, which "
+        << "an output point does NOT do (CV_NORMAL interpolates output points, so a sample "
+        << "time at the crossing does not bound the step that spans it).";
+    throw SolverFailure(msg.str() + sensitivity_restart_hint(t_stalled, data) +
+                            nonfinite_witness_suffix(data),
+                        "stalled");
+}
+
 // Retry a CV_TOO_MUCH_WORK return, but only while the integrator is still
 // getting somewhere (issue #54).
 //
@@ -500,26 +528,8 @@ void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, su
             continue; // still climbing, however slowly — keep going
         }
 
-        sunrealtype h_now = 0.0;
-        CVodeGetCurrentStep(cvode_mem, &h_now);
-        long n_steps = 0;
-        CVodeGetNumSteps(cvode_mem, &n_steps);
-        const double t_stalled = data.clock.time(static_cast<double>(t_after));
-        std::ostringstream msg;
-        msg << "CVODE made no progress " << context << ": an entire max_steps batch advanced the "
-            << "internal time not at all, at t=" << std::setprecision(17) << t_stalled
-            << " with step size h=" << h_now << " (after " << n_steps << " steps). Retrying "
-            << "cannot help — the step size has collapsed, typically at a discontinuity such as "
-            << "an if(t >= sigma) rate jump, where t + h == t. A crossing at a time bngsim can "
-            << "resolve is stopped on exactly, so what is left here is one it "
-            << "cannot: a threshold over live state, or one whose time is not constant over the "
-            << "run. Loosen rtol/atol, or move the discontinuity onto an event — its trigger "
-            << "leaves the right-hand side smooth in t and applies the jump at the root, which "
-            << "an output point does NOT do (CV_NORMAL interpolates output points, so a sample "
-            << "time at the crossing does not bound the step that spans it).";
-        throw SolverFailure(msg.str() + sensitivity_restart_hint(t_stalled, data) +
-                                nonfinite_witness_suffix(data),
-                            "stalled");
+        refuse_a_stall(cvode_mem, context,
+                       "an entire max_steps batch advanced the internal time not at all", data);
     }
 }
 

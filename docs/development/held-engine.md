@@ -674,7 +674,7 @@ first restart, so a run with none takes the steps it took before.
   past 0.5, the solver takes such steps for ever, with X where it was and the rate as
   high as at first. On the run's clock they did not move the time, and the run was
   refused as stalled. So a step is counted as one of those
-  (`CvodesIntegrator::count_if_too_short`) where it would not have moved the run's time
+  (`CvodesIntegrator::too_short_for_long`) where it would not have moved the run's time
   either, and 2^40 like it would not reach the run's end. After 10,000 in a row the run
   is refused.
 

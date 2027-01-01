@@ -213,8 +213,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     const double *state_on_step(double u);
 
     // Counts a step that ended at `end`: too many in a row that do not move the time are
-    // refused, and so are too many that are too short for the state to move.
-    void count_if_too_short(double from, double end, int steps);
+    // refused, and so are too many that are too short for the state to move, as `steps` from `from`
+    // to `end` may be.
+    bool too_short_for_long(double from, double end, int steps);
     static SolverFailure stalled(double t, long long steps);
     void count_a_step(bool moved, double end, int &standing_still);
 

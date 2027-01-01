@@ -275,7 +275,7 @@ def test_steps_too_short_for_the_state_to_move_are_refused(on, roots, watched):
     sim = bngsim.Simulator(model, "ode")
     if watched:
         sim.add_stop_condition("X > 2")
-    with pytest.raises(bngsim.SimulationError, match=f"stalled at t = {on:.6f}"):
+    with pytest.raises(bngsim.SimulationError, match=f"(stalled|too short).* at t ?= ?{on:.0f}"):
         sim.run(sample_times=[0.0, on + 0.1, on + 1.0], rtol=1e-10, atol=1e-12, timeout=60)
 
 

@@ -1459,6 +1459,8 @@ void refuse_a_restart_too_far(void *cvode_mem, NetworkModel &model, N_Vector y, 
                               double rtol, double atol, const std::vector<double> &atol_v,
                               const SolverClock &clock = {});
 void refuse_a_clock_past_the_doubles(void *cvode_mem);
+[[noreturn]] void refuse_a_stall(void *cvode_mem, const char *context, const std::string &what,
+                                 CvodeUserData &data);
 void retry_while_advancing(void *cvode_mem, sunrealtype t_target, N_Vector y, sunrealtype *t_ret,
                            int &flag, const char *context, CvodeUserData &data,
                            const std::function<void()> &check_budget,
