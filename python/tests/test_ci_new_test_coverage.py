@@ -16,8 +16,10 @@ What is pinned here:
 * each pytest command of a workflow read on its own, and a shell glob that
   bash expands to a directory read as that directory (#1874), against what
   pytest 9.2.0 collects;
+* quotes, comments, globs, joined options and ``a && b`` read as bash and pytest
+  read them (#1866, #1885), against the files whose tests really ran;
 * whether a workflow runs on the pull request: its ``pull_request`` trigger and
-  paths filter, read in order, an alias, ``paths-ignore``;
+  paths filter, read in order, an alias, ``paths-ignore``, a flow mapping;
 * "ran nothing" across legs, on a real pytest run's JUnit report, and what a
   missing directory, a malformed report or a missing shard does;
 * which added files are warned about, and what the warning says;
@@ -72,9 +74,28 @@ def _wf(name="w.yml", fires=True, **kw):
     return w
 
 
+#: The test files of the tree the commands below are read in: bash expands a glob
+#: to the files that are there.
+_FILES = [
+    f"python/tests/{f}.py"
+    for f in ("test_a", "test_h1", "test_h2", "test_hx", "test_slow", "smoke_test")
+    + ("sub/test_x", "sub/test_w", "sub/test_h3", "sub/deep/test_d", "subx/test_y")
+]
+_tree = REPO_ROOT
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _a_tree_of_test_files(tmp_path_factory):
+    global _tree
+    _tree = tmp_path_factory.mktemp("tree")
+    for f in _FILES:
+        (_tree / f).parent.mkdir(parents=True, exist_ok=True)
+        (_tree / f).touch()
+
+
 def _cmd(command: str, empty=()):
     w = ntc.Workflow("w.yml")
-    ntc.read_command(command, w, empty)
+    ntc.read_command(command, w, empty, _tree)
     return w
 
 
@@ -208,9 +229,6 @@ def test_selectors_at_their_edges():
     # One outside python/tests is no test file of the suite's.
     w = _cmd("python -m pytest 'docs/test_a.py::test_b[q]'")
     assert not w.node_ids and not w.selectors and not w.whole and not w.unreadable
-    # The mark's own text in a command is a word like any other.
-    w = _cmd("python -m pytest @@quoted:zz@@ --ignore @@quoted:zz@@ python/tests/test_c.py")
-    assert w.selectors == ["python/tests/test_c.py"] and not w.excluded and not w.unreadable
 
 
 @pytest.mark.parametrize(
@@ -303,6 +321,43 @@ jobs: {}
         ("on:\n  pull_request:\n    branches: [release]\n", ["anything"], None),
         ("on:\n  pull_request:\n    types: [opened]\n", ["anything"], None),
         ("on:\n  pull_request:\n    types: [opened, synchronize]\n", ["anything"], True),
+        ("on:\n  pull_request:\n    types: [opened, synchronize]  # both\n", ["anything"], True),
+        # #1866: GitHub refuses a workflow with both filters under one trigger.
+        (
+            "on:\n  pull_request:\n    paths: ['src/**']\n    paths-ignore: ['docs/**']\n",
+            ["src/a.cpp"],
+            False,
+        ),
+        # A flow mapping, or an alias to a mapping, is not read, so cannot tell.
+        ("on:\n  pull_request: {paths: ['src/**']}\n", ["docs/a.md"], None),
+        ("on: {pull_request: {paths: ['src/**']}}\n", ["docs/a.md"], None),
+        ("on: {\n  pull_request: {paths: ['src/**']}}\n", ["docs/a.md"], None),
+        ("on:\n  push: &p\n    paths: ['a']\n  pull_request: *p\n", ["docs/a.md"], None),
+        ("on: {push: {paths: ['src/**']}}\n", ["src/a.cpp"], False),
+        # An empty one filters nothing.
+        ("on:\n  pull_request: {}\n", ["anything"], True),
+        ("on:\n  pull_request:  # every one\n", ["anything"], True),
+        # ** before a / is any number of directories only where a path part
+        # starts: after other text, the / is still there to match.
+        ("on:\n  pull_request:\n    paths: ['a**/b']\n", ["ab"], False),
+        ("on:\n  pull_request:\n    paths: ['a**/b']\n", ["a/b"], True),
+        ("on:\n  pull_request:\n    paths: ['a**/b']\n", ["ax/y/b"], True),
+        ("on:\n  pull_request:\n    paths: ['a/**/b']\n", ["a/b"], True),
+        # A list may stand in its key's column, and a flow list may span lines.
+        ("on:\n  pull_request:\n    paths:\n    - 'src/**'\n", ["src/a.cpp"], True),
+        ("on:\n  pull_request:\n    paths:\n    - 'src/**'\n", ["docs/a.md"], False),
+        (
+            "on:\n  pull_request:\n    paths:\n    - 'src/**'\n    types:\n    - opened\n",
+            ["src/a.cpp"],
+            None,
+        ),
+        ("on:\n- push\n- pull_request\njobs: {}\n", ["anything"], True),
+        ("on:\n  - push\njobs: {}\n", ["anything"], False),
+        (
+            "on:\n  pull_request:\n    paths-ignore: [\n      'docs/**',\n      'a/**'\n    ]\n",
+            ["docs/a.md"],
+            False,
+        ),
     ],
 )
 def test_whether_a_workflow_fires_on_the_pull_request(text, changed, fires):
@@ -434,10 +489,12 @@ def test_deselect_is_a_prefix_of_the_node_ids_as_written():
     assert _runs("python -m pytest python/tests --deselect ./python/tests/test_h1.py", h1)
     assert _runs(f"python -m pytest python/tests --deselect {h1}::test_x", h1)
     # A glob after a space is the shell's to expand: the directory it names is
-    # the prefix, and each file it names is read as left out.
+    # the prefix. Of the files it names, the first is the argument, and the
+    # others are paths pytest is given.
     assert not _runs("python -m pytest python/tests --deselect python/tests/su?", h3)
     w = _cmd("python -m pytest python/tests --deselect python/tests/test_h*.py")
-    assert w.excluded == ["python/tests/test_h*.py"]
+    assert w.excluded == [f"prefix:{h1}"]
+    assert w.selectors == ["python/tests/test_h2.py", hx]
     for opt in ("--deselect", "--ignore"):
         # After = the shell expands nothing, quoted or not, and pytest takes
         # the glob as written: nothing is left out.
@@ -644,7 +701,7 @@ def _workflow(*commands: str):
     """A workflow that runs on the pull request, one step per pytest command."""
     w = ntc.Workflow("w.yml")
     for command in commands:
-        ntc.read_command(f"python -m pytest {command}", w)
+        ntc.read_command(f"python -m pytest {command}", w, (), _tree)
     assert not w.unreadable, commands
     w.fires = True
     return w
@@ -695,6 +752,140 @@ def test_a_workflow_is_what_its_commands_are_together():
         ntc.read_command(f"python -m pytest {command}", w)
     w.fires = True
     assert w.unreadable and not w.runs(_SLOW)
+
+
+_ALL = frozenset(f.removeprefix("python/tests/").removesuffix(".py") for f in _FILES)
+_SUB = {"sub/test_x", "sub/test_w", "sub/test_h3", "sub/deep/test_d"}
+_PY = "python -m pytest"
+
+
+# What ran is what pytest 9.2.0 ran under bash in that tree, each command run as
+# written. Every one below but those marked "as before" was misread (#1866, #1885).
+@pytest.mark.parametrize(
+    "command,ran",
+    [
+        # A command that reports and stops runs nothing it names.
+        (f"{_PY} {_A} --co", set()),
+        (f"{_PY} {_A} --collect-only -q", set()),
+        (f"{_PY} {_A} --setup-plan", set()),
+        (f"{_PY} {_A} --setup-only", set()),
+        (f"{_PY} -qh {_A}", set()),
+        # A quote beside plain text, and a backslash: the glob is not bash's.
+        (f"{_PY} 'python/tests/test_h*'.py", set()),
+        (f'{_PY} python/tests/test_h"*".py', set()),
+        (f"{_PY} python/tests/test_h\\*.py", set()),
+        (
+            f"{_PY} python/tests --ignore-glob 'python/tests/test_h*'.py",
+            _ALL - {"test_h1"} - {"test_h2", "test_hx"},
+        ),
+        (f"{_PY} python/tests --ignore 'python/tests/su'?", _ALL - _SUB),
+        # A glob as an option's argument, after a space: its first match is the
+        # argument, and the others are paths, which run.
+        (f"{_PY} --ignore-glob python/tests/test_h*.py", {"test_h2", "test_hx"}),
+        (f"{_PY} python/tests --ignore-glob python/tests/test_h*.py", _ALL - {"test_h1"}),
+        (f"{_PY} {_A} --ignore python/tests/test_h*.py", {"test_a", "test_h2", "test_hx"}),
+        (f"{_PY} {_A} --deselect python/tests/test_h*.py", {"test_a", "test_h2", "test_hx"}),
+        (f"{_PY} python/tests --deselect python/tests/test_h*.py", _ALL - {"test_h1"}),
+        # With no match it is the argument as written (as before), and after =.
+        (f"{_PY} python/tests --ignore-glob python/tests/no*.py", _ALL),
+        (f"{_PY} {_A} --ignore=python/tests/test_h*.py", {"test_a"}),
+        # A # inside a word is no comment; one where a word starts is, and a
+        # quote in it opens nothing.
+        (f"{_PY} {_A}::test_b[#1] {_H1}", {"test_a", "test_h1"}),
+        (f"{_PY} {_A} # {_H1}", {"test_a"}),
+        (f"{_PY} {_A} # it's a note", {"test_a"}),
+        # A glob that ends in / is the directories it matches, and no file.
+        (f"{_PY} python/tests/s*/ {_X} --ignore {_X}", _SUB - {"sub/test_x"} | {"subx/test_y"}),
+        (f"{_PY} python/tests --deselect python/tests/su?/", _ALL - _SUB),
+        (f"{_PY} python/tests --ignore python/tests/s*/", _ALL - _SUB),
+        (f"{_PY} python/te*/", _ALL),
+        # bash's classes, ranges and negations.
+        (f"{_PY} python/tests/su[b] {_X} --ignore {_X}", _SUB - {"sub/test_x"}),
+        (f"{_PY} python/tests --deselect python/tests/su[b]", _ALL - _SUB - {"subx/test_y"}),
+        (f"{_PY} python/tests/test_h[1-9].py", {"test_h1", "test_h2"}),
+        (f"{_PY} python/tests/test_h[!1].py", {"test_h2", "test_hx"}),
+        (f"{_PY} python/tests/test_h[^1].py", {"test_h2", "test_hx"}),
+        (f"{_PY} --deselect python/tests/test_h[12].py", {"test_h2"}),
+        # Each command on the line.
+        (f"{_PY} {_A} && {_PY} {_H1}", {"test_a", "test_h1"}),
+        (f"{_PY} {_A};{_PY} {_H1}", {"test_a", "test_h1"}),
+        (f"{_PY} {_A} 2>&1 | tee /dev/null && {_PY} {_H1}", {"test_a", "test_h1"}),
+        (f"{_PY} --co {_A} && {_PY} {_H1}", {"test_h1"}),
+        # One after || ran nothing, nor did the rest of its pipeline (as before).
+        (f"{_PY} {_A} || {_PY} {_H1}", {"test_a"}),
+        (f"{_PY} {_A} || echo x | {_PY} {_H1}", {"test_a"}),
+        (f"{_PY} {_A} || true && {_PY} {_H1}", {"test_a", "test_h1"}),
+        # A command that only says pytest runs none.
+        (f"echo pytest && {_PY} {_A}", {"test_a"}),
+        (f"echo {_PY} {_A}", set()),
+        # The digit before a redirect is an option's argument unless joined to it.
+        (f"{_PY} --maxfail 4 > /dev/null", _ALL),
+        (f"{_PY} &> /dev/null", _ALL),
+        # Each match of a glob that is a path (as before).
+        (f"{_PY} -ra -p no:randomly python/tests/s*", _SUB | {"subx/test_y", "smoke_test"}),
+    ],
+)
+def test_a_command_line_is_read_as_bash_and_pytest_read_it(command, ran):
+    w = _cmd(command)
+    w.fires = True
+    assert not w.unreadable
+    assert {f for f in _ALL if w.runs(f"python/tests/{f}.py")} == set(ran)
+
+
+@pytest.mark.parametrize(
+    "arg",
+    ["-kfoo", "-k'not test_a'", "-mslow", "-xk foo", "-qkfoo", "-k=foo", "'-k not test_a'"],
+)
+def test_an_expression_joined_to_its_option_still_narrows_the_run(arg):
+    # #1866: each runs some of the tests or none, so the list is not read.
+    w = _cmd(f"python -m pytest python/tests {arg}")
+    assert w.unreadable == [
+        f"it narrows the run with `-{'m' if 'm' in arg[:3] else 'k'}`, which is not evaluated"
+    ]
+    w.fires = True
+    assert not w.runs(_A)
+
+
+def test_an_expression_in_the_line_is_its_value_not_shell_syntax():
+    # GitHub puts the value in first: the && and quotes of the expression are
+    # not the shell's, and the path after it is still read.
+    expr = "${{ matrix.os == 'x' && 'a b' || 'c' }}"
+    w = _cmd(f"python -m pytest --junitxml=r-{expr}.xml {_A} && python -m pytest {_H1}")
+    assert w.selectors == [_A, _H1] and not w.unreadable
+    w = _cmd(f"python -m pytest {expr} {_A}")
+    assert w.unreadable == [f"it passes `{expr}`, which is not read"]
+
+
+def test_a_class_bash_takes_for_empty_matches_nothing_and_raises_nothing():
+    for odd in ("test_[9-1].py", "test_[].py", "test_[.py", "test_[!].py"):
+        assert not ntc.matches("python/tests/test_5.py", f"python/tests/{odd}"), odd
+    assert ntc.matches("a]b", "a[]]b") and ntc.matches("a]b", "a[!x]b")
+    assert not ntc.matches("a/b", "a[!x]b")
+
+
+def test_a_second_command_on_a_line_is_found_in_a_workflow(tmp_path):
+    new = "python/tests/test_mir_new.py"
+    (tmp_path / "w.yml").write_text(
+        "on:\n  pull_request:\njobs:\n  j:\n    steps:\n"
+        f"      - run: python -m pytest {_A} && python -m pytest {new}\n",
+        encoding="utf-8",
+    )
+    wfs = ntc.read_workflows([new], tmp_path)
+    assert len(wfs["w.yml"].commands) == 2 and wfs["w.yml"].runs(new)
+    assert ntc.warnings_for([new], {"a": {new: _c(2, 2)}}, wfs) == []
+
+
+def test_a_list_that_is_only_collected_does_not_spare_the_warning(tmp_path):
+    new = "python/tests/test_mir_new.py"
+    (tmp_path / "w.yml").write_text(
+        "on:\n  pull_request:\njobs:\n  j:\n    steps:\n"
+        f"      - run: python -m pytest {new} --collect-only -q\n",
+        encoding="utf-8",
+    )
+    ((path, _),) = ntc.warnings_for(
+        [new], {"a": {new: _c(2, 2)}}, ntc.read_workflows([new], tmp_path)
+    )
+    assert path == new
 
 
 def test_a_file_one_step_ignores_and_another_runs_is_not_warned_about(tmp_path):
@@ -992,7 +1183,7 @@ def test_no_warning_where_a_running_list_names_it_or_some_test_ran(path):
 
 
 def test_a_list_that_deselects_it_does_not_count():
-    wfs = {"w.yml": _wf(whole=True, excluded=["python/tests/test_x.py"])}
+    wfs = {"w.yml": _wf(whole=True, excluded=["prefix:python/tests/test_x.py"])}
     ((_, msg),) = ntc.warnings_for(["python/tests/test_x.py"], {"a": {}}, wfs)
     assert "w.yml runs on this pull request, but leaves it out with --deselect or --ignore" in msg
 
