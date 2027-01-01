@@ -1036,7 +1036,6 @@ struct HeldRestartLimit {
     std::vector<double> cols_x;
     std::vector<double> cols_s;
     std::vector<double> cols_fs;
-    double cols_off = 0.0;
     std::exception_ptr cols_refusal;
     long cols_steps = 0;
     std::vector<int> cols_species;
@@ -1052,6 +1051,7 @@ struct HeldRestartLimit {
     std::vector<double> cols_s_start;
     std::vector<double> cols_powers;
     double cols_past = 0.0;
+    double cols_off = 0.0; // how long the first step from there is to be; 0: as CVODES picks it
 
     // Writes those entries of column `iS` at `u`, inside the window.
     void open_column(double u, int n, int iS, double *ySdot) const {

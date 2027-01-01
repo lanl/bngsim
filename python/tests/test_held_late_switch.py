@@ -437,6 +437,22 @@ def test_events_at_one_double_of_the_time_are_as_near_as_any(text, want):
         run(LONGEST, ["k"])
 
 
+@pytest.mark.parametrize("length", [4, 40, LONGEST])
+def test_an_event_fires_again_and_again_within_one_double_of_the_time(length):
+    # X comes to 1 every 0.11, and each time the event takes it back to 0 and counts. Over 2^50
+    # two or three of those firings come at each double of the time.
+    on = 2.0**length
+    made = (
+        "species X = 0, N = 0; k = 1; on = 1; R1: -> X; piecewise(k, time >= on, 0);"
+        "E1: at (X > 1): X = 0, N = N + 1;"
+    )
+    model = _model(made, on=on, k=1 / 0.11)
+    res = _run(model, [0.0, on + 1.0, on + 4.0], 1e-9, ["k"])
+    assert _of(res, "N").tolist() == [9.0, 36.0]
+    assert _of(res, "X") == pytest.approx([1 / 0.11 - 9, 4 / 0.11 - 36], abs=1e-6)
+    assert _column(res, "X") == pytest.approx([1.0, 4.0], abs=1e-6)
+
+
 @pytest.mark.parametrize("length", [4, 40, 50])
 def test_an_integration_that_fails_says_what_its_times_count_from(length):
     # X' = X^2 from 1, which is infinite 1 after it is switched on.
