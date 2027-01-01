@@ -553,6 +553,11 @@ class NetworkModel {
     // engine built per batch row finds them once.
     std::uint64_t definitions_epoch() const;
 
+    // Moves whenever a parameter that no function writes may have been given a
+    // value (set_param, a derived one re-derived, a branch slot): where it has
+    // not moved, none has. The functions' own slots are not counted.
+    std::uint64_t parameter_writes() const;
+
     // What the compiled SSA propensities are written from (issue #2349, part
     // 2): for each reaction, its rate parameter, its reactant multiplicities in
     // the order compute_rxn_rate multiplies them, and its reaction_rate_reads();

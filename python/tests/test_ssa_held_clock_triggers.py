@@ -4,12 +4,13 @@ the clock with a threshold, ahead of the loop and not before every firing.
 Before each firing the loop looked at every trigger that reads the clock across
 the window up to the firing's time. ``time >= 172800`` changes only where the
 clock passes its threshold, so the engine reads it ahead (at the next
-breakpoint, or a thousandth of the run on) and passes the windows before that
-without reading it. The engine decides this per trigger: its own text must read
-the clock only inside such comparisons, what it reads through the model's
-definitions must hold between breakpoints too, and it must read no state. It
-finds each change with its own evaluator, and does not take the time from where
-the breakpoint was placed.
+breakpoint, or a thousandth of the run on where a threshold is more than a
+number or a parameter) and passes the windows before that without reading it.
+The engine decides this per trigger: its own text must read the clock only
+inside such comparisons, what it reads through the model's definitions must hold
+between breakpoints too, and it must read no state. It finds each change with
+its own evaluator, and does not take the time from where the breakpoint was
+placed.
 
 The oracle is the same run with nothing held: with one seed the two draw the
 same numbers, so the trajectories are identical, not merely close. The models
@@ -485,13 +486,19 @@ def test_where_every_firing_refreshes_everything(name, nothing_held, monkeypatch
     assert np.array_equal(a2, b2)
 
 
-def test_few_firings_between_changes_are_looked_at_as_before():
-    """Where the windows are longer than the reading ahead, nothing is passed
-    on it, and the list says so."""
+def test_few_firings_between_changes():
+    """The windows are longer than a thousandth of the run. A plain threshold is
+    read as far ahead as it lies, and they are passed on that; a threshold with
+    arithmetic in it is read no further than the thousandth, so nothing is
+    passed on it, and the list says so."""
     sparse = "species S = 50, N = 0; J1: => S; 3; J2: S => ; 0.05*S; "
-    species, _, held = _run(sparse + "E: at (time >= 5): N = N + 100;", (0.0, 10.0), 11)
-    assert held == []
-    assert list(species[:, 1]) == [0] * 5 + [100] * 6
+    for event, want in (
+        ("E: at (time >= 5): N = N + 100;", [0]),
+        ("T = 2.5; E: at (time >= 2*T): N = N + 100;", []),
+    ):
+        species, _, held = _run(sparse + event, (0.0, 10.0), 11)
+        assert held == want
+        assert list(species[:, 1]) == [0] * 5 + [100] * 6
 
 
 def test_the_core_alone_holds_nothing_it_was_not_told_of():
