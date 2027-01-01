@@ -227,7 +227,7 @@ std::vector<FirstStep> Loop::take_limits(double t, const std::vector<double> *li
     return read_first_flows(integ, t, t_last - t, integ.state(), s, to_start, flows, of_s);
 }
 
-bool Loop::check_flows(double t, const double *s, const std::vector<double> *lim) {
+bool Loop::check_flows(double t, const double *s, const std::vector<double> *lim, bool bend) {
     const double *x = integ.state();
     const auto read_at = [&](double at) {
         return integ.flows(at, x, f.data(), nc > 0 ? s : nullptr, nc > 0 ? fs.data() : nullptr) &&
@@ -254,7 +254,7 @@ bool Loop::check_flows(double t, const double *s, const std::vector<double> *lim
     // Either is the edge of a power: a branch the plan marks not finite past its surface,
     // or columns that are not finite here.
     const bool opened = !cols || (plan.refusals.empty() && all_finite(fs)) ||
-                        columns_opening(integ, host, t, x, f, s, fs);
+                        columns_opening(integ, host, t, x, f, s, fs, bend);
     if (cols && opened && !all_finite(fs))
         columns_inside(integ, host, t, x, f, s, fs);
     host.require_finite(t, x, f.data(), cols ? fs.data() : nullptr);

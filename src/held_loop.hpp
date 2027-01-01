@@ -182,7 +182,9 @@ class Loop {
     // flows by their one-sided limit, in place of the right-hand side. Where the flows have no
     // value there it puts in `first_steps` how the run begins (read_first_flows). Whether the
     // integrator, once it has restarted, is to be given what this found (give_first_flows).
-    bool check_flows(double t, const double *s, const std::vector<double> *lim = nullptr);
+    // `bend`: as in columns_opening.
+    bool check_flows(double t, const double *s, const std::vector<double> *lim = nullptr,
+                     bool bend = false);
     void give_first_flows(double t);
     // Puts in `flows`, read at `t` where the state is, the limit just after of each entry that has
     // no value there or, by `lim`, another than the flows next to it. With `to_start`, one that

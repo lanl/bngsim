@@ -10,6 +10,7 @@
 #include <initializer_list>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -247,16 +248,17 @@ struct Power {
     std::vector<double> of;    // each entry's own exponent, plus 1
     // How long before the restart the state was on the surface. A restart that lands
     // past it has that much less of the integral ahead: what is behind is in the
-    // columns' jump, which reads the flows where the restart is.
+    // columns' jump, which reads the flows where the restart is. 0 over a bend, which has no
+    // jump: the integral is then all ahead.
     double past = 0.0;
 };
 
 class Powers {
   public:
     Powers(Integrator &integ, double t, const double *x, const std::vector<double> &f,
-           const double *s, const std::vector<double> &fs)
-        : integ_(integ), t_(t), x_(x), f_(f), s_(s), here_(fs), framed_(integ.columns_in_frames(t)),
-          grows_(fs.size()), on(fs.size()) {
+           const double *s, const std::vector<double> &fs, bool bend, double window)
+        : integ_(integ), bend_(bend), t_(t), x_(x), f_(f), s_(s), here_(fs),
+          framed_(integ.columns_in_frames(t)), grows_(fs.size()), on(fs.size()), longest(window) {
         std::transform(fs.begin(), fs.end(), on.begin(),
                        [](double v) { return static_cast<char>(!std::isfinite(v)); });
         // `read` looks up each column's flag, so a short list would be read past its end.
@@ -268,7 +270,6 @@ class Powers {
 
     // Whether an entry grows without bound towards the surface, or could not be told not to.
     bool find() {
-        longest = longest_window();
         if (!(longest > 0.0) || !read(longest) || !read(0.5 * longest))
             return false;
         if (!mark_growing())
@@ -334,7 +335,7 @@ class Powers {
             out.b[k] = gain(j, k) / (r - 1.0);
             out.still[k] -= out.b[k];
             const double grown = (here_[k] - out.still[k]) / out.b[k];
-            if (std::isfinite(grown) && grown > 1.0)
+            if (!bend_ && std::isfinite(grown) && grown > 1.0)
                 out.past = std::max(out.past, out.w * std::pow(grown, 1.0 / (out.p - 1.0)));
         }
         return true;
@@ -350,28 +351,15 @@ class Powers {
         std::vector<double> fs;
     };
 
-    // 2^-16 of the shorter of the time the state takes to move by its own size and the
-    // time itself, whose doubles the window has to be long beside.
-    double longest_window() const {
-        double x_scale = 0.0;
-        double f_max = 0.0;
-        for (std::size_t i = 0; i < f_.size(); ++i) {
-            x_scale = std::max(x_scale, std::fabs(x_[i]));
-            f_max = std::max(f_max, std::fabs(f_[i]));
-        }
-        if (!(f_max > 0.0))
-            return 0.0;
-        const double own = (x_scale > 0.0 ? x_scale : 1.0) / f_max;
-        return std::ldexp(t_ != 0.0 ? std::min(own, std::fabs(t_)) : own, -16);
-    }
-
-    // The right-hand side a time `w` after the restart. False where the clock is not moved
-    // by it, or an entry is not finite there.
+    // The right-hand side a time `w` after the restart. False where an entry is not finite
+    // there, as a power of the time is not once `w` is less than its doubles are apart. A power
+    // of the state can still be read then, and late in a run it has to be.
     bool read(double w) {
-        const double at = t_ + w;
-        w = at - t_;
-        if (!(w > 0.0))
-            return false;
+        double at = t_ + w;
+        if (std::fabs((at - t_) - w) < 0.25 * w)
+            w = at - t_;
+        else
+            at = t_;
         std::vector<double> xp(x_, x_ + f_.size());
         for (std::size_t i = 0; i < f_.size(); ++i)
             xp[i] += w * f_[i];
@@ -452,6 +440,7 @@ class Powers {
     }
 
     Integrator &integ_;
+    const bool bend_;
     double t_;
     const double *x_;
     const std::vector<double> &f_;
@@ -464,7 +453,7 @@ class Powers {
 
   public:
     std::vector<char> on; // the entries a window has to carry
-    double longest = 0.0;
+    const double longest;
 };
 
 // The state and the columns over the first `q_end` of time past the surface, by the
@@ -661,6 +650,34 @@ bool open_window(Integrator &integ, double t, const double *x, const std::vector
     return out.window > 0.0;
 }
 
+// How long the longest window may be, the shortest of them first: about 2^-16 of the time a species
+// takes to move by its own size, and no more than that of the time itself, whose doubles the
+// window has to be long beside. The fastest species is not always the one to go by: one that has
+// all but decayed still does so fast, and its window is too short to read the surface in. And by
+// the largest it is too long, late in a run, where a species counts the time.
+std::vector<double> longest_windows(double t, const double *x, const std::vector<double> &f) {
+    double x_scale = 0.0;
+    double f_max = 0.0;
+    double fastest = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < f.size(); ++i) {
+        x_scale = std::max(x_scale, std::fabs(x[i]));
+        f_max = std::max(f_max, std::fabs(f[i]));
+        if (x[i] != 0.0 && f[i] != 0.0)
+            fastest = std::min(fastest, std::fabs(x[i] / f[i]));
+    }
+    if (!(f_max > 0.0))
+        return {};
+    const double own = (x_scale > 0.0 ? x_scale : 1.0) / f_max;
+    const double most = std::ldexp(t != 0.0 ? std::min(own, std::fabs(t)) : own, -16);
+    // Powers of two, so that their halves stay exact when they are added to the time.
+    const auto rounded = [](double w) { return std::exp2(std::floor(std::log2(w))); };
+    std::vector<double> out;
+    for (double one = rounded(std::ldexp(fastest, -16)); one < rounded(most); one *= 256.0)
+        out.push_back(one);
+    out.push_back(rounded(most));
+    return out;
+}
+
 // D8's refusal of a restart at (t, x) with these right-hand sides; null where they are finite.
 std::exception_ptr refused(Host &host, double t, const double *x, const std::vector<double> &f,
                            const std::vector<double> &fs) {
@@ -675,12 +692,9 @@ std::exception_ptr refused(Host &host, double t, const double *x, const std::vec
 } // namespace
 
 bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
-                     const std::vector<double> &f, const double *s, std::vector<double> &fs) {
+                     const std::vector<double> &f, const double *s, std::vector<double> &fs,
+                     bool bend) {
     if (!all_finite(f) || !std::all_of(s, s + fs.size(), [](double v) { return std::isfinite(v); }))
-        return true;
-    Integrator::ColumnsOpening opening;
-    Powers powers(integ, t, x, f, s, fs);
-    if (!powers.find())
         return true;
     // What the columns move by over the window is a small part of what they do over the
     // run, by the time of the first rows a twentieth or less, and an error in it counts
@@ -688,16 +702,29 @@ bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
     static constexpr double kAgree = 1e-4;
     static constexpr double kAgreeTolerances = 1e4;
     const double agree = std::min(kAgree, kAgreeTolerances * integ.relative_tolerance());
-    const bool opens = open_window(integ, t, x, f, s, powers, agree, opening);
-    if (!opens && all_finite(fs) && powers.slight())
+    Integrator::ColumnsOpening opening;
+    std::optional<Powers> powers;
+    bool opens = false;
+    for (const double longest : longest_windows(t, x, f)) {
+        powers.emplace(integ, t, x, f, s, fs, bend, longest);
+        const bool found = powers->find();
+        opens = found && open_window(integ, t, x, f, s, *powers, agree, opening);
+        if (opens)
+            break;
+        if (!found)
+            powers.reset();
+    }
+    if (!powers)
+        return true;
+    if (!opens && all_finite(fs) && powers->slight())
         return true;
     if (!all_finite(fs))
-        opening.off = powers.nearest();
+        opening.off = powers->nearest();
     // The refusal of a run that cannot leave this start is of the surface, where the
     // entries that grow are infinite.
     std::vector<double> on_it = fs;
     for (std::size_t k = 0; k < fs.size(); ++k)
-        if (powers.grows(k))
+        if (powers->grows(k))
             on_it[k] = std::copysign(std::numeric_limits<double>::infinity(), fs[k]);
     if (!opens || !integ.set_columns_opening(t, x, opening, refused(host, t, x, f, on_it))) {
         fs = std::move(on_it);

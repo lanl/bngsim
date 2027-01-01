@@ -569,7 +569,8 @@ void ColumnsBatch::finish(bool changed) {
                            host.one_instant(at.t, loop.t_last),
                        at.s);
     if (steps_on && changed) {
-        given = loop.check_flows(at.t, s_after.data(), has_lim ? &lim : nullptr);
+        const bool bend = roots_flipped() && !moves_columns(integ, at.t, all.after);
+        given = loop.check_flows(at.t, s_after.data(), has_lim ? &lim : nullptr, bend);
         watch_columns_past_surfaces(integ, host, plan, at.t, integ.state(), s_after.data(),
                                     settled.surfaces);
         restart = true;
