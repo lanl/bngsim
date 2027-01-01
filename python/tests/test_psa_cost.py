@@ -37,7 +37,7 @@ end groups
 # The same with a rate that reads a function.
 HILL = GROWTH.replace(
     "begin species",
-    "begin functions\n  1 up() 200*(0.05+Btot^2/(900+Btot^2))\nend functions\nbegin species",
+    "begin functions\n  1 up() 0.5*kin*(0.05+Btot^2/(900+Btot^2))\nend functions\nbegin species",
 ).replace("  1 0 1 kin\n", "  1 0 1 up\n")
 
 
@@ -69,7 +69,9 @@ def _leap(counts, n_c):
     return max(1.0, np.floor(min(counts) / n_c))
 
 
-@pytest.mark.parametrize("n_c", [3.0, 20.0, 1e9])
+# At 95, A (about 200) passes 2 N_c both ways, and the leap of the reaction
+# that only makes it goes between 1 and 2.
+@pytest.mark.parametrize("n_c", [3.0, 20.0, 95.0, 1e9])
 def test_each_firing_takes_the_leap_of_the_state_before_it(n_c, tmp_path):
     """Read from a row per firing: the leap is floor(min(n) / N_c) over what the
     reaction takes and makes, at the state it fires from, and the diagnostics
@@ -112,7 +114,7 @@ def test_each_firing_takes_the_leap_of_the_state_before_it(n_c, tmp_path):
             assert any(np.array_equal(step, d) for d in allowed), (k, x[k], step)
             leaps.add(float(np.abs(step).max()))
     diag = res.psa_diagnostics
-    assert (max(leaps) > 2) == (n_c < 1e9), leaps
+    assert (diag["speedup"] > 1.001) == (n_c < 1e9), leaps
     assert diag["speedup"] == pytest.approx(exact / scaled, rel=1e-9)
     assert diag["peak_population"] == peak
 
@@ -124,10 +126,11 @@ def test_the_compiled_rates_give_the_interpreted_psa_run(n_c, tmp_path, monkeypa
     monkeypatch.setenv("BNGSIM_SSA_SELECT", "fenwick")  # one order of summing
     model = _model(tmp_path, HILL)
     _, want = _run(model, poplevel=n_c)
-    _, got = _run(model, poplevel=n_c, codegen=None)
+    sim, got = _run(model, poplevel=n_c, codegen=None)
     assert want.ssa_diagnostics["propensity_backend"] == "interpreted"
-    if got.ssa_diagnostics["propensity_backend"] == "interpreted":
+    if not sim._ssa_propensity_lib:
         pytest.skip("no C compiler: the library cannot be built here")
+    assert got.ssa_diagnostics["propensity_backend"] == "cc"
     assert want.psa_diagnostics["speedup"] > 1.1
     np.testing.assert_array_equal(np.asarray(got.species), np.asarray(want.species))
 
@@ -149,8 +152,14 @@ def test_the_table_gives_the_psa_run_without_it(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("codegen", [None, False], ids=["compiled", "interpreted"])
-@pytest.mark.parametrize("text", [GROWTH, HILL], ids=["mass_action", "functional"])
-def test_a_rate_constant_a_stop_callback_sets_holds_from_there(text, codegen, tmp_path):
+@pytest.mark.parametrize(
+    ("text", "name", "value", "most"),
+    [(GROWTH, "kout", 40.0, 0.3), (HILL, "kout", 40.0, 0.3), (HILL, "kin", 1.0, 0.3)],
+    ids=["mass_action", "beside_a_functional", "in_a_functional"],
+)
+def test_a_rate_constant_a_stop_callback_sets_holds_from_there(
+    text, name, value, most, codegen, tmp_path
+):
     """The table and the library read the parameters as they stood at the start;
     PSA reads them as they stand, as it did through the interpreter."""
     model = _model(tmp_path, text)
@@ -160,10 +169,11 @@ def test_a_rate_constant_a_stop_callback_sets_holds_from_there(text, codegen, tm
     def tail(change):
         model.reset()
         model.set_param("kout", 2.0)
+        model.set_param("kin", 400.0)
 
         def stop(k, *_):
             if change and k == 2:
-                model._core.set_param("kout", 40.0)
+                model._core.set_param(name, value)
             return False
 
         sim = bngsim.Simulator(model, method="psa", poplevel=5.0, codegen=codegen)
@@ -173,4 +183,32 @@ def test_a_rate_constant_a_stop_callback_sets_holds_from_there(text, codegen, tm
         return np.asarray(res.species_data).reshape(9, -1)[4:, 0].mean()
 
     kept, moved = tail(False), tail(True)
-    assert moved < 0.3 * kept, (kept, moved)  # A leaves twenty times as fast
+    assert moved < most * kept, (kept, moved)
+
+
+def test_the_peak_counts_a_species_that_is_only_made(tmp_path):
+    """X passes no threshold and no rate reads it, so nothing but the peak does."""
+    text = GROWTH.split("begin species")[0] + (
+        "begin species\n  1 X() 0\nend species\nbegin reactions\n  1 0 1 kin\nend reactions\n"
+    )
+    _, res = _run(_model(tmp_path, text), poplevel=1e9)
+    made = res.solver_stats["n_steps"]
+    assert made > 1000
+    assert res.psa_diagnostics["peak_population"] == made
+
+
+def test_a_leap_an_event_raised_comes_down_again():
+    """An event puts X at 2 N_c, where making it leaps by 2. The next firing
+    takes X below, and from there every firing is of one molecule."""
+    pytest.importorskip("antimony")
+    model = bngsim.Model.from_antimony_string(
+        "species S = 1000, X = 0; J1: S => S + X; 0.005*S; J2: X => ; X; E1: at time > 5: X = 40;"
+    )
+    sim = bngsim.Simulator(model, method="psa", poplevel=20.0, codegen=False)
+    res = sim.run(t_span=(0.0, 30.0), n_points=4, seed=1, output_step_interval=1)
+    t = np.asarray(res.time)
+    x = np.asarray(res.species)[:, list(res.species_names).index("X")]
+    assert x.max() >= 38
+    below = (x[:-1] < 40) & (t[1:] > 5.0) & (x[1:] < 38)
+    assert below.sum() > 50
+    assert np.abs(np.diff(x))[below].max() == 1
