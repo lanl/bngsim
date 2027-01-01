@@ -585,30 +585,37 @@ def test_a_run_moving_no_parameter_compares_none(tmp_path, monkeypatch, law):
     assert carries(t_span=(0.0, 3.0)) == 0
 
 
-def _legs(tmp_path, text, switches):
+def _legs(tmp_path, text, switches="held", *, noted=None):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        model = _load(tmp_path, text, f"legs_{switches}")
+        model = _load(tmp_path, text, f"legs_{switches}_{noted}")
         sim = bngsim.Simulator(model, method="ode", switches=switches)
+        if noted is not None:
+            sim._held._legs_matter = noted
         first = sim.run(t_span=(0.0, 2.0), n_points=5, **EXACT)
         model.set_concentration("X()", 3.0)
-        return sim, [_bytes(first), _bytes(sim.run(t_span=(2.0, 4.0), n_points=5, **EXACT))]
+        runs = [first, sim.run(t_span=(2.0, 4.0), n_points=5, **EXACT)]
+        return sim, [(_bytes(run), run.solver_stats) for run in runs]
 
 
 def test_a_run_notes_where_it_ends_only_for_what_reads_it(tmp_path):
     """Z' = k1 is a counter clock. With no switch on it a run that goes on from another has
-    nothing to take over, and where each ends is not noted: the two legs are the previous
-    engine's, to the bit. With a switch that reads the clock it is."""
-    sim, legs = _legs(tmp_path, _net("k1"), "held")
+    nothing to take over, and where each ends is not noted: the two legs are those of an
+    engine made to note it, to the bit, and the first is the previous engine's. With a switch
+    that reads the clock it is noted."""
+    sim, legs = _legs(tmp_path, _net("k1"))
     assert sim._held.schedule.clocks and not sim._held.slots
     assert not sim._held.leg_ends()[1]
-    assert legs == _legs(tmp_path, _net("k1"), "live")[1]
+    noting, with_notes = _legs(tmp_path, _net("k1"), noted=True)
+    assert len(noting._held.leg_ends()[1]) == 2
+    assert legs == with_notes
+    assert legs[0] == _legs(tmp_path, _net("k1"), "live")[1][0]
 
     on_the_clock = _net("k1").replace("1 0 2 f", "1 0 2 k1").replace("2 1 0 k2", "2 1 0 g")
     on_the_clock = on_the_clock.replace(
         "end functions", "    2 g() if(Zobs>3,k2,0)\nend functions"
     )
-    sim, _ = _legs(tmp_path, on_the_clock, "held")
+    sim, _ = _legs(tmp_path, on_the_clock)
     assert len(sim._held.leg_ends()[1]) == 2
 
 
