@@ -590,10 +590,10 @@ engine derives it once per model.
 The cases below were written before the held engine, and each names the bugs it
 showed on the engine of the time (`switches="live"`). The points that failed were
 marked against their issues: 1,142 of the first 65 cases' at #2036, and more from
-#2046's and #2071's. **On the held engine every mark has come out but
-`late_switch`'s 12 (#1836)**: over 2^46 and 2^50 time units the doubles near the
-switch are coarse, and a column's error grows as rtol tightens. `--switches live`
-still shows the rest.
+#2046's and #2071's. **On the held engine every mark has come out**, the last of
+them `late_switch`'s 12 (#1836): over 2^46 and 2^50 time units the doubles near the
+switch are coarse, and a column's error grew as rtol tightened. `--switches live`
+still shows them.
 
 | issue | what the engine before #2060 did | where |
 |---|---|---|

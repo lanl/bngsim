@@ -672,7 +672,8 @@ std::vector<double> longest_windows(double t, const double *x, const std::vector
     // Powers of two, so that their halves stay exact when they are added to the time.
     const auto rounded = [](double w) { return std::exp2(std::floor(std::log2(w))); };
     std::vector<double> out;
-    for (double one = rounded(std::ldexp(fastest, -16)); one < rounded(most); one *= 256.0)
+    const double first = rounded(std::ldexp(fastest, -16));
+    for (double one = first; one > 0.0 && one < rounded(most); one *= 256.0)
         out.push_back(one);
     out.push_back(rounded(most));
     return out;

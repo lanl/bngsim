@@ -191,9 +191,8 @@ schedule follows each clock from where the run starts, `x_i(t) = x_i(t_start)
 + r_i·(t − t_start)`, with its rate `r_i` read at the start
 (`CrossingSchedule.clock_rates`), and a probe reads each clock there at the
 time it is read. The branch flips on the stop whatever value the integrated
-clock holds there, so the clock is not nudged onto its threshold, but for one
-case: where the side just set cannot be evaluated at the clock as integrated
-(below, under the run loop).
+clock holds there. The run then puts the clock on the value the plan has for it
+at that time, which is a rounding error away (below, under the run loop).
 
 An event trigger that compares the state as well as a counter clock, such as
 `c > 5 && X > 1`, is rooted, and its clock comparison reads a slot
@@ -615,31 +614,65 @@ contract's terms:
 - **D2 (a)**: two instants a double apart are two instants. The second is
   applied where the run stands, with no step, so CVODES' `CV_TOO_CLOSE` never
   reaches the caller. A row within the solver's roundoff of the start or of a
-  restart is owed the same way (#1646), unless the model moves over that gap by
-  more than its tolerance, which the previous engine refuses too.
-- **D7, D8**: at an instant whose flows on the branches just set are not
-  finite, the loop moves each moving counter clock that stands within one
-  instant of where the plan has it (`HeldPlan.clocks`, or those of the last
-  replan: `x_i(t_start) + r_i·(t − t_start)`) to that value, and reads the
-  flows again. This first reading takes every amount as it stands, below 0 too: a
-  clock can count up to 0 (`Integrator::flows_as_they_stand`). If they are still not
-  finite, they are read a little later along the run's own path (below), and where
-  that does not help either the run is refused with `solver.branch_not_finite`. The integrated clock can stand a
-  double short of a crossing, and the side inside a pulse that opens there as
-  a power of the clock's distance past it, `((t − t*)/D)^0.2`, is NaN a double
-  before t\*: 496.99999999999994 for 497 in SIR_v4's shape, at some tolerances
-  and row counts and not at others, and on Linux at others than on macOS.
-  Where the flows are finite, the clock is left where it was integrated: the
-  branch is held, so a clock a rounding error off changes no side, and a run
-  that went through before gives the same result. An instant on the run's
-  last row has its flows read for this alone: the clock is moved there as at
-  any other instant, so the row reports the side the instant set (a counter
-  of 99.99999999999999 would give a NaN rate in the last row of a run to day
-  100), and flows still not finite there are not refused (D8). One instant is that engine's
-  `one_switch_instant`, 64 ulps (`kSwitchInstantUlps`), read through the host
-  (`Host::one_instant`), as the plan reads a clock's rounding
-  (`_within_clock_rounding`, #737). The previous engine moves every clock that
-  stands short of its threshold onto the threshold, within 1e-9 of it (#82).
+  restart is owed the same way (#1646). Where the model moves over that gap by
+  more than its tolerance, a run that has restarted steps over it on the
+  solver's own clock (below, #1836). One that stands at its start refuses the
+  row, as the previous engine does.
+- **D7, D8**: at each instant of the plan, the loop first moves each counter
+  clock that stands within one instant of where the plan has it
+  (`HeldPlan.clocks`, or those of the last replan: `x_i(t_start) + r_i·(t −
+  t_start)`) to that value (`Loop::land_clocks`). The integrated clock stands a
+  rounding error to one side of the crossing or the other, 496.99999999999994
+  for 497 in SIR_v4's shape, at some tolerances and row counts and not at
+  others, and on Linux at others than on macOS. The side inside a pulse that
+  opens there as a power of the clock's distance past it, `((t − t*)/D)^0.2`,
+  is NaN a double before t\*. A few doubles past it the power is already far
+  from its value on the edge, the more so the later in a run it is (#1836). A
+  row on the instant, the last row of a run included, reads the clock as it was
+  moved. One instant is that engine's `one_switch_instant`, 64 ulps
+  (`kSwitchInstantUlps`), read through the host (`Host::one_instant`), as the
+  plan reads a clock's rounding (`_within_clock_rounding`, #737). A clock
+  further off than that is left where it is: an event or a rate has moved it
+  since the plan was made. In a run with columns the flows before the instant
+  are read at the clock as moved too, unless they are not finite there. The
+  previous engine moves every clock that stands short of its threshold onto
+  the threshold, within 1e-9 of it (#82).
+
+  Where the flows on the branches just set are not finite, they are read a
+  little later along the run's own path (below). Where that does not help
+  either, the run is refused with `solver.branch_not_finite`. Flows that are
+  not finite on the run's last row are not refused.
+
+### The solver's own clock (#1836)
+
+CVODES adds each step to its time. Late in a long run the doubles are far apart: at
+t = 1e14 a 64th. A step shorter than half of that leaves the time where it was, and any
+other is rounded, so the run takes one step and CVODES counts another. After a switch
+the first steps are as short as the tolerance asks, whatever the time. So a switch late
+in a run gave wrong columns with no error, or ended the run, and a tighter tolerance
+made it worse.
+
+So each restart of a held run starts CVODES' time at 0 again. `SolverClock`
+(`src/solver_clock.hpp`) says which time of the run a time of the solver's stands for.
+The code calls the run's times `t` and the solver's `u`. The two are the same until the
+first restart, so a run with none takes the steps it took before.
+
+- The run's time at `u` is the last double at or before it, and `own(T)` is the first
+  `u` that is not before T. Both are worked out from the exact sum. So a condition on
+  the time turns at `own(T)` on the solver's clock and nowhere else, whoever looks for it.
+- Everything the model reads is read at the run's time: the callbacks turn `u` into it
+  (`run_time` in `src/cvode_simulator.cpp`). An instant, a row, and the time an event
+  reads are doubles of the run's time, as they were.
+- A state can cross its surface between two doubles of the run. The run stands at the
+  one before, and the clock keeps the rest (`past_`), so that the time to the next
+  instant is right. Two crossings can then come at one double of the run, one after the
+  other. The checks of what comes close together (`check_order_nearby`, the events
+  beside an instant, `CrossingGuard`) count the second as coming after the first.
+- A rate that reads `time()` still has steps in it, one for each double of the run.
+
+The clock helps only from the first restart on. A run that *starts* far from 0 takes its
+first steps on the run's time, and the checks on such a start are as they were
+(`_refuse_so_far_out`, `refuse_a_start_too_far`).
 
 The loop stops on every instant and pulse stop it reaches. The run's
 `timeout=` covers the whole run, the plan included: the plan reads the clock as
@@ -876,7 +909,10 @@ generated derivative of a power is written to give 0 where the power has none.
 CVODES cannot step from there either: its first guess leaves an empty pool that
 fills through another where it is, and it would read the rate at the instant
 again. So the restart is given the state at the end of one of those looks
-(`Integrator::set_first_steps`), and goes on from there.
+(`Integrator::set_first_steps`), and goes on from there. The length of a look is not
+rounded to the doubles of the time (#1836). Late in a run the looks are shorter than
+those are apart: a flow that is a power of the state is read there all the same, and one
+that is a power of the time has no value there, so that look is given up.
 
 - Where every entry tends to a number, that is the longest look of at most 2^-18 of
   what is left of the run, since close by a flow that is the difference of two is lost
@@ -921,7 +957,15 @@ the integrator the result (`Integrator::set_columns_opening`). It goes along a
 straight line with the window's integral, so columns read inside the window (at a
 row, an event, another crossing or the run's end) are moved from the line to the
 power (`HeldRestartLimit::read_column`). A column in a frame needs no window and
-gets none. Where no window's two results agree, the run is refused by name, as on
+gets none. The window has to be short beside the time the state takes to move, and not
+so short that the power is lost in the rounding of the state. That time is the fastest
+species' own, or a longer one where the fastest has all but decayed. So windows are
+tried from 2^-16 of the fastest species' time scale up, 256 times longer each, and the
+first whose two results agree is taken (`longest_windows`, #1836). The crossing is
+located a rounding error past the surface. Where the columns jump, the jump is read there
+and has that stretch of the integral in it, so the window leaves it out. Where the flows
+only bend there is no jump, and the window takes it in (`bend`). Where no window's two
+results agree, the run is refused by name, as on
 the surface; so is one where two powers of different exponents open at one
 crossing. At p of about 0.2 and less the columns can stay 1e-6 to 2e-5 of
 themselves off, however tight `rtol` is. Where the state's own right-hand side is
@@ -1002,8 +1046,8 @@ G6). After each internal step `[t_a, t_b]`, `HeldStepScreen::screen`
 `kHeldScreenPoints` (= 15) evenly spaced interior points, refines local minima
 of `|g|` with `kHeldScreenGolden` (= 24) golden-section iterations (D14), and
 bisects any interior crossing or parked root exit to `kHeldRootTolUlps` (= 100)
-unit roundoffs of `|t| + |h|`, or, for a root on t, to the first double past it
-(D11). Roots that fall after the current output row are queued and delivered
+unit roundoffs of `|t| + |h|`, with `t` on the solver's clock, or, for a root on t, to
+the first double of the run past it (D11). Roots that fall after the current output row are queued and delivered
 after that row is recorded. The roots that read the time alone are looked for in
 another way as well ("Conditions on the time", below).
 
@@ -1519,10 +1563,10 @@ and in one with sensitivity columns.
 | `time()`, `state()` | where the integrator stands: the last time `advance` reached or `restart` put it at, and the state there |
 | `sensitivities()` | the columns there, column-major, as the crossing record holds them; null in a plain run |
 | `advance(tout, stop)` | steps toward `tout`, never past `stop`, and returns either at `min(tout, stop)` or at an earlier located root (`AdvanceOutcome::Root`, #2055); an integrator told to take one step at a time, as a march to a steady state has it, returns after each (`AdvanceOutcome::Step`, #2058). One told what may end the run (`watch`) returns where that starts to hold (`AdvanceOutcome::Stopped`, #2489) |
-| `restart(t, x, s)` | restarts at (t, x) with the columns `s`, dropping the history, so the next step is a first step (G4); CVODES does this with `CVodeReInit`, and `CVodeSensReInit` for the columns |
+| `restart(t, x, s)` | restarts at (t, x) with the columns `s`, dropping the history, so the next step is a first step (G4); CVODES does this with `CVodeReInit` at 0 on its own clock (#1836), and `CVodeSensReInit` for the columns |
 | `flows_ahead(f)` | the right-hand side on what is left of the step it is inside of, on the branches held now; false where there is none, or where it has to restart anyway (D19) |
 | `goes_on_over(before)` | asked at the same time with the branches changed and `before` from `flows_ahead`: whether the integrator goes on past the crossing with its history, and no restart (D19) |
-| `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, so it cannot step there (D2 (a)); CVODES' band is `near_output`, the one the previous engine's warm run reads (#1501) |
+| `too_close(t)` | whether `t` is within the solver's roundoff of where it last restarted, with no step since, and the model does not move by its tolerance before it, or it cannot be stepped there (D2 (a)); CVODES' band is `near_output`, the one the previous engine's warm run reads (#1501) |
 | `flows(t, x, f, s, fs)` | the right-hand side on the branches the model holds now, and the columns' into `fs` where the integrator can evaluate it outside a step (it says whether it did) |
 | `flows_with_scale(t, x, f, f_scale, f_terms)` | evaluates the right-hand side together with per-species additive flow term scales and counts for `dot_plus_scaled` (G9, #2055) |
 | `parameters_changed()` | a branch slot was set: the integrator reads the parameters again |
@@ -1733,6 +1777,7 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_followers.hpp`, `held_followers.cpp` | an event, or a switch, that turns because another switch flipped, and how fast the columns move it |
 | `src/integrator.hpp` | the interface it steps the solver through |
 | `src/held_integrator.hpp`, `held_integrator.cpp` | CVODES behind that interface: the steps, the restarts and the output rows |
+| `src/solver_clock.hpp` | the time CVODES keeps, which starts at 0 at each restart, and the run's time there |
 | `src/held_screen.hpp`, `held_screen.cpp` | the search of each step for crossings |
 | `src/held_clock.hpp`, `held_clock.cpp` | the search ahead of the run for the crossings of the conditions that read the time alone |
 | `src/held_clock_search.hpp`, `held_clock_search.cpp` | how one function of the time is searched |

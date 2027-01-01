@@ -28,6 +28,7 @@ since the late switch.
 from __future__ import annotations
 
 import math
+import re
 import warnings
 
 import bngsim
@@ -56,7 +57,7 @@ def _run(model, rows, rtol, params=None):
     with warnings.catch_warnings():
         warnings.simplefilter("error", bngsim.RoundoffStepWarning)
         sim = bngsim.Simulator(model, "ode", sensitivity_params=params)
-        res = sim.run(sample_times=rows, rtol=rtol, atol=rtol / 100)
+        res = sim.run(sample_times=rows, rtol=rtol, atol=rtol / 100, timeout=120)
     assert res.solver_stats["n_roundoff_steps"] == 0
     return res
 
@@ -127,6 +128,33 @@ def test_a_switch_soon_after_a_far_start(start):
     assert _column(res, "X") == pytest.approx(-K * np.exp(-K * (u - 8)), rel=1e-7)
 
 
+@pytest.mark.parametrize("sparse", [False, True])
+@pytest.mark.parametrize(("jacobian", "codegen"), [("auto", True), ("auto", False), ("fd", True)])
+def test_each_jacobian_is_read_at_the_runs_time(jacobian, codegen, sparse):
+    # X follows S a thousand times faster than S moves, at a rate that reads the time. With the
+    # solver's own time in it that rate would be next to nothing, and no step could be longer than
+    # a thousandth.
+    on = 2.0**20
+    text = """
+    species X = 0, S = 1; on = 1; k = 1e-3;
+    R1: -> X; piecewise(k*time*(S - X), time >= on, 0);
+    R2: S -> ; piecewise(0.5*S, time >= on, 0);
+    """
+    sim = bngsim.Simulator(
+        _model(text, on=on),
+        "ode",
+        jacobian=jacobian,
+        codegen=codegen,
+        force_dense_linear_solver=not sparse,
+        force_sparse_linear_solver=sparse,
+    )
+    u = np.array([1.0, 2.0, 4.0])
+    res = sim.run(sample_times=[0.0, *(on + u)], rtol=1e-6, atol=1e-8)
+    assert _of(res, "S") == pytest.approx(np.exp(-0.5 * u), rel=1e-4)
+    assert _of(res, "X") == pytest.approx(np.exp(-0.5 * u), rel=1e-3)
+    assert res.solver_stats["n_steps"] < 300
+
+
 # ── A crossing of the state soon after ──
 
 
@@ -191,6 +219,22 @@ def test_the_columns_of_a_bend_with_an_unbounded_slope(power, beside):
             assert got == pytest.approx(-_past((on + u) - on, power), abs=near), (switch, length)
 
 
+@pytest.mark.parametrize("length", [1, 24, 36])
+def test_a_bend_has_nothing_behind_it(length):
+    # With X and Z alone the run goes on from just past 0.5, where the column of a power this
+    # small already stands at (4e-16)^0.15, 0.005. A bend steps nothing at the crossing itself, so
+    # that much is not put on top of it once more.
+    on = 2.0**length
+    u = np.array(ROWS)
+    text = f"""
+    species X = 0; species Z = 0; k = {K}; on = 1;
+    R1: -> X; piecewise(k*(1-X), time >= on, 0);
+    R2: -> Z; piecewise((X-0.5)^0.15, X > 0.5, 0);
+    """
+    res = _run(_model(text, on=on), [0.0, *(on + u)], 1e-8, ["on"])
+    assert _column(res, "Z") == pytest.approx(-_past(u, 0.15), abs=2e-5)
+
+
 def test_a_bend_that_also_jumps_counts_what_is_behind_it_once():
     u = np.array(ROWS)
     made = "R2: -> Z; piecewise(1 + (X-0.5)^0.2, X > 0.5, 0);"
@@ -215,10 +259,13 @@ R2: -> Z; piecewise(1, X > th, 0);
 
 
 @pytest.mark.parametrize("name", ["sigma", "th"])
+@pytest.mark.parametrize("before", [0.0, 1e-12])
 @pytest.mark.parametrize("length", [1, 20, 40, LONGEST])
-def test_crossings_whose_order_matters_are_refused_late_too(length, name):
+def test_crossings_whose_order_matters_are_refused_late_too(length, before, name):
+    # X comes to th `before` the time comes to sigma. That is far less than either is known to,
+    # but late in the run it puts the two a double of the time apart.
     on = 2.0**length
-    model = _model(ORDER_MATTERS, on=on, sigma=on + 1, th=1.0)
+    model = _model(ORDER_MATTERS, on=on, sigma=on + 1, th=1.0 - before)
     sim = bngsim.Simulator(model, "ode", sensitivity_params=[name])
     with pytest.raises(bngsim.SensitivityRefusedForParametersError):
         sim.run(sample_times=[0.0, on + 0.5, on + 2.0], rtol=1e-8, atol=1e-10)
@@ -238,3 +285,19 @@ def test_an_integration_that_fails_says_what_its_times_count_from(length):
     assert on <= stood <= on + 1.0, msg
     assert "counted from t = " in msg, msg
     assert float(msg.split("counted from t = ")[1].split(",")[0]) == on, msg
+
+
+def test_a_state_refused_below_0_is_told_the_runs_time():
+    # P has come to its atol below 0 after 1, and A's law has no value further down.
+    on = 2.0**20
+    text = (
+        "species A = 1; P = 0; P' = piecewise(-1e-10, time >= on, 0); on = 1;"
+        "R1: A -> ; 0.1*A*P^0.5;"
+    )
+    sim = bngsim.Simulator(_model(text, on=on), "ode")
+    with pytest.raises(bngsim.SimulationError, match="where the run has carried") as info:
+        sim.run(sample_times=[0.0, on + 0.25, on + 20.0], rtol=1e-8, atol=1e-10, timeout=60)
+    told = re.search(r" by t=([0-9.eE+-]*[0-9])", str(info.value))
+    assert told is not None, str(info.value)
+    # To the 9 digits it is given in.
+    assert float(told.group(1)) == pytest.approx(on + 1.0, abs=5e-3), str(info.value)

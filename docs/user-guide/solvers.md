@@ -593,7 +593,9 @@ delay that stands at 0 can come back as 0 there, with no warning.
 
 The doubles are coarse far from 0: 1.2e-4 apart at `t = 1e12`, 0.125 apart at
 `1e15`. A step shorter than that spacing is rounded, and the trajectory goes
-wrong.
+wrong. This is about where a run starts. A switch or an event late in a long run
+is as accurate as an early one; see [A switch late in a long
+run](#a-switch-late-in-a-long-run).
 
 **A model that reads no clock** is moved. An ODE run (`method="ode"`) whose end
 nearer 0 is at 2^20 (1,048,576) or beyond is integrated on the time since its
@@ -635,10 +637,7 @@ their own clock from a far start for every model.
 
 **A switch on a counter clock** (an `if()` on a species with `C' = 1`) reads no
 clock of the run, so a model that has no other switch or event runs from a far
-start as it does from 0. Late switches in a very long run are taken where the
-clock is coarse, and their sensitivities can be badly wrong, or lost, with no
-error. A run whose steps there were too small to move the clock warns
-`RoundoffStepWarning`.
+start as it does from 0.
 
 **A run CVODE cannot step through ends with an error.** CVODE is given no
 largest step unless `max_step=` asks for one, and grows its step up to tenfold
@@ -711,6 +710,28 @@ as `np.union1d` of a grid and measured times gives (`0.3` and
 of the scale it reaches. A grid finer than the doubles, such as 11 points over
 `(1e17, 1e17 + 10)`, rounds its times onto `t0` and `t0 + 16`: its rows at
 `t0` are right, and the first at `t0 + 16` is refused.
+
+After an event or a switch, the output is not refused: the solver steps to it, on a
+clock of its own (below).
+
+### A switch late in a long run
+
+After a switch or an event the solver starts again, with very short steps. Late in a
+long run those steps are shorter than the doubles near `t` are apart. So BNGsim has the
+solver count its time from the last switch or event, and not from `t = 0`. The values
+and the sensitivities after a late switch are then as accurate as after an early one.
+With a switch 2.5 before the end of a run over `2^46` (7e13) time units, both are good
+to about `rtol`.
+
+Two limits remain, and neither comes from the solver:
+
+- A switch time is a double. Near `t = 1e15` the doubles are 0.125 apart, so a switch
+  there can only be at a multiple of 0.125.
+- A rate law that reads `time()` gets a double too, so late in a run it goes up in
+  steps.
+
+To get past them, count the time from nearer the switch. With `switches="live"` late
+switches are less accurate, and their sensitivities can be badly wrong with no error.
 
 ### Steps too small to move the clock
 
