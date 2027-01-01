@@ -61,3 +61,12 @@ def test_up_to_the_edge_it_is_answered():
     a, c = np.asarray(_sim("ln(1 - A)").run((0, t), 2, rtol=1e-10, atol=1e-12).species)[-1]
     assert a == pytest.approx(t, abs=1e-9)
     assert c == pytest.approx(-(1 - t) * np.log(1 - t) - t, abs=1e-6)
+
+
+@pytest.mark.parametrize("max_steps", [86, 100, 132])
+def test_a_far_clock_in_short_batches_is_answered(max_steps):
+    """From t = 1e16 the doubles are 2 apart, and the first hundred steps are shorter than that."""
+    src = "model m\n species A = 1, B = 0; J1: A -> B; A*(1 + 0.5*sin(time));\nend"
+    sim = bngsim.Simulator(bngsim.Model.from_antimony_string(src), method="ode")
+    result = sim.run((1e16, 1.5e16), 3, max_steps=max_steps, timeout=_TIMEOUT)
+    assert np.asarray(result.species)[-1] == pytest.approx([0, 1], abs=1e-6)
