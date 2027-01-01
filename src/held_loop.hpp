@@ -152,16 +152,17 @@ class Loop {
 
     // In a plain run. A run with columns has ColumnsBatch.
     void apply_plain(double t, const Stop *stop, const std::vector<RootHit> &hits, double root_tol);
-    // Its scheduled flips; each surface's residual before them goes in `u_arrived`. Whether it left
-    // the flows after them in `f`.
-    bool flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes &out);
+    // Its scheduled flips; each surface's residual before them goes in `u_arrived`.
+    void flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes &out);
     // Puts each switch on a surface, at one of `hits` or parked there, on a side by G9.
     void settle(double t, const std::vector<RootHit> &hits, const std::vector<double> *u_arrived,
                 Changes &out);
-    // Reads the flows at an instant `t` into `flows`. Where they are not finite as they stand on
-    // the branches just set, it first moves each of `clocks` to where the plan has it (D7), where
-    // the run integrated it within one instant of there and not on it, and reads them again.
-    void read_landing_clocks(const HeldClocks &clocks, double t, std::vector<double> &flows);
+    // Moves each of `clocks` to where the plan has it at an instant `t` (D7), where the run
+    // integrated it within one instant of there: a rounding error to either side of a pulse's
+    // edge, a power of the clock's distance from it is not finite, or is far from its value there.
+    // Not one that would go over a surface there, or onto it: the run finds that crossing itself,
+    // which is not the switches' of this instant. Whether it moved one.
+    bool land_clocks(const HeldClocks &clocks, double t);
 
     // The end of a plan worked out again at `t`, for which there is no more to plan on the last
     // row.
@@ -182,7 +183,9 @@ class Loop {
     // flows by their one-sided limit, in place of the right-hand side. Where the flows have no
     // value there it puts in `first_steps` how the run begins (read_first_flows). Whether the
     // integrator, once it has restarted, is to be given what this found (give_first_flows).
-    bool check_flows(double t, const double *s, const std::vector<double> *lim = nullptr);
+    // `bend`: as in columns_opening.
+    bool check_flows(double t, const double *s, const std::vector<double> *lim = nullptr,
+                     bool bend = false);
     void give_first_flows(double t);
     // Puts in `flows`, read at `t` where the state is, the limit just after of each entry that has
     // no value there or, by `lim`, another than the flows next to it. With `to_start`, one that

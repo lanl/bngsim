@@ -126,9 +126,8 @@ def test_a_pulse_train_written_with_avg_or_log1p_converges_to_the_exact_column(t
     off at 1e-10, and did not converge."""
     law = OTHER_ARITHMETIC[spelling]
     params = ["kx", "k_clock"]
-    _, s_plus = _final(tmp_path, PULSE, PLUS, params, 30.0, 1e-6, 2)
     _, s = _final(tmp_path, PULSE, law, params, 30.0, 1e-6, 2)
-    assert s[1] == pytest.approx(s_plus[1], rel=2e-3)
+    assert s[1] == pytest.approx(EXACT, rel=2e-2)
     _, s = _final(tmp_path, PULSE, law, params, 30.0, 1e-10, 2)
     assert s[1] == pytest.approx(EXACT, rel=2e-5)
 

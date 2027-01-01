@@ -2534,7 +2534,8 @@ class TestTheModelTheIssueFound:
         mysterious."""
         run = _sens(tmp_path, [], name="hop0.net", text=HOPFIELD)
         x = np.asarray(run.species)
-        assert np.max(np.abs(x[:, 0] - x[:, 2])) == 0.0
+        # A rounding apart at most: the solver's own sums are not symmetric.
+        assert np.max(np.abs(x[:, 0] - x[:, 2])) <= 4 * np.finfo(float).eps
 
     def test_it_runs_and_matches_a_finite_difference(self, tmp_path):
         """Before this fix it raised at t = 0.4738, where ``dS1/dt`` and

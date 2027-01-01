@@ -350,7 +350,7 @@ void ColumnsBatch::check_events_nearby() {
 }
 
 void ColumnsBatch::check_crossed_after(const RecentEvents &last) {
-    if (at.t <= last.t || at.t - last.t > std::max(band(sigma_t), last.band) ||
+    if (at.t - last.t > std::max(band(sigma_t), last.band) ||
         !moved_by(root.surfaces, last.x_before, last.x_after))
         return;
     std::vector<int> apart;
@@ -440,8 +440,7 @@ void ColumnsBatch::check_fires_nearby() {
 }
 
 void ColumnsBatch::check_fired_after(const RecentEvents &last) {
-    if (at.t <= last.t ||
-        (just_after(last.t) != at.t && at.t - last.t > std::max(band(event_sigma_t), last.band)))
+    if (just_after(last.t) != at.t && at.t - last.t > std::max(band(event_sigma_t), last.band))
         return;
     std::vector<int> apart;
     const std::vector<int> here = events_fired();

@@ -5,6 +5,7 @@
 #include "held_loop.hpp"
 #include "held_schedule.hpp"
 #include "held_settle.hpp"
+#include "held_surfaces.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -18,15 +19,30 @@
 
 namespace bngsim::held {
 
+namespace {
+
+// Whether residuals `a` and `b` of a surface stand alike to it: both on it, or on one side.
+bool alike(const HeldRoot &root, double a, double b) {
+    double boundary = 0.0;
+    return on_exact_surface(root, a, boundary) == on_exact_surface(root, b, boundary) &&
+           std::all_of(root.slots.begin(), root.slots.end(), [&](const HeldRootSlot &sl) {
+               return same_value(slot_value_at(sl, a, 1.0), slot_value_at(sl, b, 1.0));
+           });
+}
+
+} // namespace
+
 void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &hits,
                        double root_tol) {
     static const std::vector<HeldEventStop> none;
     const HeldInstant *in = stop != nullptr ? stop->instant.get() : nullptr;
     const bool flips = in != nullptr && !in->flips.empty();
+    if (stop != nullptr && stop->clocks != nullptr)
+        land_clocks(*stop->clocks, t);
     Changes now;
     std::vector<double> u_arrived;
-    // Whether `f` holds the flows as they are now.
-    bool f_read = flips && flip_plain(*stop, u_arrived, now);
+    if (flips)
+        flip_plain(*stop, u_arrived, now);
     // The flows on the rest of the step the run is inside of, as they are before the crossing.
     std::vector<double> ahead;
     bool may_go_on = false;
@@ -44,7 +60,6 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
         // switches that read it (`X > thr` beside `thr := piecewise(0.5, time >= 2, 5)`).
         if (!crossed.empty() || flips || (stop != nullptr && !has_events))
             settle(t, crossed, u_arrived.empty() ? nullptr : &u_arrived, now);
-        f_read = f_read && !now.cells && !now.has_lim;
     }
     bool fired = false;
     if (has_events) {
@@ -64,9 +79,8 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
     // Where no branch changed the right-hand side did not, and the integrator goes on past `t`
     // without a restart: a graze, or a root an ulp of the interpolant off.
     const bool changed = t < t_last && (now.rhs || now.cells || fired);
-    bool given = false; // whether the integrator is to be given `f`
-    if (changed && !(f_read && !fired && all_finite(f)))
-        given = check_flows(t, nullptr, now.has_lim ? &now.lim : nullptr);
+    // Whether the integrator is to be given `f`.
+    const bool given = changed && check_flows(t, nullptr, now.has_lim ? &now.lim : nullptr);
     if (!changed && !(stop != nullptr && stop->pulse))
         return;
     if (may_go_on && !fired && !given && !now.has_lim && integ.goes_on_over(ahead))
@@ -78,7 +92,7 @@ void Loop::apply_plain(double t, const Stop *stop, const std::vector<RootHit> &h
         integ.set_restart_limit(t, integ.state(), now.lim.data());
 }
 
-bool Loop::flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes &out) {
+void Loop::flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes &out) {
     const HeldInstant &in = *stop.instant;
     const double *x = integ.state();
     if (has_roots)
@@ -90,10 +104,6 @@ bool Loop::flip_plain(const Stop &stop, std::vector<double> &u_arrived, Changes 
     integ.parameters_changed();
     out.rhs = dep_rhs || std::any_of(in.flips.begin(), in.flips.end(),
                                      [](const HeldFlip &fl) { return fl.in_rhs; });
-    if (!out.rhs || stop.clocks == nullptr)
-        return false;
-    read_landing_clocks(*stop.clocks, in.t, f);
-    return true;
 }
 
 void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<double> *u_arrived,
@@ -122,18 +132,28 @@ void Loop::settle(double t, const std::vector<RootHit> &hits, const std::vector<
         integ.parameters_changed();
 }
 
-void Loop::read_landing_clocks(const HeldClocks &clocks, double t, std::vector<double> &flows) {
+bool Loop::land_clocks(const HeldClocks &clocks, double t) {
     double *x = integ.state();
-    integ.flows_as_they_stand(t, x, flows.data());
-    if (all_finite(flows))
-        return;
+    bool moved = false;
+    std::vector<double> there;
+    std::vector<double> landed;
     for (std::size_t k = 0; k < clocks.species.size(); ++k) {
         const auto i = static_cast<std::size_t>(clocks.species[k]);
         const double v = clocks.at(k, t);
-        if (std::isfinite(v) && host.one_instant(x[i], v))
-            x[i] = v;
+        if (v == x[i] || !std::isfinite(v) || !host.one_instant(x[i], v))
+            continue;
+        host.eval_roots(t, x, there);
+        const double integrated = std::exchange(x[i], v);
+        host.eval_roots(t, x, landed);
+        bool over_one = false;
+        for (std::size_t r = 0; r < there.size(); ++r)
+            over_one = over_one || !alike(plan.roots[r], there[r], landed[r]);
+        if (!over_one)
+            moved = true;
+        else
+            x[i] = integrated;
     }
-    integ.flows(t, x, flows.data());
+    return moved;
 }
 
 void Loop::after_fire(double t, int fired, Changes &out) {
@@ -231,7 +251,7 @@ std::vector<FirstStep> Loop::take_limits(double t, const std::vector<double> *li
     return read_first_flows(integ, t, t_last - t, integ.state(), s, to_start, flows, of_s);
 }
 
-bool Loop::check_flows(double t, const double *s, const std::vector<double> *lim) {
+bool Loop::check_flows(double t, const double *s, const std::vector<double> *lim, bool bend) {
     const double *x = integ.state();
     const auto read_at = [&](double at) {
         return integ.flows(at, x, f.data(), nc > 0 ? s : nullptr, nc > 0 ? fs.data() : nullptr) &&
@@ -258,7 +278,7 @@ bool Loop::check_flows(double t, const double *s, const std::vector<double> *lim
     // Either is the edge of a power: a branch the plan marks not finite past its surface,
     // or columns that are not finite here.
     const bool opened = !cols || (plan.refusals.empty() && all_finite(fs)) ||
-                        columns_opening(integ, host, t, x, f, s, fs);
+                        columns_opening(integ, host, t, x, f, s, fs, bend);
     if (cols && opened && !all_finite(fs))
         columns_inside(integ, host, t, x, f, s, fs);
     host.require_finite(t, x, f.data(), cols ? fs.data() : nullptr);

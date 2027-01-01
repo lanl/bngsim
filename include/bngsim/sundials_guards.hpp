@@ -42,9 +42,10 @@ inline bool caller_routes_sundials_warnings() {
 }
 
 // Send a context's warnings to the null device, unless the caller has said where
-// they go. For a run that restarts CVODE at its model's switches and events: the
-// first step after a restart can be so short that t + h rounds to t, which draws a
-// warning on a run that is right.
+// they go. For a run that restarts CVODE at its model's switches and events. Its steps
+// can be so short that t + h rounds to t, which draws a warning on a run that is right:
+// the first ones of a run that starts late, and with switches="live" the first ones
+// after every restart.
 inline void drop_sundials_warnings(SUNContext ctx) {
     SUNLogger logger = nullptr;
     if (!caller_routes_sundials_warnings() && SUNContext_GetLogger(ctx, &logger) == SUN_SUCCESS &&

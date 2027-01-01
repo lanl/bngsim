@@ -109,7 +109,7 @@ CASES = (
             "engine's sensitivity runs stalled or timed out (#1779)."
         ),
         pulse_exposure("triangle", "coupled"),
-        _slice(offset=-1.0, last=2.0),
+        _slice(offset=-1.0),
     ),
     _case(
         "sawtooth",

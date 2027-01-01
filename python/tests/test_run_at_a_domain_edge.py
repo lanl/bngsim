@@ -50,6 +50,39 @@ def test_compiled_with_sensitivities():
     assert not isinstance(caught.value, bngsim.SimulationTimeout)
 
 
+@pytest.mark.parametrize("params", [[], ["p"]], ids=["plain", "p"])
+@pytest.mark.parametrize("at", [0.5, 0.9999])
+def test_it_is_refused_soon_after_a_switch(at, params):
+    """The solver counts its time from the switch there (#1836), and its steps do move that."""
+    law = f"ln(1 - A); species W = 0; J3: -> W; piecewise(1, time > {at}, 0)"
+    with pytest.raises(bngsim.SimulationError) as caught:
+        _sim(law, jacobian="analytical", codegen=bool(params), sensitivity_params=params).run(
+            (0, 4), 5, rtol=1e-8, atol=1e-8, timeout=_TIMEOUT
+        )
+    assert caught.value.code == "solver.stalled"
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        "",
+        " E: at (A > 3): C = 0;",
+        " species W = 0; J3: -> W; piecewise(1, time > 0.1, 0);",
+        " species W = 0; J3: -> W; piecewise(1, time > 0.9, 0);",
+        " species W = 0; J3: -> W; piecewise(1, A > 0.9999, 0);",
+        " species W = 0; E: at (time > 0.9): W = 1;",
+    ],
+    ids=["alone", "idle event", "switch", "late switch", "late state switch", "late event"],
+)
+@pytest.mark.parametrize("rtol, atol", [(1e-4, 1e-6), (1e-8, 1e-8)])
+def test_it_is_refused_with_a_stop_condition(rtol, atol, more):
+    """Such a run takes its steps one at a time, and one in thirteen moves the clock."""
+    sim = _sim(f"ln(1 - A);{more}", codegen=False)
+    sim.add_stop_condition("C < -50")
+    with pytest.raises(bngsim.SimulationError, match=r"(ln|log)\("):
+        sim.run((0, 4), 5, rtol=rtol, atol=atol, timeout=_TIMEOUT)
+
+
 def test_the_message_says_how_far_the_clock_crept():
     with pytest.raises(bngsim.SimulationError, match="the rounding of its steps"):
         _sim("ln(1 - A)", jacobian="analytical", codegen=False).run((0, 4), 5, timeout=_TIMEOUT)

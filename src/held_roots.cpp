@@ -187,7 +187,7 @@ int cvode_held_root_fn(sunrealtype t, N_Vector y, sunrealtype *gout, void *user_
             std::copy(data->held_roots_as->begin(), data->held_roots_as->end(), gout);
             return 0;
         }
-        data->held_roots->eval_all_cvode(*data->model, static_cast<double>(t),
+        data->held_roots->eval_all_cvode(*data->model, data->clock.time(static_cast<double>(t)),
                                          N_VGetArrayPointer(y), gout);
         return 0;
     });
@@ -1134,13 +1134,14 @@ double held_root_tol_g(const HeldRoot &root, const held::Tolerances &tol, const 
 // before it, so the rows asked for do not move its steps (contract G6). Past
 // refuse_a_restart_too_far's gate that step would lose the run: it is sized for
 // `target`, the next row, as the previous engine sizes its own, and refused where
-// that is past the gate too.
+// that is past the gate too. The times are on the solver's clock `clock`.
 double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y, double target,
                               double horizon, double rtol, double atol,
-                              const std::vector<double> &atol_v) {
-    if (!(scale_a_restart_overreaches(cvode_mem, model, y, horizon, rtol, atol, atol_v) > 0.0))
+                              const std::vector<double> &atol_v, const SolverClock &clock) {
+    if (!(scale_a_restart_overreaches(cvode_mem, model, y, horizon, rtol, atol, atol_v, clock) >
+          0.0))
         return horizon;
-    refuse_a_restart_too_far(cvode_mem, model, y, target, rtol, atol, atol_v);
+    refuse_a_restart_too_far(cvode_mem, model, y, target, rtol, atol, atol_v, clock);
     return target;
 }
 

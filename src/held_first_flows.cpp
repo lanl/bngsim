@@ -28,14 +28,14 @@ constexpr double kSameLater = 1e-11;
 constexpr double kRounding = 1e-13;
 
 // The looks: the first at this share of what is left of the run or less, and each at a sixteenth of
-// the one before, down to the last of these, a share of the time or of what is left, the larger,
-// and on past it, to that share of it again, for a flow that does not tend to a number yet.
+// the one before, down to the last of these, a share of what is left too, and on past it, to that
+// share of it again, for a flow that does not tend to a number yet.
 constexpr double kFirstLook = 0x1p-12;
 constexpr double kCloser = 0.0625;
 constexpr double kLeastLook = 0x1p-40;
-// The longest first step, of what is left of the run. Where a flow grows it is as long as this part
-// of the time, or of kFirstLook of what is left: the solver goes on from there in steps that round
-// the time past the instant.
+// The longest first step, of what is left of the run. Where a flow grows it is this part of
+// kFirstLook of what is left, and longer where the looks it is worked out from are too close to
+// tell from the instant, up to this part of the time.
 constexpr double kLongestStep = 0x1p-18;
 constexpr double kStepOfTime = 0x1p-28;
 
@@ -440,6 +440,8 @@ bool StepAhead::go(double h) {
 std::vector<FirstStep> read_first_flows(Integrator &integ, double t, double span, const double *x,
                                         const double *s, bool to_start, std::vector<double> &f,
                                         std::vector<double> *fs) {
+    if (!(span > 0.0))
+        return {}; // at the run's last row nothing is past the instant
     const bool cols = s != nullptr && fs != nullptr;
     std::vector<Entry> entries;
     for (std::size_t i = 0; i < f.size(); ++i)
@@ -464,19 +466,18 @@ std::vector<FirstStep> read_first_flows(Integrator &integ, double t, double span
     std::vector<FirstStep> steps;
     // One look `h` past the instant. Whether there was one.
     const auto look = [&](double h) {
-        const double later = (t + h) - t;
-        if (!(later > 0.0) || !ahead.go(later))
+        if (!ahead.go(h))
             return false;
-        steps.push_back({later, ahead.x(), ahead.s()});
+        steps.push_back({h, ahead.x(), ahead.s()});
         return true;
     };
-    const double least = kLeastLook * std::max(std::fabs(t), span);
+    // Each a power of two, so that the time past `t` is exact and so is the ratio of two looks.
+    double h = std::exp2(std::floor(std::log2(kFirstLook * span)));
+    const double least = kLeastLook * span;
     const double shortest = kLeastLook * least;
     const auto all_tend = [&] {
         return std::all_of(entries.begin(), entries.end(), [](const Entry &e) { return e.tends; });
     };
-    // Each a power of two, so that the time past `t` is exact and so is the ratio of two looks.
-    double h = std::exp2(std::floor(std::log2(kFirstLook * span)));
     for (; h >= least || (h >= shortest && !all_tend()); h *= kCloser) {
         if (!look(h)) {
             if (steps.empty())
@@ -518,16 +519,23 @@ std::vector<FirstStep> read_first_flows(Integrator &integ, double t, double span
         steps.erase(steps.begin(), steps.begin() + static_cast<std::ptrdiff_t>(best));
         return steps;
     }
-    // Looks of their own, so that the time tells the closest of them from the instant.
-    steps.clear();
-    h = std::min(longest, kStepOfTime * std::max(std::fabs(t), kFirstLook * span));
-    for (h = std::exp2(std::floor(std::log2(h))); steps.size() < kLooks; h *= kCloser)
-        if (!look(h))
+    // Looks of their own. How far off the first has to be, for the last to be told from the
+    // instant, shows by trying. By the time's doubles it is far enough at `furthest`.
+    h = kStepOfTime * kFirstLook * span;
+    const double furthest = std::min(longest, std::max(h, kStepOfTime * std::fabs(t)));
+    for (;; h = std::min(furthest, h / kCloser)) {
+        steps.clear();
+        double one = std::exp2(std::floor(std::log2(h)));
+        for (; steps.size() < kLooks && look(one); one *= kCloser) {
+        }
+        if (steps.size() == kLooks && add_up(integ, t, x, cols ? s : nullptr, growing, steps)) {
+            for (const Entry &e : growing)
+                (e.of_a_column ? *fs : f)[e.at] = 0.0;
+            return steps;
+        }
+        if (h >= furthest)
             return {};
-    if (add_up(integ, t, x, cols ? s : nullptr, growing, steps))
-        for (const Entry &e : growing)
-            (e.of_a_column ? *fs : f)[e.at] = 0.0;
-    return steps;
+    }
 }
 
 } // namespace bngsim::held

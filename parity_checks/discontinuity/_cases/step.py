@@ -4,7 +4,7 @@ bugs on steps."""
 from __future__ import annotations
 
 from _branchwise import Spec, Surface
-from _case import Aligned, Axes, Case, Judge, Known, Offset, Sampled, Switch, Uniform, point
+from _case import Aligned, Axes, Case, Judge, Offset, Sampled, Switch, Uniform, point
 from _closed_forms import (
     clock_exposure,
     cube_switch,
@@ -272,13 +272,9 @@ LATE_SPEC = Spec(
     x0=lambda p: {"C()": p["c0"], "X()": 0},
 )
 
-#: sigma = 2^e - 2, so the crossing is 2.5 before a window that ends at 2^e.
-#: Not 2^30 or 2^40, where the outcome rides on the step sequence: over 2^30 the
-#: columns at rtol 1e-8 failed 3 of 30 runs whose atol differed by 1 part in
-#: 1e12, and its plain run at 1e-10 ranged 6.5x to 854x its tolerance; over 2^40
-#: the plain run at 1e-8 sat at 735x. Over 2^46 and 2^50 every point fails, and
-#: over 2^20 every point passes.
-LATE_SIGMA = {e: 2.0**e - 2.0 for e in (20, 46, 50)}
+#: sigma = 2^e - 2, so the crossing is 2.5 before a window that ends at 2^e. The
+#: answer does not depend on e, and since #1836 neither does the error.
+LATE_SIGMA = {e: 2.0**e - 2.0 for e in (20, 30, 40, 46, 50)}
 
 CASES = (
     *CASES,
@@ -400,41 +396,24 @@ CASES = (
         spec=LATE_SPEC,
         axes=Axes(
             params=tuple({"sigma": s} for s in LATE_SIGMA.values()),
-            rtol=(1e-8, 1e-10),
+            rtol=(1e-6, 1e-8, 1e-10, 1e-12),
             grids=(Sampled(2),),
             sens=((), ("sigma",)),
         ),
         slice=(
-            point(1e-10, Sampled(2), ("sigma",), sigma=LATE_SIGMA[20]),
             point(1e-8, Sampled(2), sigma=LATE_SIGMA[20]),
             point(1e-10, Sampled(2), ("sigma",), sigma=LATE_SIGMA[46]),
             point(1e-10, Sampled(2), sigma=LATE_SIGMA[50]),
-            point(1e-8, Sampled(2), ("sigma",), sigma=LATE_SIGMA[50]),
-        ),
-        judge=Judge(
-            converge=False,
-            why=(
-                "over 2^46 and 2^50 #1836's error grows as rtol tightens, which its marks hold; "
-                "over 2^20 the column at rtol 1e-10 reaches 307x its tolerance, too near the "
-                "convergence allowance (about 390x) to hold"
+            *(
+                point(r, Sampled(2), ("sigma",), sigma=LATE_SIGMA[50])
+                for r in (1e-6, 1e-8, 1e-10, 1e-12)
             ),
         ),
-        known={
-            **{
-                f"late_switch[sigma={LATE_SIGMA[e]!r}]|rtol={r},grid=sampled2,sens={q}": Known(
-                    1836,
-                    AssertionError,
-                    "a switch late in a long run is taken where the doubles are coarse",
-                )
-                for e in (46, 50)
-                for r in ("1e-08", "1e-10")
-                for q in ("none", "sigma")
-            },
-        },
         note=(
             "#1836: a counter from 0.5 switches X on when it reaches sigma = 2^e - 2, 2.5 before "
-            "the window's end at 2^e. Past 2^30 the restart's small steps round where the "
-            "doubles are coarse; over 2^50 the jump is lost."
+            "the window's end at 2^e. Over 2^50 the doubles there are 0.125 apart, and CVODE's "
+            "first steps after the switch were rounded onto them or lost; the held engine starts "
+            "CVODE's clock at 0 at each restart, and the error is the same over 2^20 and 2^50."
         ),
     ),
 )

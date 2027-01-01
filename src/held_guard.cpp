@@ -12,12 +12,18 @@
 namespace bngsim::held {
 
 void CrossingGuard::stopped_at(double t, const std::vector<RootHit> &hits) {
-    for (const RootHit &hit : hits) {
-        if (hit.surface < 0 || hit.grazing_near_miss)
+    const auto counts = [](const RootHit &hit) {
+        return hit.surface >= 0 && !hit.grazing_near_miss;
+    };
+    for (auto here = hits.begin(); here != hits.end(); ++here) {
+        const RootHit &hit = *here;
+        // The two bounds of one cell are one crossing. Two that the run stands on one after the
+        // other are two, also where no double of the run lies between them.
+        if (!counts(hit) || std::any_of(hits.begin(), here, [&](const RootHit &one) {
+                return counts(one) && one.surface == hit.surface;
+            }))
             continue;
         Crossings &c = of_[static_cast<std::size_t>(hit.surface)];
-        if (c.t == t)
-            continue; // the two bounds of one cell
         const double gap = t - c.t;
         if (++c.count > 1) {
             c.shrinks_by = gap / c.gap; // 0 at the second, whose gap is the first

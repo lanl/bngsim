@@ -392,6 +392,27 @@ def test_a_fitted_switch_on_a_step_of_a_counter(tmp_path, step, tau, start):
     np.testing.assert_allclose(got, [0.0, -3.0, 0.0], atol=1e-7)
 
 
+@pytest.mark.parametrize("after", [0.7, 1.0, 2.5, 3.3, 5.0, 6.0, 7.0])
+@pytest.mark.parametrize("start", [0.0, 10.0, 1e6])
+@pytest.mark.parametrize(
+    "step", ["floor((t-S)*(t-S)/(C*C))", "max(0, floor((t-S)*(t-S)/(C*C)))"], ids=["floor", "max"]
+)
+def test_a_step_of_a_counter_keeps_its_side_when_the_run_lands_the_counter(
+    tmp_path, step, start, after
+):
+    """The counter stands a few roundings off the threshold where the run stops
+    there, and the run puts it on the threshold. That took it over the edge of
+    the step with nothing to say so, and dW/dtau was −1.4·after for 0, in about
+    half of these."""
+    path = tmp_path / "m.net"
+    law = "q*Xo*" + step.replace("S", repr(start)).replace("C", repr(after))
+    path.write_text(COUNTERS.format(step=law, tau=repr(start + after), start=repr(start)))
+    run = bngsim.Simulator(
+        bngsim.Model.from_net(path), method="ode", sensitivity_params=["tau"]
+    ).run(sample_times=[0.0, 0.3 * after, 0.7 * after, after + 0.2], rtol=1e-8, atol=1e-10)
+    assert np.asarray(run.sensitivities)[-1, 2, 0] == pytest.approx(0.0, abs=1e-5)
+
+
 # ─── What a second cut refused, or let through ──────────────────────────────
 
 RAMPS = {

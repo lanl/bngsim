@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import time
 import types
 from pathlib import Path
 
@@ -822,9 +823,10 @@ def test_each_kind_covers_its_own_failures_only():
     assert kind(log + sens, "stall", "tol:dX()/dkd") is None  # an answer, and a wrong one
     assert kind(log + "none", "stall") is None
     assert kind("guard_pow|rtol=1e-12,grid=u4,sens=kd+x0", "stall") is None
-    onset = "counter_onset_sbml|rtol=1e-06,grid=u11,sens=on"
-    assert kind(onset, "tol:dX/don@x") == "onset_ulp"
-    assert kind(onset, "tol:X") is None
+    triangle = "triangle_clock[c={},k_clock=8.0]|rtol=1e-12,grid=u4,sens=kx+w"
+    assert kind(triangle.format("200.0"), "tol:dX()/dw@x") == "width_floor"
+    assert kind(triangle.format("200.0"), "tol:dX()/dkx") is None
+    assert kind(triangle.format("12.5"), "tol:dX()/dw") is None
     gauss = "gauss_clock[T0=-49.95]|rtol={},grid=u31,sens=kx+w"
     assert kind(gauss.format("1e-12"), "tol:dX()/dw", "tol:dY()/dw@x") == "gauss_floor"
     assert kind(gauss.format("1e-10"), "tol:dX()/dw") is None
@@ -907,6 +909,12 @@ def _few():
     return D.select([BY_NAME["step_time"]], "all", FEW)
 
 
+def _hang(job):
+    """A job that is still running whenever the recorder looks, which it does every half
+    second. A real one of these rows can be done before that."""
+    time.sleep(60)
+
+
 def test_a_record_runs_resumes_and_reruns_what_its_jobs_lost(tmp_path):
     root = tmp_path / "rec"
     rows = _few()
@@ -931,7 +939,15 @@ def test_a_job_past_its_memory_cap_loses_its_draw_and_a_retry_runs_it(tmp_path):
     root = tmp_path / "rec"
     rows = _few()
     out = D.run_record(
-        root, rows, "runs1914", [0, 1], workers=1, chunk=2, job_gb=1e-6, log=lambda m: None
+        root,
+        rows,
+        "runs1914",
+        [0, 1],
+        workers=1,
+        chunk=2,
+        job_gb=1e-6,
+        log=lambda m: None,
+        target=_hang,
     )
     assert out["lost"] == 2
     _, pts = ST.points(root, {"step_time": BY_NAME["step_time"]})
@@ -949,7 +965,7 @@ def test_a_job_past_its_memory_cap_loses_its_draw_and_a_retry_runs_it(tmp_path):
 def test_a_job_that_stalls_loses_its_draw(tmp_path, monkeypatch):
     monkeypatch.setattr(D, "draw_cap", lambda case, n: 0.0)
     root = tmp_path / "rec"
-    out = D.run_record(root, _few(), "runs1914", [0], workers=1, log=lambda m: None)
+    out = D.run_record(root, _few(), "runs1914", [0], workers=1, log=lambda m: None, target=_hang)
     assert out["lost"] == 1
     line = next(D.read_lines(root))
     assert line["lost"] == "job" and set(line["o"]) == {"T"}

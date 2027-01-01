@@ -166,7 +166,8 @@ def test_a_case_written_wrongly_is_refused(name, change, message):
     ("raises", "message"), [("not a name", "class name"), (3, "exception type")]
 )
 def test_a_known_failure_names_an_exception_class(raises, message):
-    key = next(iter(BY_NAME["late_switch"].known))
+    case = BY_NAME["late_switch"]
+    key = case.key(case.slice[0])
     with pytest.raises(CaseError, match=message):
         _with("late_switch", known={key: Known(1836, raises)}).validate()
 

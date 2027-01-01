@@ -95,15 +95,6 @@ KINDS = {
             "(solver.stalled or run.failed) and not solver.branch_not_finite"
         ),
     ),
-    "onset_ulp": Kind(
-        points=lambda key: key.startswith("counter_onset_sbml") and ",sens=none" not in key,
-        failures=lambda sig: sig.startswith("tol:dX/don"),
-        why=(
-            "on the runs that failed, dX/don at the row on the onset was read an ulp or so past "
-            "it: the column goes as k1*s^0.2 in the time s since the onset, so an ulp there "
-            "moves it from 0 to about 1.7e-3"
-        ),
-    ),
     "gauss_floor": Kind(
         points=lambda key: key.startswith("gauss_clock") and "rtol=1e-12" in key,
         failures=lambda sig: sig.startswith("tol:d") and sig.split("@")[0].endswith("/dw"),
@@ -111,6 +102,15 @@ KINDS = {
             "on the runs that failed, the w column came back past its allowance at rtol 1e-12, at "
             "up to 3 times it: a solver that takes the narrow pulse in steps of its own "
             "choosing reaches a floor there, AMICI too (G11)"
+        ),
+    ),
+    "width_floor": Kind(
+        points=lambda key: key.startswith("triangle_clock[c=200.0,") and "rtol=1e-12" in key,
+        failures=lambda sig: sig.startswith("tol:d") and sig.split("@")[0].endswith("/dw"),
+        why=(
+            "on the runs that failed, the w column came back past its allowance at rtol 1e-12, at "
+            "up to 1.4 times it: the pulse is 0.003 wide where the counter is at 200, and the "
+            "counter's rounding there is divided by the width twice in that column"
         ),
     ),
 }
