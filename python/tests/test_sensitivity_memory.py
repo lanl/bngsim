@@ -170,3 +170,23 @@ def test_a_rule_species_keeps_the_row_it_is_read_from(sbml, switches):
     alone = sim.run(t_span=(0.0, 5.0), n_points=6, record="species")
     assert np.isfinite(full.sensitivities).all()
     np.testing.assert_array_equal(alone.sensitivities, full.sensitivities)
+
+
+def test_a_sharded_runs_chunks_are_handed_over_too(tmp_path):
+    sim = bngsim.Simulator(
+        bngsim.Model.from_net(str(_chain(tmp_path / "c.net", 5))),
+        method="ode",
+        sensitivity_params=["k1", "k2", "k3", "k4"],
+    )
+    sharded = sim.compute_all_sensitivities(t_span=(0.0, 5.0), n_points=6, chunk_size=2)
+    assert sharded.sensitivities.shape == (6, 5, 4)
+    with pytest.raises(RuntimeError, match="handed to its bngsim.Result"):
+        _ = sharded._core.sensitivity_data
+
+
+def test_a_species_only_result_reads_as_having_no_outputs(tmp_path):
+    """Its core too: nothing of the observables' was handed over, and none is held."""
+    core = _sens_run(_chain(tmp_path / "c.net", 4), record="species")._core
+    for name in BLOCKS:
+        if not name.startswith("sens"):
+            assert getattr(core, name).shape == (0, 0, 0)
