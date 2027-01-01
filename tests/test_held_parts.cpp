@@ -1,7 +1,7 @@
 // bngsim/tests/test_held_parts.cpp: the parts of the held engine that need no model
 // (docs/development/held-engine.md): the search for when a trigger turns, the search for where
-// a condition on the time crosses, whether the order of two crossings matters, and the stops of a
-// run.
+// a condition on the time crosses, whether the order of two crossings matters, the stops of a run,
+// and the time the solver keeps.
 //
 // Each expected value is worked out by hand from the small case beside it. What the parts do
 // together, in a run, is what python/tests/test_held_*.py checks.
@@ -12,6 +12,7 @@
 #include "held_schedule.hpp"
 #include "held_turn_search.hpp"
 #include "held_turns.hpp"
+#include "solver_clock.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1042,6 +1043,79 @@ int test_the_clocks_of_a_plan_are_checked() {
     return 0;
 }
 
+// ── The time the solver keeps (#1836) ────────────────────────────────────────
+
+static int test_the_solvers_time_is_the_runs_until_it_restarts() {
+    const SolverClock clock;
+    CHECK(!clock.moved());
+    for (const double t : {0.0, -0.0, 0.1, -3.7, 1e300, kInf, -kInf}) {
+        CHECK(clock.own(t) == t && std::signbit(clock.own(t)) == std::signbit(t));
+        CHECK(clock.time(t) == t && std::signbit(clock.time(t)) == std::signbit(t));
+    }
+    CHECK(std::isnan(clock.own(kNaN)) && std::isnan(clock.time(kNaN)));
+    return 0;
+}
+
+static int test_the_solver_counts_from_where_it_restarts() {
+    // Around 2^53 the doubles are 1 apart below it and 2 above.
+    const double far = std::ldexp(1.0, 53);
+    SolverClock clock;
+    clock.restart(far, clock.own(far));
+    CHECK(clock.moved());
+    CHECK(clock.own(far) == 0.0 && clock.time(0.0) == far);
+    CHECK(clock.own(far - 1.0) == -1.0 && clock.own(far + 4.0) == 4.0);
+    // The run's time is the last double at or before the solver's.
+    CHECK(clock.time(1e-9) == far && clock.time(1.999) == far && clock.time(2.0) == far + 2.0);
+    CHECK(clock.time(-1e-9) == far - 1.0);
+    CHECK(clock.own(kInf) == kInf && clock.time(kInf) == kInf);
+    // The sum of two that are far apart is not a double of either.
+    CHECK(clock.time(std::numeric_limits<double>::max()) == std::numeric_limits<double>::max());
+    return 0;
+}
+
+static int test_a_crossing_between_two_times_of_the_run_is_kept() {
+    const double far = std::ldexp(1.0, 53);
+    SolverClock clock;
+    clock.restart(far, clock.own(far));
+    // A state crosses 0.75 later. The run stands at the double before, and the solver starts again
+    // there, but the run's next double is now 1.25 away and not 2.
+    const double u = 0.75;
+    clock.restart(clock.time(u), u);
+    CHECK(clock.time(0.0) == far);
+    CHECK(clock.own(far + 2.0) == 1.25);
+    CHECK(clock.time(std::nextafter(1.25, 0.0)) == far && clock.time(1.25) == far + 2.0);
+    // And again 0.5 later.
+    clock.restart(clock.time(0.5), 0.5);
+    CHECK(clock.own(far + 2.0) == 0.75);
+    return 0;
+}
+
+static int test_a_time_of_the_run_is_the_first_of_the_solvers_not_before_it() {
+    std::mt19937_64 gen(1836);
+    std::uniform_real_distribution<double> part(0.0, 1.0);
+    std::uniform_int_distribution<int> power(-60, 60);
+    const auto some = [&](bool any_sign) {
+        const double v = std::ldexp(1.0 + part(gen), power(gen));
+        return any_sign && part(gen) < 0.5 ? -v : v;
+    };
+    for (int k = 0; k < 200000; ++k) {
+        SolverClock clock;
+        const double start = some(true);
+        clock.restart(start, start);
+        for (int more = static_cast<int>(3.0 * part(gen)); more > 0; --more) {
+            const double u = some(false);
+            clock.restart(clock.time(u), u);
+        }
+        const double t = part(gen) < 0.2 ? start : some(true);
+        const double u = clock.own(t);
+        CHECK(clock.time(u) >= t && clock.time(std::nextafter(u, -kInf)) < t);
+        const double v = some(false);
+        const double at = clock.time(v);
+        CHECK(clock.own(at) <= v && clock.own(std::nextafter(at, kInf)) > v);
+    }
+    return 0;
+}
+
 int main() {
     std::cout << "Parts of the held engine (#2428)\n";
     RUN_TEST(test_a_turn_is_found_to_the_clocks_rounding);
@@ -1079,6 +1153,10 @@ int main() {
     RUN_TEST(test_a_ripple_on_a_crossing_makes_it_come_sooner);
     RUN_TEST(test_a_look_reads_no_more_than_it_must);
     RUN_TEST(test_the_clocks_of_a_plan_are_checked);
+    RUN_TEST(test_the_solvers_time_is_the_runs_until_it_restarts);
+    RUN_TEST(test_the_solver_counts_from_where_it_restarts);
+    RUN_TEST(test_a_crossing_between_two_times_of_the_run_is_kept);
+    RUN_TEST(test_a_time_of_the_run_is_the_first_of_the_solvers_not_before_it);
     std::cout << "\n" << tests_passed << "/" << tests_run << " tests passed\n";
     return tests_passed == tests_run ? 0 : 1;
 }

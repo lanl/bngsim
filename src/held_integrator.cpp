@@ -550,7 +550,7 @@ void CvodeSimulator::Impl::CvodesIntegrator::fail(int flag) {
     if (data.clock.moved() && cvode_failure_flag(flag, data) != "pole_crossed") {
         // What SUNDIALS logs of it gives the time on the solver's own clock.
         std::ostringstream where;
-        where.precision(10);
+        where.precision(17);
         where << " The run stood at t = " << at
               << "; a time in SUNDIALS' own message is counted from t = " << time_of(0.0)
               << ", where the solver last started.";

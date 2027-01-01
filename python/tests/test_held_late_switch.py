@@ -1,0 +1,240 @@
+"""Switches late in a long run on the held engine (issue #1836).
+
+CVODES adds each step to its time. Over 2^50 time units the doubles there are
+a quarter apart, so the short steps it starts with after a switch were rounded
+onto them or lost: a counter that switches a species on near the end of such a
+run gave that species 30% off, and its sensitivity 77% off, with a tighter
+tolerance making both worse. The held engine starts CVODES' time at 0 again at
+each restart (``src/solver_clock.hpp``), so what is checked here is that a
+switch is followed as closely late in a run as early in one:
+
+* a species that a counter, the time or an event switches on, by its closed
+  form, plain and with its sensitivity, over 2^4 to 2^50 time units and from a
+  start as far out;
+* a second switch that the state makes soon after, where the rate from there
+  on steps, bends or is not finite at the crossing itself;
+* the sensitivity of a rate that bends with an unbounded slope: its first
+  moments are on the time scale of the state that crosses and not of a counter
+  that is as large as the time, and the crossing's own rounding is made up for;
+* two changes whose order matters are refused also where the doubles of the
+  run are too far apart to tell their times apart;
+* an integration that fails after a late switch says what its times count
+  from.
+
+``n_roundoff_steps`` is 0 throughout. The closed forms are in ``u``, the time
+since the late switch.
+"""
+
+from __future__ import annotations
+
+import math
+import warnings
+
+import bngsim
+import numpy as np
+import pytest
+
+# The longest run whose rows a quarter apart are doubles, as the crossings are.
+LONGEST = 50
+K = 2.0
+# When X = 1 - exp(-K u) comes to 0.5.
+CROSSES = math.log(2.0) / K
+ROWS = (0.25, 0.5, 1.0, 2.0, 4.0)
+
+
+def _model(text: str, **values: float) -> bngsim.Model:
+    """The model with the `values` of its parameters, which libantimony would round to the 15
+    digits it writes."""
+    model = bngsim.Model.from_antimony_string(text)
+    for name, value in values.items():
+        model.set_param(name, value)
+    return model
+
+
+def _run(model, rows, rtol, params=None):
+    """A run with no warning and no step lost to the rounding of the time."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", bngsim.RoundoffStepWarning)
+        sim = bngsim.Simulator(model, "ode", sensitivity_params=params)
+        res = sim.run(sample_times=rows, rtol=rtol, atol=rtol / 100)
+    assert res.solver_stats["n_roundoff_steps"] == 0
+    return res
+
+
+def _of(res, name) -> np.ndarray:
+    return np.asarray(res.species)[1:, list(res.species_names).index(name)]
+
+
+def _column(res, name) -> np.ndarray:
+    return np.asarray(res.sensitivities)[1:, list(res.species_names).index(name), 0]
+
+
+SWITCHES = {
+    # What switches X on `on` after 0, and the value of sigma that does.
+    "a counter": ("piecewise(k*(1-X), C >= sigma, 0)", lambda on: on + 0.5),
+    "the time": ("piecewise(k*(1-X), time >= sigma, 0)", lambda on: on),
+}
+
+
+def _late(switch: str, on: float, more: str = "") -> bngsim.Model:
+    """X goes to 1 from when `switch` turns on, `on` after 0."""
+    law, sigma = SWITCHES[switch]
+    return _model(
+        f"species C = 0.5; species X = 0; species Z = 0; k = {K}; sigma = 1;\n"
+        f"R0: -> C; 1;\nR1: -> X; {law};\n{more}",
+        sigma=sigma(on),
+    )
+
+
+@pytest.mark.parametrize("switch", SWITCHES)
+@pytest.mark.parametrize("rtol", [1e-4, 1e-8, 1e-11])
+def test_a_late_switch_is_followed_as_an_early_one_is(switch, rtol):
+    u = np.array(ROWS)
+    for power in (4, 20, 34, 46, LONGEST):
+        on = 2.0**power
+        rows = [0.0, *(on + u)]
+        plain = _run(_late(switch, on), rows, rtol)
+        cols = _run(_late(switch, on), rows, rtol, ["sigma"])
+        for res in (plain, cols):
+            assert _of(res, "X") == pytest.approx(-np.expm1(-K * u), rel=60 * rtol), power
+            assert _of(res, "C") == pytest.approx(on + 0.5 + u, rel=1e-12), power
+        want = -K * np.exp(-K * u)
+        assert _column(cols, "X") == pytest.approx(want, rel=60 * rtol, abs=60 * rtol), power
+
+
+def test_a_late_event_is_followed_as_an_early_one_is():
+    u = np.array(ROWS)
+    for power in (4, 34, LONGEST):
+        on = 2.0**power
+        text = f"species X = 0; k = {K}; on = 1; R1: X -> ; k*X; at (time >= on): X = 1;"
+        res = _run(_model(text, on=on), [0.0, *(on + u)], 1e-9)
+        assert _of(res, "X") == pytest.approx(np.exp(-K * u), rel=1e-7, abs=1e-9), power
+
+
+@pytest.mark.parametrize("start", [1e3, 1e6, 1e9])
+def test_a_switch_soon_after_a_far_start(start):
+    # X is switched on 8 after the start and off 2 after that, and decays.
+    text = (
+        f"species X = 0; k = {K}; on = 1; off = 2;\n"
+        "R1: -> X; piecewise(k, time >= on && time < off, 0); R2: X -> ; k*X;"
+    )
+    u = np.array([8.5, 9.0, 10.0, 11.0, 12.0])
+    want = np.where(
+        u < 10, -np.expm1(-K * (u - 8)), -math.expm1(-K * 2) * np.exp(-K * np.maximum(u - 10, 0))
+    )
+    res = _run(_model(text, on=start + 8, off=start + 10), [start, *(start + u)], 1e-9, ["on"])
+    assert _of(res, "X") == pytest.approx(want, rel=1e-7)
+    assert _column(res, "X") == pytest.approx(-K * np.exp(-K * (u - 8)), rel=1e-7)
+
+
+# ── A crossing of the state soon after ──
+
+
+def _past(u, power):
+    """(X - 0.5)^power once X is past it, 0 before."""
+    off = -np.expm1(-K * np.asarray(u, dtype=float)) - 0.5
+    return np.where(off > 0, np.maximum(off, 0.0) ** power, 0.0)
+
+
+def _made(u, power) -> np.ndarray:
+    """Its integral to each `u`, by Gauss's rule in s, where s^2 is the time since
+    the crossing: the rate there is a power of s and a smooth factor."""
+    nodes, weights = np.polynomial.legendre.leggauss(60)
+    out = []
+    for end in u:
+        half = 0.5 * math.sqrt(max(end - CROSSES, 0.0))
+        s = half * (nodes + 1.0)
+        # (X - 0.5) is 0.5 (1 - exp(-K s^2)) there.
+        rate = (-0.5 * np.expm1(-K * s * s)) ** power if half > 0 else 0.0 * s
+        out.append(half * np.sum(weights * 2.0 * s * rate))
+    return np.array(out)
+
+
+@pytest.mark.parametrize("power", [0.0, 0.5, 1.5, -0.5])
+@pytest.mark.parametrize("switch", SWITCHES)
+def test_a_state_crossing_soon_after_a_late_switch(switch, power):
+    # Z is made at (X - 0.5)^power from when X passes 0.5. With -0.5 that rate is infinite at the
+    # crossing, where the finer clock puts X to the last bit.
+    u = np.array(ROWS)
+    made = f"R2: -> Z; piecewise((X-0.5)^({power}), X > 0.5, 0);"
+    for length in (4, 20, 40, LONGEST - 2):
+        on = 2.0**length
+        rows = [0.0, *(on + u)]
+        for params in (None,) if power < 0 else (None, ["sigma"]):
+            res = _run(_late(switch, on, made), rows, 1e-9, params)
+            assert _of(res, "X") == pytest.approx(-np.expm1(-K * u), rel=1e-7), length
+            assert _of(res, "Z") == pytest.approx(_made(u, power), abs=3e-7), length
+            if params is not None:
+                # Z(u) does not change but for u, which is later by as much as sigma is.
+                assert _column(res, "Z") == pytest.approx(-_past(u, power), abs=3e-7), length
+
+
+@pytest.mark.parametrize(
+    "beside", ["", "species A = 1; A' = -1e4*A;", "species B = 1e6; B' = 10;"]
+)
+@pytest.mark.parametrize("power", [0.2, 0.3, 0.5])
+def test_the_columns_of_a_bend_with_an_unbounded_slope(power, beside):
+    # The slope of Z's rate is infinite at the crossing. The first moments past it are worked out
+    # apart, on the time scale of X: that of C, as large as the time, is far too long late in a
+    # run, and that of A, which is as good as gone, far too short. And X stands a few doubles past
+    # 0.5 where the run goes on, with (4e-15)^0.2, a thousandth, of the column behind it.
+    u = np.array(ROWS)
+    made = f"{beside}\nR2: -> Z; piecewise((X-0.5)^({power}), X > 0.5, 0);"
+    for switch in SWITCHES:
+        for length in (1, 11, 17, 24, 36):
+            on = 2.0**length + 0.1
+            model = _late(switch, on, made)
+            res = _run(model, [0.0, *(on + u)], 1e-8, ["sigma"])
+            got = _column(res, "Z")
+            # As close as the rows are to `on` apart.
+            near = 6e-6 + 20 * np.spacing(on)
+            assert got == pytest.approx(-_past((on + u) - on, power), abs=near), (switch, length)
+
+
+def test_a_bend_that_also_jumps_counts_what_is_behind_it_once():
+    u = np.array(ROWS)
+    made = "R2: -> Z; piecewise(1 + (X-0.5)^0.2, X > 0.5, 0);"
+    for length in (1, 30):
+        on = 2.0**length
+        res = _run(_late("the time", on, made), [0.0, *(on + u)], 1e-8, ["sigma"])
+        want = -_past(u, 0.2) - (u > CROSSES)
+        assert _column(res, "Z") == pytest.approx(want, abs=6e-6), length
+
+
+# ── What a run late in time still refuses, and says ──
+
+
+# #2055's pair of crossings at one instant, one of which changes how fast the other comes: the
+# order they are taken in matters to the columns of both. What makes X move is switched on late,
+# and X comes to th as the time comes to sigma, `apart` of each other.
+ORDER_MATTERS = """
+species X = 0; species Z = 0; on = 1; sigma = 2; th = 1;
+R1: -> X; piecewise(1, time >= on, 0) + piecewise(1, time >= sigma, 0);
+R2: -> Z; piecewise(1, X > th, 0);
+"""
+
+
+@pytest.mark.parametrize("name", ["sigma", "th"])
+@pytest.mark.parametrize("length", [1, 20, 40, LONGEST])
+def test_crossings_whose_order_matters_are_refused_late_too(length, name):
+    on = 2.0**length
+    model = _model(ORDER_MATTERS, on=on, sigma=on + 1, th=1.0)
+    sim = bngsim.Simulator(model, "ode", sensitivity_params=[name])
+    with pytest.raises(bngsim.SensitivityRefusedForParametersError):
+        sim.run(sample_times=[0.0, on + 0.5, on + 2.0], rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize("length", [4, 40, 50])
+def test_an_integration_that_fails_says_what_its_times_count_from(length):
+    # X' = X^2 from 1, which is infinite 1 after it is switched on.
+    on = 2.0**length
+    text = "species X = 1; on = 1; R1: -> X; piecewise(X^2, time >= on, 0);"
+    sim = bngsim.Simulator(_model(text, on=on), "ode")
+    with pytest.raises(bngsim.SimulationError) as info:
+        sim.run(sample_times=[0.0, on + 0.5, on + 2.0], rtol=1e-8, atol=1e-10)
+    msg = str(info.value)
+    assert "The run stood at t = " in msg, msg
+    stood = float(msg.split("The run stood at t = ")[1].split(";")[0])
+    assert on <= stood <= on + 1.0, msg
+    assert "counted from t = " in msg, msg
+    assert float(msg.split("counted from t = ")[1].split(",")[0]) == on, msg

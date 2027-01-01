@@ -36,8 +36,8 @@ What is checked here:
   run moves it onto the onset and gives the closed form, plain and with
   columns, a run that ends on the onset included, and after an event has
   written the counter or something beside it, but not where the plan's
-  value is further off than one instant, nor where the side just set is
-  defined at the counter as integrated;
+  value is further off than one instant; a row on any instant of the plan
+  reads the day itself;
 * where the held copy reads a switch whose threshold is a parameter as a
   branch slot, the law is a plain window on each of the slot's sides, and the
   column moving its edge has a frame the previous engine has no case for: it
