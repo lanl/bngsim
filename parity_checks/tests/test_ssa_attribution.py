@@ -18,6 +18,10 @@ No SBML, no engines — pure dict→dataclass translation, so it runs anywhere.
 
 from __future__ import annotations
 
+import collections
+import json
+from pathlib import Path
+
 import pytest
 import ssa_attribution as sa
 from _core import Outcome
@@ -52,7 +56,9 @@ def test_status_mapping_is_honest_and_total(status, outcome, subclass):
     "subclass",
     [
         "partial_horizon",
+        "partial_horizon_diverged",
         "extended_horizon",
+        "extended_horizon_diverged",
         "rr_time_event",
         "rr_time_event_unverified",
         "attribution_incomplete",
@@ -79,6 +85,62 @@ def test_partial_comment_names_the_window():
     assert r.outcome == "DIFF" and r.subclass == "partial_horizon"
     assert "t=0→10" in r.comment and "agreed" in r.comment
     assert r.value == pytest.approx(1.8)  # the z-metric over the partial window
+
+
+@pytest.mark.parametrize("status", ["partial", "extended"])
+def test_a_horizon_row_that_disagrees_has_its_own_subclass(status):
+    """The nightly compares subclasses, so a row that stops agreeing must change its
+    subclass, or nothing tells it from one that still agrees."""
+    case = {
+        "name": "M",
+        "status": status,
+        "max_mean_z": 41.23,
+        f"{status}_horizon": 10.0,
+        f"{status}_pass": True,
+    }
+    agreed = sa.case_to_job_result(case, mean_z_tol=9.13)
+    diverged = sa.case_to_job_result({**case, f"{status}_pass": False}, mean_z_tol=9.13)
+    assert (agreed.outcome, agreed.subclass) == ("DIFF", f"{status}_horizon")
+    assert (diverged.outcome, diverged.subclass) == ("DIFF", f"{status}_horizon_diverged")
+    assert "ensembles agreed" in agreed.comment
+    # The alert shows the comment, so it says how far apart they are.
+    assert "t=0→10" in diverged.comment
+    assert "ensembles diverged (max mean z 41.2, tolerance 9.13)" in diverged.comment
+    # Provisional either way: the fault is undetermined, so the screen's own exit
+    # code and its regression diff do not count it as a bngsim defect.
+    assert not sa.is_regression("PASS", None, "DIFF", diverged.subclass)
+
+
+def test_the_report_counts_the_rows_that_disagree():
+    cases = {
+        name: {"name": name, "status": "partial", "partial_horizon": 1.0, "partial_pass": ok}
+        for name, ok in (("M1", True), ("M2", True), ("M3", False))
+    }
+    meta, _ = sa.payload_to_report({"cases": cases})
+    assert meta["subclass_breakdown"] == {"partial_horizon": 2, "partial_horizon_diverged": 1}
+    assert meta["n_not_expected"] == 0
+
+
+PARITY = Path(sa.__file__).resolve().parents[1]
+
+
+def test_no_committed_row_is_filed_as_agreeing_when_it_diverged():
+    """A baseline row whose comment says the ensembles diverged, under the subclass
+    of the rows that agreed, would make the next run's correct label an alert."""
+    nightly = json.loads((PARITY / "nightly" / "baselines" / "rr_ssa.json").read_text())
+    manual = json.loads((PARITY / "rr_parity" / "ssa_baseline.json").read_text())
+    rows = [(c, r.get("subclass"), r.get("note")) for c, r in nightly["cases"].items()]
+    rows += [(r["model_id"], r.get("subclass"), r.get("comment")) for r in manual["results"]]
+    horizon = [r for r in rows if (r[1] or "").startswith(("partial_horizon", "extended_horizon"))]
+    assert len(horizon) > 100
+    wrong = [
+        (name, sub)
+        for name, sub, text in horizon
+        if ("ensembles diverged" in text) != sub.endswith("_diverged")
+    ]
+    assert not wrong
+    counted = collections.Counter(r["subclass"] for r in manual["results"] if r.get("subclass"))
+    assert manual["_meta"]["subclass_breakdown"] == dict(counted)
 
 
 def test_attributed_diffs_are_not_collapsed_into_pass():

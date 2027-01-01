@@ -123,6 +123,113 @@ def test_subclass_change_is_a_change_not_an_alert():
     assert r["changed"][0]["after"] == "DIFF (rr_known)"
 
 
+# A failing row whose comparison starts to disagree, per the SSA screen's subclasses.
+DISAGREEMENTS = [
+    ("DIFF", "partial_horizon", "partial_horizon_diverged"),
+    ("DIFF", "extended_horizon", "extended_horizon_diverged"),
+    # The row is judged over another horizon than before, and disagrees there.
+    ("DIFF", "partial_horizon", "bngsim_suspect"),
+    ("DIFF", "partial_horizon", "ode_level"),
+    ("DIFF", "partial_horizon", "attribution_incomplete"),
+    ("DIFF", "extended_horizon", "partial_horizon_diverged"),
+    # The row was not compared before.
+    ("TIMEOUT", None, "partial_horizon_diverged"),
+    ("REFERENCE_FAILED", "reference_too_slow", "bngsim_suspect"),
+    # The disagreement was RoadRunner's, and nothing says it is now.
+    ("DIFF", "rr_known", "bngsim_suspect"),
+]
+
+
+@pytest.mark.parametrize("outcome, before, after", DISAGREEMENTS)
+def test_a_failing_row_that_starts_to_disagree_alerts(outcome, before, after):
+    last = fresh_with(C_ode=rec(outcome, before))
+    tonight = fresh_with(C_ode={**rec("DIFF", after), "note": "max mean z 41.2"})
+    r = V.diff(last, tonight)
+    assert r["new_disagreement"] == [
+        {
+            "case": "C|ode",
+            "before": f"{outcome} ({before})" if before else outcome,
+            "after": f"DIFF ({after})",
+            "note": "max mean z 41.2",
+        }
+    ]
+    assert r["alerts"]["new_disagreement"] == 1 and r["n_alerts"] == 1
+    assert not r["changed"]
+    md = V.render_md(r)
+    assert "**1 alert(s)**" in md
+    assert "**New disagreements" in md and f"DIFF ({after})" in md
+    # The next night it is the state the row was in, and the alert does not repeat.
+    assert V.diff(tonight, tonight)["n_alerts"] == 0
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        # It disagreed before: over another horizon, or with the fault undetermined.
+        ("partial_horizon_diverged", "extended_horizon_diverged"),
+        ("partial_horizon_diverged", "bngsim_suspect"),
+        ("attribution_incomplete", "bngsim_suspect"),
+        # It agrees now, or the disagreement is not bngsim's.
+        ("partial_horizon_diverged", "partial_horizon"),
+        ("partial_horizon", "extended_horizon"),
+        ("partial_horizon", "diff_not_bngsim"),
+        ("partial_horizon", "rr_time_event_unverified"),
+        # Another suite's subclass: what kind of difference it is, not a new one.
+        ("known_artifact", "rr_known"),
+    ],
+)
+def test_other_changes_between_failing_states_are_reported_not_alerted(before, after):
+    r = V.diff(fresh_with(C_ode=rec("DIFF", before)), fresh_with(C_ode=rec("DIFF", after)))
+    assert r["n_alerts"] == 0 and not r.get("new_disagreement")
+    assert [x["case"] for x in r["changed"]] == ["C|ode"]
+
+
+def test_a_new_disagreement_is_excused_by_what_excuses_any_other_change():
+    last = fresh_with(C_ode=rec("DIFF", "partial_horizon"))
+    diverged = rec("DIFF", "partial_horizon_diverged")
+    tonight = fresh_with(C_ode=diverged)
+    for excuse in ({"flaky": {"C|ode": "why"}}, {"rebaselined": {"C|ode": diverged}}):
+        r = V.diff(last, tonight, **excuse)
+        assert r["n_alerts"] == 0 and [x["case"] for x in r["changed"]] == ["C|ode"]
+
+
+def _committed_rr_ssa() -> dict:
+    return V.load_verdicts(BASELINES / "rr_ssa.json")
+
+
+def _horizon_rows(obj: dict, subclass: str) -> list[str]:
+    return sorted(c for c, r in obj["cases"].items() if r.get("subclass") == subclass)
+
+
+@pytest.mark.parametrize("subclass", ["partial_horizon", "extended_horizon"])
+def test_a_committed_horizon_row_that_stops_agreeing_alerts(subclass):
+    """Every row the committed rr_ssa baseline judged over another horizon than the
+    one asked for, one at a time: against that baseline, and between two nights."""
+    committed = _committed_rr_ssa()
+    rows = _horizon_rows(committed, subclass)
+    assert rows
+    for cid in rows:
+        row = {**committed["cases"][cid], "subclass": f"{subclass}_diverged"}
+        tonight = {**committed, "cases": {**committed["cases"], cid: row}}
+        against_baseline = V.diff(committed, tonight)
+        between_nights = V.diff(
+            committed,
+            tonight,
+            timeout_flips_info=True,
+            phases_may_differ=True,
+            baseline_now=committed,
+        )
+        for r in (against_baseline, between_nights):
+            assert [x["case"] for x in r["new_disagreement"]] == [cid]
+            assert r["n_alerts"] == 1
+
+
+def test_a_run_where_every_committed_row_agrees_does_not_alert():
+    committed = _committed_rr_ssa()
+    r = V.diff(committed, committed)
+    assert r["n_alerts"] == 0 and not r["changed"]
+
+
 def test_timeout_flips_are_reported_not_alerted_between_two_nights():
     last_night = fresh_with(E_ode=rec("PASS"))
     tonight = fresh_with(E_ode=rec("TIMEOUT"), A_ode=rec("TIMEOUT"))
@@ -549,6 +656,46 @@ def test_a_replay_over_the_recorded_horizon_after_a_live_pass_is_reported(subcla
     ):
         r = V.diff(before, after, baseline_now=baseline)
         assert [x["case"] for x in r["regressed"]] == [GAP_ROW]
+
+
+HORIZONS = ["partial_horizon", "extended_horizon"]
+
+
+@pytest.mark.parametrize("subclass", HORIZONS)
+def test_a_live_night_s_own_horizon_excuses_no_disagreement(subclass):
+    """A live night picks the horizon by the runner's speed, so the replay after it
+    may judge a row over another one. That covers a change of horizon the committed
+    baseline records, and not a row that stopped agreeing."""
+    agreed = {**rec("DIFF", subclass), "note": "ensembles agreed"}
+    diverged = {**rec("DIFF", f"{subclass}_diverged"), "note": "ensembles diverged"}
+    baseline = night(ARCHIVE, {**REPLAYED, GAP_ROW: agreed})
+    tonight = night(ARCHIVE, {**REPLAYED, GAP_ROW: diverged})
+    r = V.diff(SUNDAY, tonight, baseline_now=baseline)  # Sunday passed it
+    assert [x["case"] for x in r["regressed"]] == [GAP_ROW]
+    for other in HORIZONS:  # Sunday judged it over the same horizon, or the other kind
+        sunday = night(LIVE, {**SUNDAY["cases"], GAP_ROW: {**agreed, "subclass": other}})
+        r = V.diff(sunday, tonight, baseline_now=baseline)
+        assert [x["case"] for x in r["new_disagreement"]] == [GAP_ROW]
+        # And where it is the live night that disagrees.
+        live = night(LIVE, {**SUNDAY["cases"], GAP_ROW: diverged})
+        r = V.diff(night(ARCHIVE, sunday["cases"]), live, baseline_now=baseline)
+        assert [x["case"] for x in r["new_disagreement"]] == [GAP_ROW]
+
+
+@pytest.mark.parametrize("subclass", HORIZONS)
+def test_a_recorded_disagreement_after_a_live_night_is_reported(subclass):
+    """The committed baseline holds the row as disagreeing over the recorded horizon,
+    so the replay after a live night that passed it, or that agreed over another
+    horizon, is in the state the baseline was reviewed in."""
+    diverged = {**rec("DIFF", f"{subclass}_diverged"), "note": "ensembles diverged"}
+    monday = night(ARCHIVE, {**REPLAYED, GAP_ROW: diverged})
+    for sunday_row in (rec("PASS"), rec("DIFF", "partial_horizon")):
+        sunday = night(LIVE, {**SUNDAY["cases"], GAP_ROW: sunday_row})
+        r = V.diff(sunday, monday, baseline_now=monday)
+        assert r["n_alerts"] == 0
+        note = {x["case"]: x for x in r["changed"]}[GAP_ROW]["note"]
+        assert note.startswith("[the recorded horizon after a live night")
+        assert V.diff(night(ARCHIVE, sunday["cases"]), monday, baseline_now=monday)["n_alerts"]
 
 
 @pytest.mark.parametrize(

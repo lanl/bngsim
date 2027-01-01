@@ -16,6 +16,9 @@ Categories reported:
                             a deliberate re-baseline (``make_ssa_baseline.py``).
   * ``changed_attribution`` both expected, but (outcome, subclass) changed — green
                             churn (e.g. pass → diff_not_bngsim); informational.
+                            A ``partial_horizon`` row that is now
+                            ``partial_horizon_diverged`` is listed here: nothing
+                            says which engine is at fault. The nightly alerts on it.
   * ``new_models``          present in the fresh run, absent from the baseline.
   * ``not_in_fresh``        in the baseline, absent from the fresh run — a partial
                             run (a slice/effort filter) or a shrunk corpus.

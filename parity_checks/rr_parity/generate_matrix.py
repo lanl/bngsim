@@ -2200,12 +2200,16 @@ def _ssa_row_class(outcome: str, subclass: str | None) -> tuple[str, str]:
             "rr_time_event",
             "rr_time_event_unverified",
             "partial_horizon",
+            "partial_horizon_diverged",
             "extended_horizon",
+            "extended_horizon_diverged",
             "attribution_incomplete",
         )
         label = {
             "partial_horizon": "PARTIAL",
+            "partial_horizon_diverged": "PARTIAL DIFF (fault?)",
             "extended_horizon": "EXTENDED",
+            "extended_horizon_diverged": "EXTENDED DIFF (fault?)",
             "rr_time_event": "RR LIMIT",
             "rr_time_event_unverified": "RR LIMIT",
             "attribution_incomplete": "DIFF (fault?)",
@@ -2413,6 +2417,12 @@ def _ssa_verdict_badges(outcome: str, subclass: str | None) -> tuple[str, str, s
             # Compared over a LARGER-than-requested window (the requested horizon
             # was too quiet to compare) — provisional, like PARTIAL.
             return "EXTENDED", "verdict-reffail", "EXTENDED", "verdict-reffail"
+        if subclass in ("partial_horizon_diverged", "extended_horizon_diverged"):
+            # Compared over such a window, and the ensembles disagree there; no
+            # oracle has said which engine is at fault.
+            badge = "PARTIAL" if subclass.startswith("partial") else "EXTENDED"
+            badge += " DIFF (fault?)"
+            return badge, "verdict-reffail", badge, "verdict-reffail"
         if subclass == "attribution_incomplete":
             # SSA ensembles diverged but the fault-assigning ODE oracle didn't finish.
             return "DIFF (fault?)", "verdict-reffail", "DIFF (fault?)", "verdict-reffail"
@@ -2615,7 +2625,7 @@ def _ssa_legend_html(z_tol, min_count, n_rep) -> str:
             </div>
             <div class="legend-item">
                 <div class="legend-color" style="background: linear-gradient(to right, #ffc107 4px, #fffbea 4px);"></div>
-                <div class="legend-desc"><strong>Yellow (TRIAGED):</strong> both engines ran, but the difference is explained away from BNGsim — attributed to RoadRunner's gillespie (BNGsim tracks its own ODE, RoadRunner does not), RoadRunner can't fire time-triggered events (RR LIMIT), a filed RoadRunner issue, RoadRunner refused the model (REF-FAIL), or a provisional sub-/extended-horizon verdict (PARTIAL/EXTENDED) — none reflect on BNGsim</div>
+                <div class="legend-desc"><strong>Yellow (TRIAGED):</strong> both engines ran, but the difference is explained away from BNGsim — attributed to RoadRunner's gillespie (BNGsim tracks its own ODE, RoadRunner does not), RoadRunner can't fire time-triggered events (RR LIMIT), a filed RoadRunner issue, RoadRunner refused the model (REF-FAIL), or a provisional sub-/extended-horizon verdict (PARTIAL/EXTENDED) — none reflect on BNGsim. A badge that ends in <strong>(fault?)</strong> is a divergence not yet attributed to either engine</div>
             </div>
             <div class="legend-item">
                 <div class="legend-color" style="background: linear-gradient(to right, #6c757d 4px, #f8f9fa 4px);"></div>
@@ -2631,6 +2641,7 @@ def _ssa_legend_html(z_tol, min_count, n_rep) -> str:
             <div><strong>RR LIMIT:</strong> RoadRunner's gillespie can't fire this model's time-triggered events (it freezes at the initial state); BNGsim is validated against its own ODE instead</div>
             <div><strong>UNVERIFIED:</strong> an RR-LIMIT model whose BNGsim SSA mean couldn't be checked against its ODE (the ODE isn't the SSA mean for nonlinear/heavy-tailed models) — not a fault, just unconfirmable</div>
             <div><strong>PARTIAL / EXTENDED:</strong> compared over a smaller / larger window than requested (too active to finish, or too quiet to compare, at the requested horizon) — provisional</div>
+            <div><strong>DIFF (fault?):</strong> the ensembles diverged and no check says which engine is at fault; <strong>PARTIAL DIFF (fault?)</strong> and <strong>EXTENDED DIFF (fault?)</strong> are that over a smaller / larger window</div>
             <div><strong>TOO SLOW:</strong> exact SSA exceeded the per-model wall cap (coverage gap)</div>
             <div><strong>NO SIGNAL:</strong> the model fires ~nothing over the horizon — every cell stayed below the low-count floor, so nothing was compared (coverage gap)</div>
             <div><strong>REFUSED:</strong> the model couldn't be run for a non-BNGsim reason — not SSA-compatible (UNSUPPORTED), both engines rejected the SBML (BAD_TEST), or it was missing (SKIP)</div>
@@ -3160,8 +3171,10 @@ def generate_ssa_html(report_path: Path, output_path: Path) -> None:
         # Agreement metric — the SSA analog of the ODE relative-difference line.
         metric_html = ""
         if value is not None and tol is not None and outcome in ("PASS", "DIFF"):
-            alert = "alert" if outcome == "DIFF" else ""
-            word = "exceeds" if outcome == "DIFF" else "within"
+            # A DIFF row need not be over the gate: PARTIAL and EXTENDED rows whose
+            # ensembles agreed are DIFF too.
+            alert = "alert" if value > tol else ""
+            word = "exceeds" if value > tol else "within"
             metric_html = (
                 f'<div class="metric {alert}">Largest BNGsim-vs-RoadRunner mean z-score: '
                 f"<strong>{value:.2f}</strong> ({word} the {tol:g} agreement gate)</div>"
@@ -3198,6 +3211,12 @@ def generate_ssa_html(report_path: Path, output_path: Path) -> None:
             )
 
         bn_foot = rr_foot = ""
+        diverged = (
+            "The ensembles <strong>diverged</strong> there, and which engine is at fault is "
+            "undetermined. "
+            if (subclass or "").endswith("_diverged")
+            else ""
+        )
         if outcome == "EXCEPTION":
             bn_foot = '<div class="footnote"><strong>Actionable BNGsim issue:</strong> BNGsim raised on this model</div>'
             if r.get("exception"):
@@ -3222,12 +3241,19 @@ def generate_ssa_html(report_path: Path, output_path: Path) -> None:
                 "(BNGsim's SSA mean tracks its own ODE; RoadRunner's does not, and the two ODEs agree) "
                 "— not a BNGsim defect.</div>"
             )
-        elif outcome == "DIFF" and subclass == "partial_horizon":
+        elif outcome == "DIFF" and subclass in ("partial_horizon", "partial_horizon_diverged"):
             bn_foot = rr_foot = (
                 '<div class="footnote"><strong>Partial-horizon adjudication.</strong> The full '
                 "horizon is exact-SSA-intractable, so both engines were compared over the largest "
                 "window they could simulate — a <strong>provisional</strong> verdict, not a full "
-                "pass/fail. See the activity rate and the comment for the window.</div>"
+                f"pass/fail. {diverged}See the activity rate and the comment for the window.</div>"
+            )
+        elif outcome == "DIFF" and subclass in ("extended_horizon", "extended_horizon_diverged"):
+            bn_foot = rr_foot = (
+                '<div class="footnote"><strong>Extended-horizon adjudication.</strong> Every '
+                "species stayed under the low-count floor over the requested horizon, so both "
+                "engines were compared over a longer one — a <strong>provisional</strong> verdict, "
+                f"not a full pass/fail. {diverged}See the comment for the window.</div>"
             )
         elif outcome == "DIFF" and subclass == "attribution_incomplete":
             bn_foot = rr_foot = (
@@ -3352,7 +3378,7 @@ def generate_ssa_html(report_path: Path, output_path: Path) -> None:
         '            <div style="font-size:0.85em;color:#495057;line-height:1.65;margin:6px 0 2px 0;">\n'
         '                <div style="margin-bottom:5px;"><span style="color:#28a745;font-weight:700;">PASSED</span> — both engines ran the full requested horizon and their Gillespie ensembles agreed within the z-gate at every species/time cell above the low-count floor.</div>\n'
         '                <div style="margin-bottom:5px;"><span style="color:#dc3545;font-weight:700;">FAILED</span> — the only states that point at BNGsim: its SSA mean strays from its OWN ODE (a real divergence), the two engines&rsquo; ODEs themselves disagree (loader / ODE-level), or BNGsim raised an exception.</div>\n'
-        '                <div style="margin-bottom:5px;"><span style="color:#b8860b;font-weight:700;">TRIAGED</span> — both engines ran, but the difference is explained AWAY from BNGsim: pinned on the RoadRunner gillespie (it leaves its own ODE while BNGsim tracks its), RoadRunner cannot fire time-triggered events (RR LIMIT), a filed RoadRunner issue, RoadRunner refused to load the model (REF-FAIL), or a provisional sub- / extended-horizon verdict (PARTIAL / EXTENDED). None reflect on BNGsim.</div>\n'
+        '                <div style="margin-bottom:5px;"><span style="color:#b8860b;font-weight:700;">TRIAGED</span> — both engines ran, but the difference is explained AWAY from BNGsim: pinned on the RoadRunner gillespie (it leaves its own ODE while BNGsim tracks its), RoadRunner cannot fire time-triggered events (RR LIMIT), a filed RoadRunner issue, RoadRunner refused to load the model (REF-FAIL), or a provisional sub- / extended-horizon verdict (PARTIAL / EXTENDED). None reflect on BNGsim. A badge that ends in (fault?) is a divergence not yet attributed to either engine.</div>\n'
         '                <div><span style="color:#6c757d;font-weight:700;">REFUSED</span> — no valid comparison could be made, and NOT because of a BNGsim fault: exact SSA too slow to finish within the per-model wall budget (TOO SLOW), too quiet for any cell to clear the low-count floor (NO SIGNAL), the model is not SSA-compatible (UNSUPPORTED), both engines rejected the SBML (BAD_TEST), or the file was missing (SKIP). It is <em>not</em> &ldquo;both engines failed to load&rdquo; — that single case is BAD_TEST.</div>\n'
         "            </div>\n"
         "        </details>\n"
