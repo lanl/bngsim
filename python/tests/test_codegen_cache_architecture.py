@@ -486,6 +486,12 @@ def _x86_64_python() -> list[str] | None:
     return None
 
 
+def _xcrun(*ask: str) -> str:
+    return subprocess.run(
+        ["xcrun", *ask], capture_output=True, text=True, check=True, timeout=60
+    ).stdout.strip()
+
+
 @pytest.fixture
 def x86_64_python() -> list[str]:
     """The command :func:`_x86_64_python` finds, or a skip where there is none.
@@ -493,8 +499,8 @@ def x86_64_python() -> list[str]:
     python = _x86_64_python()
     if python is None:
         pytest.skip(
-            "needs Rosetta 2 and Apple's universal /usr/bin/python3 for an x86_64 "
-            "Python to run in, or `uv python install cpython-3.12-macos-x86_64` "
+            "needs Rosetta 2 and an x86_64 Python to run in: Apple's universal "
+            "/usr/bin/python3, or `uv python install cpython-3.12-macos-x86_64` "
             "(issue #1759)"
         )
     return python
@@ -562,13 +568,12 @@ def test_from_inside_rosetta_the_old_command_builds_arm64_and_the_new_one_x86_64
     python = x86_64_python
     src = tmp_path / "rhs.c"
     src.write_text(source)
-    # The real clang, not `cc`: that shim loads Apple's libxcrun, which Command
-    # Line Tools 27 ships for arm64 alone, so it does not run from here.
-    clang, sdk = (
-        subprocess.run(["xcrun", *ask], capture_output=True, text=True, check=True).stdout.strip()
-        for ask in (["-f", "clang"], ["--show-sdk-path"])
-    )
-    command = cg._build_compile_cmd(src, tmp_path / "new.dylib", "-O2", [clang, "-isysroot", sdk])
+    compiler = ["cc"]
+    if python[2] != "/usr/bin/python3":
+        # That one does not run translated, and then `cc` does not either: both
+        # shims load Apple's libxcrun, arm64 alone in Command Line Tools 27.
+        compiler = [_xcrun("-f", "clang"), "-isysroot", _xcrun("--show-sdk-path")]
+    command = cg._build_compile_cmd(src, tmp_path / "new.dylib", "-O2", compiler)
     at = command.index("-arch")
     assert command[at + 1] == "x86_64"
     before = command[:at] + command[at + 2 :]
