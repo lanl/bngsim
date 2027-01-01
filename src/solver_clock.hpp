@@ -12,11 +12,12 @@ namespace bngsim {
 
 // CVODES adds a step to its time, and far from 0 the doubles are too far apart for that: after a
 // switch at t = 1e14 they are a 64th apart, and a step shorter than half of that leaves the time
-// where it was. So each restart of a held run starts CVODES' time at 0 again, and this says which
+// where it was. So each restart of a held run starts CVODES' time at 0 again, as its start does
+// where that is not at 0 (CvodesIntegrator::count_from_the_start, issue #1929), and this says which
 // time of the run a time of the solver's stands for, and the other way about.
 //
 // The names in the held engine: `t` is a time of the run, `u` one on the solver's clock. The two
-// are the same, to the bit, until the first restart.
+// are the same, to the bit, until the first of these.
 //
 // The run's time at `u` is the last double at or before it, and own(T) is the first `u` that is not
 // before T, both of the exact sum. So a condition on the time, which changes at a double T, changes

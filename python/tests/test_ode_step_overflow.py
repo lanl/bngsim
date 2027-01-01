@@ -255,10 +255,10 @@ def test_far_runs_that_returned_still_return(tmp_path):
     # A' = 1: A = t - t_start, exactly.
     r = _sim(tmp_path, CLOCK_NET).run((0.0, 1e300), 5)
     np.testing.assert_allclose(np.asarray(r.species)[:, 0], np.asarray(r.time), rtol=1e-12)
-    # Toward 0 its steps stay finite, though they are too small to move the
-    # clock out there, and it says so.
-    with pytest.warns(bngsim.RoundoffStepWarning):
-        r = _sim(tmp_path, CLOCK_NET).run((-7e307, 0.0), 5)
+    # Toward 0 its steps stay finite. CVODE counts them from the start, where
+    # they all move its clock (#1929).
+    r = _sim(tmp_path, CLOCK_NET).run((-7e307, 0.0), 5)
+    assert r.solver_stats["n_roundoff_steps"] == 0
     np.testing.assert_allclose(
         np.asarray(r.species)[:, 0], np.asarray(r.time) + 7e307, rtol=1e-12, atol=1e295
     )

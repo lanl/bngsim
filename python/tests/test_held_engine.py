@@ -135,7 +135,8 @@ def test_switches_takes_live_or_held(tmp_path):
 @pytest.mark.parametrize("law", ["k1*Xobs", "k1"], ids=["function", "constant"])
 def test_a_model_with_no_switch_runs_as_today_to_the_bit(tmp_path, codegen, law):
     """The held engine's loop with no instant and no stop is the previous engine's warm
-    run, step for step: every row, every output and the solver's counts."""
+    run, step for step: every row, every output and the solver's counts. So is a run that
+    continues it, to rounding: the held engine counts that one's time from its start (#1929)."""
     runs = []
     for switches in ("live", "held"):
         model = _load(tmp_path, _net(law), name=switches)
@@ -144,12 +145,17 @@ def test_a_model_with_no_switch_runs_as_today_to_the_bit(tmp_path, codegen, law)
         # A run that continues the last, from where it left the model.
         second = sim.run(t_span=(3.0, 5.0), sample_times=[3.0, 3.25, 4.0, 5.0])
         runs.append((first, second))
-    for live, held in zip(runs[0], runs[1], strict=True):
-        assert _same(live.time, held.time)
-        assert _same(live.species, held.species)
-        assert _same(live.observables[:], held.observables[:])
-        assert _same(live.expressions[:], held.expressions[:])
-        assert live.solver_stats == held.solver_stats
+    (live, live_next), (held, held_next) = runs
+    assert _same(live.time, held.time)
+    assert _same(live.species, held.species)
+    assert _same(live.observables[:], held.observables[:])
+    assert _same(live.expressions[:], held.expressions[:])
+    assert live.solver_stats == held.solver_stats
+    assert _same(live_next.time, held_next.time)
+    for name in ("species", "observables", "expressions"):
+        was, now = (np.asarray(getattr(r, name)[:]) for r in (live_next, held_next))
+        np.testing.assert_allclose(now, was, rtol=1e-12, atol=1e-14, err_msg=name)
+    assert live_next.solver_stats == held_next.solver_stats
 
 
 # ── Time switches: stops hit exactly ────────────────────────────────────────
@@ -1199,14 +1205,19 @@ def test_a_model_with_no_switch_gives_todays_columns_to_the_bit(tmp_path, law, i
         runs.append((first, seed, second))
     (live, live_seed, live_next), (held, held_seed, held_next) = runs
     assert _same(live_seed, held_seed) and live_seed.size
-    for a, b in [(live, held)] + ([] if ic else [(live_next, held_next)]):
-        assert _same(a.time, b.time)
-        assert _same(a.species, b.species)
-        assert _same(a.sensitivities, b.sensitivities)
-        assert _same(a.sensitivities_observables, b.sensitivities_observables)
-        if ic:
-            assert _same(a.sensitivities_ic, b.sensitivities_ic)
-        assert a.solver_stats == b.solver_stats
+    assert _same(live.time, held.time)
+    assert _same(live.species, held.species)
+    assert _same(live.sensitivities, held.sensitivities)
+    assert _same(live.sensitivities_observables, held.sensitivities_observables)
+    if ic:
+        assert _same(live.sensitivities_ic, held.sensitivities_ic)
+    assert live.solver_stats == held.solver_stats
+    if not ic:  # To rounding: the held engine counts this one's time from its start (#1929).
+        assert _same(live_next.time, held_next.time)
+        for name in ("species", "sensitivities", "sensitivities_observables"):
+            was, now = (np.asarray(getattr(r, name)) for r in (live_next, held_next))
+            np.testing.assert_allclose(now, was, rtol=1e-12, atol=1e-14, err_msg=name)
+        assert live_next.solver_stats == held_next.solver_stats
 
 
 def test_columns_carried_into_a_second_run_continue_the_first(tmp_path):

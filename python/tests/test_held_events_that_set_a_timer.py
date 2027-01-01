@@ -472,18 +472,37 @@ def test_an_output_of_a_time_whose_event_was_called_off():
     assert list(out.species["N"]) == [0, 0, 0, 1, 1]
 
 
-def test_an_event_on_the_time_too_near_the_start_is_still_refused():
-    """What a run passes over at its start is a timer's crossing, which its rounding put there. An
-    event two doubles after the start, beside a state that moves in them, is no such thing."""
-    fast = "A = 1; thr = 5; A' = -1e9*A;"
+def _event_near_the_start(start, doubles, k, clocked=""):
+    """Z takes A = exp(-k*t) at an event `doubles` doubles after the start, beside a timer."""
+    thr = start + doubles * np.spacing(start)
     text = _timer(
-        0, 1, COUNT("T >= 100"), "O: at (time >= thr): Z = 1;", fast, more="species A; Z = 0;"
+        0,
+        1,
+        COUNT("T >= 100"),
+        "O: at (time >= thr): Z = A;",
+        f"A = 1; thr = 5; A' = -{k}*A;",
+        more="species A, Z; Z = 0;" + clocked,
     )
     model = bngsim.Model.from_antimony_string(text)
-    model.set_param("thr", 1 + 2 * np.spacing(1.0))
+    model.set_param("thr", thr)
     sim = bngsim.Simulator(model, method="ode", switches="held")
+    return sim.run(sample_times=[start, start + 1], rtol=1e-8, atol=1e-10), thr - start
+
+
+@pytest.mark.parametrize("doubles", [1, 2, 3, 50])
+def test_an_event_on_the_time_near_the_start_fires_where_it_is(doubles):
+    """What a run passes over at its start is a timer's crossing, which its rounding put there. An
+    event two doubles after the start, beside a state that moves in them, is no such thing. The
+    run was refused while CVODE had no step that short; its time now starts at 0 (#1929)."""
+    res, after = _event_near_the_start(1.0, doubles, 1e15)
+    assert res.species["Z"][-1] == pytest.approx(np.exp(-1e15 * after), rel=1e-6, abs=1e-8)
+    assert res.solver_stats["n_roundoff_steps"] == 0
+
+
+def test_an_event_too_near_the_start_is_refused_where_the_rates_read_a_coarse_time():
+    """Such a run keeps its own time, in which CVODE has no step that short."""
     with pytest.raises(bngsim.UsageError, match="after the time the run stands at"):
-        sim.run(sample_times=[1, 2])
+        _event_near_the_start(1e10, 2, 1, clocked="species B; B = 0; B' = time/1e10;")
 
 
 @pytest.mark.parametrize("more", ["", "species A = 1, B = 0; A -> B; 2000*A - 1000*B;"])

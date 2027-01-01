@@ -1221,6 +1221,10 @@ if(BNGSIM_BUILD_PYTHON)
     # MirJit use here (GH #149 SSA propensity-JIT binding) throws. The MIR symbols
     # already link in transitively via the static bngsim lib; this only flips the
     # header to the real implementation. (No-op when MIR is OFF.)
+    # Whether a run counts its steps where t + h == t, for capabilities() (issue #1929).
+    if(BNGSIM_SUNDIALS_PRIVATE_INCLUDE_DIRS)
+        target_compile_definitions(_bngsim_core PRIVATE BNGSIM_SUNDIALS_COUNTS_ROUNDOFF_STEPS=1)
+    endif()
     if(BNGSIM_ENABLE_MIR)
         target_compile_definitions(_bngsim_core PRIVATE BNGSIM_HAS_MIR=1)
         # Bring in MIR's PUBLIC include dirs (c2mir.h / mir-gen.h) so the header's

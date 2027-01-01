@@ -209,6 +209,7 @@ VALUES: dict[str, list] = {
     "kColumnStartSteps": [0, 1, 100, 250, 600, 1000, 1e6, 1e8],
     "kTooShort": [0, 1e-30, 1e-16, 1e-9, 1e-6, 1e-3, 1],
     "kTooShortInARow": [1, 30, 300, 1000, 1e5, 1e7, 1e9],
+    "kTimeIsFine": [0, 1e-4, 1e-3, 3e-3, 0.1, 1, 10, 30, 100, 1e3, 1e6],
     "kMostSlides": [0, 1, 2, 3, 8, 100],
     "kSlidesApart": [0, 1e-12, 1e-9, 1e-4, 1e-2, 1, 1e6],
     "kGolden_1": [0, 0.25, 0.5, 0.55, 0.7, 0.9, 0.99, 1],

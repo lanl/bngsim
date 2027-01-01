@@ -899,11 +899,13 @@ class RoundoffStepWarning(UserWarning):
     Emitted by every ODE run that took one (:meth:`Simulator.run`, and so
     ``run_until``, ``run_batch``, ``parameter_scan`` and
     ``compute_all_sensitivities``), naming how many, the first row recorded
-    after one, and the spacing of the doubles there. A run can take such steps
-    and be right at its rows: after a stop, an event or a fast transient CVODE
-    can take steps that short and be past them before the next row. The warning
-    cannot tell the two apart; :meth:`Result.check` runs the model again at a
-    tenth of the tolerance and says whether the answer moved. ``solver_stats["n_roundoff_steps"]``
+    after one, and the spacing of the doubles there. Few runs do: the solver
+    counts its time from the start of the run and from each switch or event, but
+    not where a run's rates read a time too coarse for them, and not with
+    ``switches="live"`` (issues #1836, #1929). One that warns can still be right
+    at its rows, where the short steps are over before the next;
+    :meth:`Result.check` runs the model again at a tenth of the tolerance and
+    says whether the answer moved. ``solver_stats["n_roundoff_steps"]``
     holds the count, and :attr:`Result.notices` the warning, under the code
     ``solver.roundoff_steps``; a run that fails keeps the notice on its error.
     Tighter tolerances take smaller steps and make it worse. A model that reads
