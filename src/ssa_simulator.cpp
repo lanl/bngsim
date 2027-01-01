@@ -2201,7 +2201,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // read the parameters as they stood when the run began or an event last
     // fired, so the table's then do as well, whatever a stop callback sets. A
     // library serves every plain mass-action reaction or, on a large network,
-    // none.
+    // none. Not under PSA, whose rates all follow the parameters.
     bool table_keeps_start = false;
     impl_->rate_table_size = 0;
     // Laid out again where a parameter it was made from has moved.
@@ -3364,7 +3364,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             rate_table.build(model, is_pc);
             use_rate_table = rate_table.size() > 0;
             impl_->rate_table_size = rate_table.size();
-            for (int r = 0; prop_rxn_fn && r < nr && !table_keeps_start; ++r)
+            for (int r = 0; prop_rxn_fn && !use_psa && r < nr && !table_keeps_start; ++r)
                 table_keeps_start = rate_table.holds(r) && rxn_served[r];
             if (prop_rxn_fn) {
                 bool any = false;
@@ -3441,6 +3441,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         bool moved = trigger_params.read_all;
         if (trigger_params.writes != model.parameter_writes()) {
             trigger_params.writes = model.parameter_writes();
+            // PSA's compiled rates read what was set too, as its interpreted
+            // ones do (issue #1949).
+            if (use_psa && prop_rxn_fn)
+                refresh_param_vals();
             for (auto &[k, value] : trigger_params.values) {
                 const double now = model.parameters()[static_cast<std::size_t>(k)].value;
                 if (!(now == value)) {

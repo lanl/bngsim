@@ -15124,6 +15124,8 @@ def prepare_ssa_propensity_lib(
     interpreter before it uses one; this just provides the artifact.
     """
     core = getattr(model, "_core", model)
+    if per_reaction_only and core.n_functions == 0:
+        return None  # no rate reads one: nothing to generate, 8 ms of text at 58,000 reactions
     try:
         from bngsim._bngsim_core import emit_ssa_propensity_source_structure
 

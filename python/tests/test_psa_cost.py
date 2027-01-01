@@ -146,3 +146,31 @@ def test_the_table_gives_the_psa_run_without_it(tmp_path, monkeypatch):
     assert sim._sim.rate_table_size() == 0
     np.testing.assert_array_equal(np.asarray(got.species), np.asarray(want.species))
     assert got.psa_diagnostics["speedup"] == want.psa_diagnostics["speedup"] > 1.5
+
+
+@pytest.mark.parametrize("codegen", [None, False], ids=["compiled", "interpreted"])
+@pytest.mark.parametrize("text", [GROWTH, HILL], ids=["mass_action", "functional"])
+def test_a_rate_constant_a_stop_callback_sets_holds_from_there(text, codegen, tmp_path):
+    """The table and the library read the parameters as they stood at the start;
+    PSA reads them as they stand, as it did through the interpreter."""
+    model = _model(tmp_path, text)
+    times = bngsim._bngsim_core.TimeSpec()
+    times.t_start, times.t_end, times.n_points = 0.0, 8.0, 9
+
+    def tail(change):
+        model.reset()
+        model.set_param("kout", 2.0)
+
+        def stop(k, *_):
+            if change and k == 2:
+                model._core.set_param("kout", 40.0)
+            return False
+
+        sim = bngsim.Simulator(model, method="psa", poplevel=5.0, codegen=codegen)
+        if codegen is None and "begin functions" in text and not sim._ssa_propensity_lib:
+            pytest.skip("no C compiler: the library cannot be built here")
+        res = sim._sim.run_psa(times, 3, 5.0, stop=stop)
+        return np.asarray(res.species_data).reshape(9, -1)[4:, 0].mean()
+
+    kept, moved = tail(False), tail(True)
+    assert moved < 0.3 * kept, (kept, moved)  # A leaves twenty times as fast
