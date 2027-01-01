@@ -219,7 +219,9 @@ def test_a_run_nearer_0_keeps_the_clock_it_had(tmp_path, t0):
     # whose end is within 2^20 of 0, and one across 0.
     msg = _failure(_blowup_sim(tmp_path), t0)
     assert NOTE not in msg, msg
-    assert f"non-finite value at t={t0 + math.pi / 2:.6g}" in msg, msg
+    said = re.search(r"non-finite value at t=([-+.\de]+)", msg)
+    # Where CVODE gives up is a step short of the pole, as it prints it, to 6 digits.
+    assert said and float(said[1]) == pytest.approx(t0 + math.pi / 2, rel=5e-6, abs=5e-6), msg
 
 
 @pytest.mark.parametrize("reader", ["a function of time()", "an event"])
@@ -899,11 +901,14 @@ def _long_run_below_0(tmp_path, columns=("sigma",)):
 
 
 @pytest.mark.parametrize("columns", [(), ("k",)], ids=["plain", "k"])
-def test_a_long_run_below_0_whose_first_rows_are_too_close_is_refused(tmp_path, columns):
-    # Its first rows are two doubles apart, where CVODE has no step to take.
-    with pytest.raises(bngsim.UsageError, match=r"is 32 after the time.*are 16 apart") as info:
-        _long_run_below_0(tmp_path, columns)
-    assert NOTE in str(info.value) and "elapsed since t = -1e+17:" in str(info.value)
+def test_a_long_run_below_0_has_its_first_rows(tmp_path, columns):
+    # Its first rows are two doubles apart, where CVODE had no step to take on the run's own
+    # time, and the run was refused. Counted from the start it has (#1929): C = 0.5 + t, and X
+    # comes to 2 as C passes sigma, 2.5 after the start, which rounds onto the start.
+    res = _long_run_below_0(tmp_path, columns)
+    assert _species(res)[:3, 0] == pytest.approx([0.5, 32.5, 64.5], rel=1e-14)
+    assert _species(res)[:, 1] == pytest.approx([0.0, 2.0, 2.0, 2.0], rel=1e-10)
+    assert res.solver_stats["n_roundoff_steps"] == 0
 
 
 def test_a_long_run_below_0_that_restarts_at_its_start_has_its_first_rows(tmp_path):

@@ -44,6 +44,7 @@ EXPECTED_FEATURE_KEYS = frozenset(
         "output_sensitivities",
         "effective_ic_sensitivity",
         "klu_ordering",
+        "roundoff_steps",
         # Behaviour keys (#431).
         "event_sensitivities",
         "cross_compartment_sensitivities",
@@ -184,6 +185,17 @@ class TestCapabilitiesConsistency:
         assert "output_sensitivities" not in caps["missing"]
         # Every key in `missing` corresponds to an unavailable feature.
         assert set(caps["missing"]).issubset(unavailable)
+
+    def test_roundoff_steps_says_whether_a_run_counts_them(self, monkeypatch):
+        """Issue #1929: 0 in ``n_roundoff_steps`` is a count only where this is
+        True, and a build against a system SUNDIALS says why it is not."""
+        from bngsim import _bngsim_core as core
+
+        assert bngsim.capabilities()["features"]["roundoff_steps"] is core.COUNTS_ROUNDOFF_STEPS
+        monkeypatch.setattr(bngsim, "_COUNTS_ROUNDOFF_STEPS", False)
+        caps = bngsim.capabilities()
+        assert caps["features"]["roundoff_steps"] is False
+        assert "system SUNDIALS" in caps["missing"]["roundoff_steps"]
 
     def test_every_unavailable_feature_is_explained(self):
         """The other direction, which nothing asserted: an unavailable feature

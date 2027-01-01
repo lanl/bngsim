@@ -422,6 +422,7 @@ LEFT_OUT = (
     "feature:output_sensitivities",
     "feature:per_species_atol",
     "feature:pysb",
+    "feature:roundoff_steps",
     "feature:sbml_import",
     "feature:sbml_psa",
     "feature:sbml_ssa",

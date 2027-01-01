@@ -19,6 +19,11 @@
 
 namespace bngsim {
 
+// The doubles of a run's time are fine for rates that read it where they are no farther apart than
+// this share of rtol times the run's length. A rate that changes over a hundredth of the run is
+// then read to rtol.
+static constexpr double kTimeIsFine = 0.01;
+
 static const char *const while_integrating = "while integrating to the next output point or stop";
 
 CvodeSimulator::Impl::CvodesIntegrator::CvodesIntegrator(Impl &impl, const HeldSolver &solver,
@@ -31,14 +36,42 @@ CvodeSimulator::Impl::CvodesIntegrator::CvodesIntegrator(Impl &impl, const HeldS
       start_(restart_limit_, solver.data, n_, columns_ ? columns_->count() : 0), t_now_(t0),
       u_now_(t0), t_restart_(t0), u_scanned_(t0), u_internal_(t0),
       x_internal_(state(), state() + n_), u_watched_(t0), u_returned_(t0) {
-    creep_.from = t0;
     solver_.data.clock = {};
+    count_from_the_start(t0);
+    creep_.from = u_now_;
     if (roots_ != nullptr && roots_->n_cvode_roots > 0) {
         screen_.emplace(impl_, solver_, *roots_, columns_ ? &columns_->sens() : nullptr, t0, t_end);
-        screen_->start_at(t0, state());
+        screen_->start_at(u_now_, state());
     }
     if (columns_)
         columns_->frames().plan_stop(t0);
+}
+
+// CVODES, which has taken no step, counts its time from 0 at the run's start, as it does from each
+// restart (issue #1929). A stiff run takes its first steps far shorter than the doubles near its
+// start are apart: 1e-17 from t = 42.
+//
+// Not where the rates read a time too coarse for them (kTimeIsFine). They get a double whatever the
+// solver counts in, and the run is then off by more than its tolerances. On the run's own time it
+// takes steps that do not move the clock, and that is what it warns of (RoundoffStepWarning). Nor
+// where the time since the start is past the largest double.
+void CvodeSimulator::Impl::CvodesIntegrator::count_from_the_start(double t0) {
+    const double span = t_end_ - t0;
+    if (t0 == 0.0 || !std::isfinite(span))
+        return;
+    const double farthest = std::max(std::fabs(t0), std::fabs(t_end_));
+    const double spacing =
+        std::nextafter(farthest, std::numeric_limits<double>::infinity()) - farthest;
+    if (!(spacing <= kTimeIsFine * solver_.rtol * span) && impl_.run_reads_clock())
+        return;
+    const int flag = CVodeReInit(solver_.mem, 0.0, solver_.y);
+    if (flag != CV_SUCCESS)
+        throw std::runtime_error("CVodeReInit failed at the held run's start at t = " +
+                                 std::to_string(t0) + ": flag " + std::to_string(flag));
+    solver_.data.clock.restart(t0, t0);
+    u_end_ = solver_.data.clock.own(t_end_);
+    restart_guard_clock(solver_.mem, t0);
+    u_now_ = u_scanned_ = u_internal_ = u_watched_ = u_returned_ = 0.0;
 }
 
 // ─── The run's state and right-hand side, as the loop asks for them ─────────
