@@ -726,7 +726,8 @@ to about `rtol`.
 Two limits remain, and neither comes from the solver:
 
 - A switch time is a double. Near `t = 1e15` the doubles are 0.125 apart, so a switch
-  there can only be at a multiple of 0.125.
+  there can only be at a multiple of 0.125. An event on `time > on` fires at the first
+  double after `on`, so there `time >= on` is the better trigger.
 - A rate law that reads `time()` gets a double too, so late in a run it goes up in
   steps.
 

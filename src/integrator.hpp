@@ -137,13 +137,10 @@ class Integrator {
         return false;
     }
 
-    // Whether `t` is where the integrator last restarted, to within the
-    // solver's roundoff of that time, and it has taken no step since.
-    virtual bool where_it_restarted(double t) const = 0;
-
     // Whether a row or an instant at `t` is reached where the integrator
-    // stands, with no step (contract D2 (a), #1646): `t` is that close, and
-    // the integrator takes no step so short, or the state does not move over
+    // stands, with no step (contract D2 (a), #1646): `t` is where it last
+    // restarted, to within the solver's roundoff of that time, it has taken no
+    // step since, and it takes none so short, or the state does not move over
     // it (issue #1836).
     virtual bool too_close(double t) const = 0;
 

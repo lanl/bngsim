@@ -75,14 +75,10 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     bool goes_on_over(const std::vector<double> &before) override;
 
     // The band the warm path takes a row inside before its first step
-    // (near_output; issue #1501), after any restart.
-    bool where_it_restarted(double t) const override {
-        return !stepped_ && (t <= t_restart_ || in_the_band(t_restart_, t));
-    }
-    // From a restart CVODES can step any distance, but from one that is given its first step
-    // (set_first_steps) no shorter than that.
+    // (near_output; issue #1501), after any restart. From a restart CVODES can step any
+    // distance, but from one that is given its first step (set_first_steps) no shorter than that.
     bool too_close(double t) const override {
-        return where_it_restarted(t) &&
+        return !stepped_ && (t <= t_restart_ || in_the_band(t_restart_, t)) &&
                !(solver_.data.clock.moved() && first_steps_.empty() && moves_by(t_restart_, t));
     }
 

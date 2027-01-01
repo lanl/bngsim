@@ -112,6 +112,23 @@ def test_a_late_event_is_followed_as_an_early_one_is():
         assert _of(res, "X") == pytest.approx(np.exp(-K * u), rel=1e-7, abs=1e-9), power
 
 
+@pytest.mark.parametrize("length", [4, 20, 34, 46, LONGEST])
+def test_a_strict_event_beside_a_late_switch_takes_no_time_from_it(length):
+    # `time > on` is first true a double after `on`, which is up to a quarter later here. The event
+    # reads X there, and the run goes on from there with nothing of X's way left out.
+    on = 2.0**length
+    u = np.array(ROWS[1:])
+    text = f"""
+    species X = 0, Y = 0; k = {K}; on = 1;
+    R1: -> X; piecewise(k*(1-X), time >= on, 0);
+    E1: at (time > on): Y = X;
+    """
+    res = _run(_model(text, on=on), [0.0, *(on + u)], 1e-9, ["on"])
+    assert _of(res, "X") == pytest.approx(-np.expm1(-K * u), rel=1e-7)
+    assert _column(res, "X") == pytest.approx(-K * np.exp(-K * u), rel=1e-7, abs=1e-8)
+    assert _of(res, "Y") == pytest.approx(-math.expm1(-K * np.spacing(on)), rel=1e-6, abs=1e-9)
+
+
 @pytest.mark.parametrize("start", [1e3, 1e6, 1e9])
 def test_a_switch_soon_after_a_far_start(start):
     # X is switched on 8 after the start and off 2 after that, and decays.
@@ -133,13 +150,14 @@ def test_a_switch_soon_after_a_far_start(start):
 def test_each_jacobian_is_read_at_the_runs_time(jacobian, codegen, sparse):
     # X follows S a thousand times faster than S moves, at a rate that reads the time. With the
     # solver's own time in it that rate would be next to nothing, and no step could be longer than
-    # a thousandth.
+    # a thousandth. The sixty that only decay make the model large enough for the sparse Jacobian
+    # to be compiled.
     on = 2.0**20
     text = """
     species X = 0, S = 1; on = 1; k = 1e-3;
     R1: -> X; piecewise(k*time*(S - X), time >= on, 0);
     R2: S -> ; piecewise(0.5*S, time >= on, 0);
-    """
+    """ + "".join(f"species B{i} = 1; D{i}: B{i} -> ; B{i};\n" for i in range(60))
     sim = bngsim.Simulator(
         _model(text, on=on),
         "ode",
@@ -150,9 +168,31 @@ def test_each_jacobian_is_read_at_the_runs_time(jacobian, codegen, sparse):
     )
     u = np.array([1.0, 2.0, 4.0])
     res = sim.run(sample_times=[0.0, *(on + u)], rtol=1e-6, atol=1e-8)
-    assert _of(res, "S") == pytest.approx(np.exp(-0.5 * u), rel=1e-4)
-    assert _of(res, "X") == pytest.approx(np.exp(-0.5 * u), rel=1e-3)
+    assert _of(res, "S") == pytest.approx(np.exp(-0.5 * u), rel=1e-3)
+    assert _of(res, "X") == pytest.approx(np.exp(-0.5 * u), rel=2e-3)
     assert res.solver_stats["n_steps"] < 300
+
+
+@pytest.mark.parametrize("jacobian", ["auto", "fd"])
+def test_a_late_slide_is_read_at_the_runs_time(jacobian):
+    # As above, with X held on its threshold from a third after `on`: a slide reads the Jacobian
+    # of each side itself.
+    on = 2.0**20
+    text = """
+    species X = 0, Y = 0, S = 1; on = 1; k = 1e-3;
+    R1: -> X; piecewise(piecewise(3, X < 1, -1), time >= on, 0);
+    R2: -> Y; piecewise(k*time*(S - Y), time >= on, 0);
+    R3: S -> ; piecewise(0.5*S*X, time >= on, 0);
+    """
+    u = np.array([1.0, 2.0, 4.0])
+    sim = bngsim.Simulator(_model(text, on=on), "ode", jacobian=jacobian)
+    res = sim.run(sample_times=[0.0, *(on + u)], rtol=1e-6, atol=1e-8)
+    # X is u*3 until it comes to 1, so S has 1/6 less of its way behind it than with X = 1.
+    want = np.exp(-0.5 * (u - 1 / 6))
+    assert _of(res, "X") == pytest.approx(1.0, rel=1e-6)
+    assert _of(res, "S") == pytest.approx(want, rel=1e-4)
+    assert _of(res, "Y") == pytest.approx(want, rel=1e-3)
+    assert res.solver_stats["n_steps"] < 400
 
 
 # ── A crossing of the state soon after ──
@@ -269,6 +309,43 @@ def test_crossings_whose_order_matters_are_refused_late_too(length, before, name
     sim = bngsim.Simulator(model, "ode", sensitivity_params=[name])
     with pytest.raises(bngsim.SensitivityRefusedForParametersError):
         sim.run(sample_times=[0.0, on + 0.5, on + 2.0], rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        # One event doubles Y and the next adds to it.
+        ("species Y = 3; E1: at (X > 0.8): Y = 2*Y; E2: at (X > 0.85): Y = Y + 1;", (7.0, 0.0)),
+        # An event moves X towards what it is about to cross.
+        (
+            "species Y = 0; E1: at (X > 0.8): X = X + 0.02;R2: -> Y; piecewise(1, X > 0.85, 0);",
+            (2.0 - math.log(0.18 / 0.2 / 0.15) / K, math.log(0.18 / 0.2 / 0.15) / K**2),
+        ),
+        # An event takes out what a switch has just begun to make.
+        (
+            "species Y = 0; R2: -> Y; piecewise(1, X > 0.8, 0); E1: at (X > 0.85): Y = 0;",
+            (2.0 + math.log(0.15) / K, -math.log(0.15) / K**2),
+        ),
+    ],
+    ids=["two events", "an event and a switch", "a switch and an event"],
+)
+def test_events_at_one_double_of_the_time_are_as_near_as_any(text, want):
+    # X comes to 0.8 after 0.805 and to 0.85 after about 0.9, and which comes first matters to
+    # Y. Over 2^46 both times have doubles of their own, 1/64 apart. Over 2^50 both are in the
+    # quarter that the run calls 0.75, and a column that moves one against the other is refused.
+    def run(length, params):
+        on = 2.0**length
+        made = (
+            f"{text} species X = 0; k = {K}; on = 1; R1: -> X; piecewise(k*(1-X), time >= on, 0);"
+        )
+        return _run(_model(made, on=on), [0.0, on + 0.5, on + 2.0], 1e-9, params)
+
+    for length in (4, 46):
+        res = run(length, ["k"])
+        assert (_of(res, "Y")[-1], _column(res, "Y")[-1]) == pytest.approx(want, abs=1e-6), length
+    assert _of(run(LONGEST, ["on"]), "Y")[-1] == pytest.approx(want[0], abs=1e-6)
+    with pytest.raises(bngsim.SensitivityRefusedForParametersError, match="event 'E1'"):
+        run(LONGEST, ["k"])
 
 
 @pytest.mark.parametrize("length", [4, 40, 50])

@@ -2325,6 +2325,18 @@ static bool own_derivative_falls(CvodeUserData *data, sunrealtype t, const doubl
     return f[i] < 0.0;
 }
 
+// " by t=…": the time of the run at the end of the last step taken, from inside the one that
+// goes on from it.
+static std::string by_the_last_step(const CvodeUserData &data) {
+    sunrealtype tn = 0.0;
+    sunrealtype h = 0.0;
+    CVodeGetCurrentTime(data.clamp_cvode_mem, &tn);
+    CVodeGetCurrentStep(data.clamp_cvode_mem, &h);
+    char at[64];
+    std::snprintf(at, sizeof(at), " by t=%.9g", data.clock.time(static_cast<double>(tn - h)));
+    return at;
+}
+
 // Has the run itself carried a species to a pole? The callbacks ask where the
 // right-hand side (or a closed-form Jacobian) stays non-finite with the slots
 // spare_at_pole spared, and `read_at` is theirs (see spare_at_pole). True where
@@ -2352,10 +2364,6 @@ static bool followed_below_zero(CvodeUserData *data, N_Vector y, double t, const
                                      static_cast<int>(i));
     }
     std::sort(named_slots.begin(), named_slots.end(), std::greater<>());
-    sunrealtype tn = 0.0;
-    sunrealtype h = 0.0;
-    CVodeGetCurrentTime(data->clamp_cvode_mem, &tn);
-    CVodeGetCurrentStep(data->clamp_cvode_mem, &h);
     std::string named;
     constexpr std::size_t kMaxNamed = 3;
     for (std::size_t e = 0; e < named_slots.size() && e < kMaxNamed; ++e) {
@@ -2368,10 +2376,9 @@ static bool followed_below_zero(CvodeUserData *data, N_Vector y, double t, const
     }
     if (named_slots.size() > kMaxNamed)
         named += ", ...";
-    char at[64];
-    std::snprintf(at, sizeof(at), " by t=%.9g", data->clock.time(static_cast<double>(tn - h)));
     data->below_zero_refusal =
-        std::string(src) + " has no finite value where the run has carried " + named + at +
+        std::string(src) + " has no finite value where the run has carried " + named +
+        by_the_last_step(*data) +
         ", and none is set to 0 there: no rounding of 0 is that far below it, and reading "
         "it at 0 would return a trajectory that has already gone wrong, so the run is "
         "refused. Typically a rounding error tipped the species below 0 and the model's "
@@ -2439,10 +2446,6 @@ static bool drained_through_band(CvodeUserData *data, N_Vector y, double t, cons
         return false;
     if (!data->below_zero_refusal.empty())
         return true;
-    sunrealtype tn = 0.0;
-    sunrealtype h = 0.0;
-    CVodeGetCurrentTime(data->clamp_cvode_mem, &tn);
-    CVodeGetCurrentStep(data->clamp_cvode_mem, &h);
     std::string named;
     constexpr std::size_t kMaxNamed = 3;
     for (std::size_t e = 0; e < drained.size() && e < kMaxNamed; ++e) {
@@ -2455,10 +2458,9 @@ static bool drained_through_band(CvodeUserData *data, N_Vector y, double t, cons
     }
     if (drained.size() > kMaxNamed)
         named += ", ...";
-    char at[64];
-    std::snprintf(at, sizeof(at), " by t=%.9g", data->clock.time(static_cast<double>(tn - h)));
     data->below_zero_refusal =
-        std::string(src) + " has no finite value where the run has carried " + named + at +
+        std::string(src) + " has no finite value where the run has carried " + named +
+        by_the_last_step(*data) +
         ". A slot that may be negative by design is read at 0 only within its atol of 0, "
         "where its value is rounding of 0; this one is going on below that, "
         "and stepping it at ever shorter steps would not end, so the run is refused. A rate "

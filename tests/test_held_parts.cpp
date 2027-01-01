@@ -185,7 +185,6 @@ class OneFlow : public Integrator {
     const double *sensitivities() override { not_asked(); }
     AdvanceResult advance(double, double) override { not_asked(); }
     void restart(double, const double *, const double *) override { not_asked(); }
-    bool where_it_restarted(double) const override { not_asked(); }
     bool too_close(double) const override { not_asked(); }
 
   private:
