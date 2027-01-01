@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import time
 import types
 from pathlib import Path
 
@@ -908,6 +909,12 @@ def _few():
     return D.select([BY_NAME["step_time"]], "all", FEW)
 
 
+def _hang(job):
+    """A job that is still running whenever the recorder looks, which it does every half
+    second. A real one of these rows can be done before that."""
+    time.sleep(60)
+
+
 def test_a_record_runs_resumes_and_reruns_what_its_jobs_lost(tmp_path):
     root = tmp_path / "rec"
     rows = _few()
@@ -932,7 +939,15 @@ def test_a_job_past_its_memory_cap_loses_its_draw_and_a_retry_runs_it(tmp_path):
     root = tmp_path / "rec"
     rows = _few()
     out = D.run_record(
-        root, rows, "runs1914", [0, 1], workers=1, chunk=2, job_gb=1e-6, log=lambda m: None
+        root,
+        rows,
+        "runs1914",
+        [0, 1],
+        workers=1,
+        chunk=2,
+        job_gb=1e-6,
+        log=lambda m: None,
+        target=_hang,
     )
     assert out["lost"] == 2
     _, pts = ST.points(root, {"step_time": BY_NAME["step_time"]})
@@ -950,7 +965,7 @@ def test_a_job_past_its_memory_cap_loses_its_draw_and_a_retry_runs_it(tmp_path):
 def test_a_job_that_stalls_loses_its_draw(tmp_path, monkeypatch):
     monkeypatch.setattr(D, "draw_cap", lambda case, n: 0.0)
     root = tmp_path / "rec"
-    out = D.run_record(root, _few(), "runs1914", [0], workers=1, log=lambda m: None)
+    out = D.run_record(root, _few(), "runs1914", [0], workers=1, log=lambda m: None, target=_hang)
     assert out["lost"] == 1
     line = next(D.read_lines(root))
     assert line["lost"] == "job" and set(line["o"]) == {"T"}
