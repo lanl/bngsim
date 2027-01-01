@@ -15169,9 +15169,11 @@ _SSA_RATE_DECLINED: set[str] = set()
 
 def _ssa_rate_key(core) -> str | None:
     """The per-reaction kernel's cache key, from the model's structure: what
-    ``codegen_key_stream`` writes (``codegen_data()`` without parameter values or
-    initial amounts, which the kernel reads at run time or not at all) and the
-    emitter's own source. A warm cache then generates no source, as
+    ``codegen_data_key_stream`` writes (``codegen_data()`` without parameter values
+    or initial amounts, which the kernel reads at run time or not at all) and the
+    emitter's own source. The Jacobian that ``codegen_key_stream`` adds is left
+    out: the kernel reads none of it, and it is derived to be written (issue
+    #2371). A warm cache then generates no source, as
     :func:`compute_model_codegen_hash` keys the RHS (issue #174). The propensity
     plan is not hashed: the engine derives it from that same structure, and
     hashing it took 1.6 s on a network of 10,240 reactions. A kernel that a
@@ -15183,9 +15185,9 @@ def _ssa_rate_key(core) -> str | None:
     try:
         h = hashlib.sha256()
         h.update(_CODEGEN_CACHE_KEY.encode())
-        h.update(b"\0ssa_propensity_v1_per_reaction_structural\0")
+        h.update(b"\0ssa_propensity_v2_per_reaction_structural\0")
         h.update(_ssa_rate_c.SOURCE_DIGEST.encode())
-        h.update(core.codegen_key_stream())
+        h.update(core.codegen_data_key_stream())
     except Exception as e:  # noqa: BLE001 - keyed on the source instead
         logger.debug("SSA rate kernel: no structural key (%s)", e)
         return None
@@ -15197,9 +15199,15 @@ def _prepare_ssa_rate_lib(core, *, force_recompile: bool = False) -> str | None:
     the per-reaction kernel's library, or None where ``_ssa_rate_c`` declines."""
     from bngsim import _ssa_rate_c
 
+    # Issue #2371: the key only says again what this model, or the one it was
+    # cloned from, was told: for 778 reactions it took longer to make than the
+    # rest of the constructor.
+    if core.ssa_rates_declined and not force_recompile:
+        return None
     model_hash = _ssa_rate_key(core)
     if model_hash is not None and not force_recompile:
         if model_hash in _SSA_RATE_DECLINED:
+            core.note_ssa_rates_declined()
             return None
         cached = get_cached_so(model_hash)
         if cached is not None:
@@ -15210,6 +15218,7 @@ def _prepare_ssa_rate_lib(core, *, force_recompile: bool = False) -> str | None:
         logger.debug("SSA rate codegen declined: %s", e)
         if model_hash is not None:
             _SSA_RATE_DECLINED.add(model_hash)
+        core.note_ssa_rates_declined()
         return None
     except Exception as e:  # noqa: BLE001 - defensive
         if _toolchain.codegen_strict():
