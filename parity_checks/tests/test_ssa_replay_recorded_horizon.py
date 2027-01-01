@@ -192,12 +192,12 @@ def test_a_model_recorded_too_quiet_stays_so_on_a_faster_runner(tmp_path, screen
     assert horizons == [T_END]
 
 
-def _scale_recorded(arch: Path, name: str, horizon: float, factor: float) -> None:
+def _change_recorded(arch: Path, name: str, horizon: float, change) -> None:
     path = SS._archive_file(arch, name)
     with np.load(path, allow_pickle=False) as z:
         arrays = {k: z[k] for k in z.files}
     i = json.loads(bytes(arrays["meta"]).decode())["runs"][repr(horizon)]["index"]
-    arrays[f"arr_{i}"] = arrays[f"arr_{i}"] * factor
+    arrays[f"arr_{i}"] = change(arrays[f"arr_{i}"])
     np.savez_compressed(path, **arrays)
 
 
@@ -205,7 +205,7 @@ def test_a_recorded_partial_horizon_still_catches_a_divergence(tmp_path, screen)
     xml, arch = _active(tmp_path), tmp_path / "arch"
     live, _ = screen(xml, 1.2, record_to=arch)
     assert live["partial_pass"] is True
-    _scale_recorded(arch, "active", T_END / 10, 1.5)
+    _change_recorded(arch, "active", T_END / 10, lambda arr: arr * 1.5)
     row, _ = screen(xml, 0.06, replay=arch)
     assert (row["status"], row["partial_pass"]) == ("partial", False)
     assert row["z_failures"]
@@ -218,7 +218,7 @@ def test_ensembles_that_disagree_where_the_record_ends_are_not_called_quiet(tmp_
     pass with nothing compared."""
     xml, arch = _quiet(tmp_path), tmp_path / "arch"
     screen(xml, 0.001, record_to=arch)
-    _scale_recorded(arch, "quiet", T_END * 10, 5.0)
+    _change_recorded(arch, "quiet", T_END * 10, lambda arr: arr + 20.0)
     row, horizons = screen(xml, 0.001, replay=arch)
     assert row["status"] == "archive_unreplayable"
     assert "t=0→200" in row["error"]

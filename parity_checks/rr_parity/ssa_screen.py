@@ -792,6 +792,14 @@ def _attribute_fail(
 # by (N replicates × 2 engines), ≈ 40 / 60 — so a model whose full-horizon run fits
 # the wall budget stays a FULL verdict and only genuinely-slower ones fall to
 # partial. (Too small a cap demotes completable models to provisional partials.)
+#
+# It is wall time, so on a live run the runner's speed helps pick the horizon. The
+# nightly's runners differ by up to 2x on the same work, so a model whose slowest
+# replicate takes 0.3-0.6 s can read PASS on a fast one and partial, or a shorter
+# partial, on a slow one. Only a live run uses the cap. A replay judges each model
+# over the horizon its recorded run reached, whatever the runner (issue #1603). The
+# recorded replicates all finished inside the cap, so on a runner 2x slower their
+# ensemble still ends near the nightly's per-model cap of 120 s at worst.
 REP_WALL_CAP = 0.6
 # Smallest fraction of the requested horizon the shrink will try before giving up.
 # Pushed low (GH #190 follow-up) so event-count-bomb models — which fire millions
@@ -823,8 +831,9 @@ def _partial_adjudicate(
     mean_z_tol: float,
     max_failures: int,
     min_mean_count: float,
-    rep_timeout: float,
+    rep_timeout: float | None,
     rr_ssa=None,
+    horizons: list[float] | None = None,
 ) -> dict:
     """Adjudicate an SSA-slow model over the largest achievable ``[0, H]`` window.
 
@@ -839,14 +848,19 @@ def _partial_adjudicate(
     full-horizon judgment — and no ODE attribution, which would not finish either).
     Raises ``SimulationTimeout`` if even ``t_end × PARTIAL_MIN_FRACTION`` blows up
     (genuinely intractable). ``rr_ssa`` stands in for :func:`_rr_common.rr_ssa`
-    (a reference archive, issue #805)."""
+    (a reference archive, issue #805), and ``horizons`` for the ladder: a replay
+    tries the horizons its record holds and no other (issue #1603)."""
     import bngsim
 
     rr_ssa = rr_ssa or rc.rr_ssa
-    h = float(t_end)
-    floor = float(t_end) * PARTIAL_MIN_FRACTION
+    if horizons is None:
+        horizons = []
+        h = float(t_end)
+        while h >= float(t_end) * PARTIAL_MIN_FRACTION:
+            horizons.append(h)
+            h /= 10.0
     vacuous_h = None  # largest finishable window that had no above-floor signal
-    while h >= floor:
+    for h in sorted(horizons, reverse=True):
         try:
             bn_times, bn_arr, bn_names, _diag, bn_timing = rc.bn_ssa_replicates(
                 xml, 0.0, h, n_steps + 1, n, seed_base, rep_timeout=rep_timeout
@@ -893,14 +907,14 @@ def _partial_adjudicate(
             res["horizon"] = h
             return res
         except bngsim.SimulationTimeout:
-            h /= 10.0
+            continue
     if vacuous_h is not None:
         raise bngsim.SimulationTimeout(
             f"partial adjudication: largest finishable window [0,{vacuous_h:g}] has no "
             f"above-low-count-floor signal (n_compared=0) — too active to reach a comparable horizon"
         )
     raise bngsim.SimulationTimeout(
-        f"partial adjudication: a replicate never finishes even by t={floor:g}"
+        f"partial adjudication: a replicate never finishes even by t={min(horizons):g}"
     )
 
 
@@ -913,8 +927,9 @@ def _extended_adjudicate(
     mean_z_tol: float,
     max_failures: int,
     min_mean_count: float,
-    rep_timeout: float,
+    rep_timeout: float | None,
     rr_ssa=None,
+    horizons: list[float] | None = None,
 ) -> dict | None:
     """Adjudicate a too-QUIET model over a LARGER horizon (symmetric to
     :func:`_partial_adjudicate`).
@@ -933,14 +948,25 @@ def _extended_adjudicate(
     dynamics and prone to explosive/heavy-tailed behavior where the mean-z is
     unreliable — not a confident verdict). All of those stay a gray vacuous gap.
     ``rr_ssa`` stands in for :func:`_rr_common.rr_ssa` (a reference archive, issue
-    #805)."""
+    #805). ``horizons`` are the ones a replay's record holds: the ladder stops where
+    they do (issue #1603). The model is then as quiet as the recorded run left it,
+    unless the ensembles disagree over the last of them. That run agreed there, or
+    went on, so the record cannot settle the row: ``ArchiveMiss``."""
     import bngsim  # for SimulationTimeout in the ×10-ladder loop below
 
     rr_ssa = rr_ssa or rc.rr_ssa
     h = float(t_end)
     cap = float(t_end) * EXTENDED_MAX_MULTIPLE
+    disagreed_h = None  # the last horizon, where its ensembles disagreed
     while h < cap:
         h *= 10.0
+        if horizons is not None and h not in horizons:
+            if disagreed_h is not None:
+                raise ArchiveMiss(
+                    f"the ensembles disagree over t=0→{disagreed_h:g}, the longest horizon "
+                    "the recorded run reached, and a live run would try a longer one"
+                )
+            return None
         try:
             bn_times, bn_arr, bn_names, _diag, bn_timing = rc.bn_ssa_replicates(
                 xml, 0.0, h, n_steps + 1, n, seed_base, rep_timeout=rep_timeout
@@ -984,6 +1010,7 @@ def _extended_adjudicate(
             res["timing"] = {"bngsim": bn_timing, "roadrunner": rr_timing}
             res["horizon"] = h
             return res
+        disagreed_h = h if int(res.get("n_compared", 0) or 0) > 0 else None
     return None
 
 
@@ -1243,10 +1270,12 @@ def _revalidate_time_events(cases: list, specs: list, args) -> None:
 # reaches a non-finite rate on the same seeds (issue #1211). A later
 # run replays from that record with no RoadRunner. An entry whose inputs no longer
 # match the model (the SBML's sha256, horizon, output steps, replicate count, seed
-# base) is stale (``archive_stale``). A replay that needs a RoadRunner result the
-# recorded run never produced — bngsim now walks a ladder rung the record did not
-# reach — is ``archive_unreplayable``. Neither is compared: both are
-# REFERENCE_FAILED rows, and re-recording clears them.
+# base) is stale (``archive_stale``). A replay takes its horizons from the record
+# rather than from how fast bngsim runs (issue #1603). One that still needs a
+# RoadRunner result the recorded run never produced is ``archive_unreplayable``:
+# bngsim now runs a model it refused when that was recorded, or no longer agrees
+# with RoadRunner over the extended horizon it was recorded to agree on. Neither is
+# compared: both are REFERENCE_FAILED rows, and re-recording clears them.
 # 2: the file name carries a hash of the key, so two keys that sanitize alike
 # no longer share a file.
 ARCHIVE_FORMAT = 2
@@ -1344,6 +1373,10 @@ class Reference:
         self.ensembles[key] = (times, arr, names)
         self._save()
         return times, arr, names, timing
+
+    def horizons(self) -> list[float]:
+        """The horizons RoadRunner's gillespie was run over."""
+        return [float(key) for key in self.runs]
 
     def elapsed_sec(self, t_end) -> float | None:
         return self.runs.get(repr(float(t_end)), {}).get("elapsed_sec")
@@ -1655,14 +1688,22 @@ def _worker(
     # the common cause of a 'too_slow' whose other seeds are instant, e.g.
     # MODEL1909300003: seed 2007 explodes while every other seed fires 62 events)
     # raises SimulationTimeout here → fall back to partial-horizon adjudication.
+    #
+    # A replay takes the horizon from its record instead, and lets every replicate
+    # finish, so the runner's speed cannot move it (issue #1603). The parent's
+    # per-model cap bounds it. A record with no horizon at all is of a model bngsim
+    # refused over the full one, so the full one is tried again.
+    recorded = ref.horizons() if replay else None
+    rep_cap = None if replay else REP_WALL_CAP
+    full = not recorded or t_end in recorded
     bn_arr = bn_names = bn_timing = bn_ssa_diag = None
     try:
-        t0 = time.perf_counter()
-        bn_times, bn_arr, bn_names, bn_ssa_diag, bn_timing = rc.bn_ssa_replicates(
-            xml, 0.0, t_end, n_steps + 1, n, seed_base, rep_timeout=REP_WALL_CAP
-        )
-        entry["elapsed_sec_bn"] = round(time.perf_counter() - t0, 3)
-        full = True
+        if full:
+            t0 = time.perf_counter()
+            bn_times, bn_arr, bn_names, bn_ssa_diag, bn_timing = rc.bn_ssa_replicates(
+                xml, 0.0, t_end, n_steps + 1, n, seed_base, rep_timeout=rep_cap
+            )
+            entry["elapsed_sec_bn"] = round(time.perf_counter() - t0, 3)
     except bngsim.SimulationTimeout:
         full = False
     except Exception as exc:
@@ -1694,8 +1735,9 @@ def _worker(
                 mean_z_tol,
                 max_failures,
                 min_mean_count,
-                REP_WALL_CAP,
+                rep_cap,
                 rr_ssa=ref.ssa,
+                horizons=recorded,
             )
             h = part.pop("horizon")
             ptiming = part.pop("timing", {})
@@ -1803,8 +1845,9 @@ def _worker(
                 mean_z_tol,
                 max_failures,
                 min_mean_count,
-                REP_WALL_CAP,
+                rep_cap,
                 rr_ssa=ref.ssa,
+                horizons=recorded,
             )
         except ArchiveMiss as miss:
             q.put(_not_from_archive(entry, ref, miss))
