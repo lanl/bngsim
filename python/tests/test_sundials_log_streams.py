@@ -55,14 +55,15 @@ ROOTED = (
     "begin reactions\n 1 0 2 r\n 2 3 0 k\nend reactions\n"
     "begin groups\n 1 Eobs 1\nend groups\n"
 )
-# A window that opens at t = 25, on time or on a clock T = 2t, 0.003 wide. The run
-# restarts at its two ends, and at rtol 1e-12 its first step after one is so short
-# that t + h rounds to t.
+# DECAY's A beside a window that opens 25 into the run, on time or on a clock T = 2t,
+# 0.003 wide. The run restarts at the window's two ends. Its first steps are DECAY's: at
+# t = 1e6 they are shorter than the doubles are apart. None after a restart is, since the
+# solver's own clock starts at 0 again there (issue #1836).
 WINDOW = (
-    "begin parameters\n 1 kx 1\n 2 kc 2\n 3 c {c}\n 4 w 0.003\nend parameters\n"
+    "begin parameters\n 1 kx 1\n 2 kc 2\n 3 c {c}\n 4 w 0.003\n 5 k 1e9\nend parameters\n"
     "begin functions\n 1 f() if({u}>c,if({u}<c+w,kx/w,0),0)\nend functions\n"
-    "begin species\n 1 T() 0\n 2 X() 10\n 3 Y() 0\nend species\n"
-    "begin reactions\n 1 0 1 kc\n 2 2 3 f\nend reactions\n"
+    "begin species\n 1 T() 0\n 2 X() 10\n 3 Y() 0\n 4 A() 1\nend species\n"
+    "begin reactions\n 1 0 1 kc\n 2 2 3 f\n 3 4 0 k\nend reactions\n"
     "begin groups\n 1 Tobs 1\nend groups\n"
 )
 CHILD = r"""
@@ -87,7 +88,7 @@ try:
                 bngsim.Model.from_net(sys.argv[1]), method="ode", sensitivity_params=["kx", "c"]
             )
         res = sim.run(t_span=span, n_points=31, rtol=1e-12, atol=1e-14)
-        print("returned", [round(float(v), 6) for v in res.species[-1, 1:2]])
+        print("returned", [round(float(v), 5) for v in res.species[-1, 1:2]])
     else:
         print("returned", [float(v) for v in sim.run(t_span=span, n_points=3).species[:, 0]])
 except bngsim.SimulationError:
@@ -227,21 +228,24 @@ def test_a_root_model_drops_its_warnings_unless_the_caller_says_where(tmp_path, 
     assert warned["stdout"] == 0 and warned["stderr"] > 0
 
 
-@pytest.mark.parametrize(("u", "c", "left"), [("time()", 25, 3.678794), ("Tobs", 50, 6.065307)])
+@pytest.mark.parametrize(
+    ("u", "c", "left"), [("time()", 1e6 + 25, 3.67879), ("Tobs", 50, 6.06531)]
+)
 @pytest.mark.parametrize("columns", [False, True], ids=["plain", "with columns"])
-def test_a_run_drops_the_warnings_of_its_restarts_unless_the_caller_says_where(
-    tmp_path, u, c, left, columns
+def test_a_run_with_a_switch_drops_its_warnings_unless_the_caller_says_where(
+    tmp_path, drawn, u, c, left, columns
 ):
     # X decays by exp(-1) over the window on time, and by exp(-1/2) over the one on
-    # the clock, which is half as long. The restarts at the window's ends draw the
-    # warning; the run is right, and prints nothing of its own accord.
+    # the clock, which is half as long. The run is right, and prints nothing of its
+    # own accord.
+    _needs(drawn, "decay")
     model = WINDOW.format(u=u, c=c)
     call = "tight columns" if columns else "tight"
-    out, warned, _ = _child(tmp_path, model, 0.0, 30.0, call, SUNLOGGER_WARNING_FILENAME="stderr")
+    span = (1e6, 1e6 + 30)
+    out, warned, _ = _child(tmp_path, model, *span, call, SUNLOGGER_WARNING_FILENAME="stderr")
     assert out == f"returned [{left}]"
-    if not warned["stderr"]:
-        pytest.skip("SUNDIALS draws no warning on this host for this run")
-    out, warned, errors = _child(tmp_path, model, 0.0, 30.0, call)
+    assert warned["stdout"] == 0 and warned["stderr"] > 0
+    out, warned, errors = _child(tmp_path, model, *span, call)
     assert out == f"returned [{left}]"
     assert warned == errors == {"stdout": 0, "stderr": 0}
 

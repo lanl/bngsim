@@ -96,11 +96,10 @@ struct HeldClocks {
 // flips, and any scheduled event trigger crossings, applied as one batch.
 //
 // `lands_clocks`: it sets a slot the system reads. A moving clock (HeldClocks)
-// can be integrated to a rounding error short of where the plan has it there,
-// where the side just set is not defined (a power of the clock's distance past
-// the crossing). Only then, where the flows on the new branches are not finite,
-// the run moves each clock within the reach of one instant to where the plan
-// has it and reads the flows again.
+// can be integrated to a rounding error to either side of where the plan has it
+// there, and a power of the clock's distance from a pulse's edge is not defined
+// there, or is far from its value on the edge. So the run moves each clock
+// within the reach of one instant to where the plan has it.
 struct HeldInstant {
     double t = 0.0;
     std::vector<HeldFlip> flips;

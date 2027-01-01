@@ -103,6 +103,13 @@ class Integrator {
     // where they are asked for: the pointer is good until the next call of
     // advance(), restart() or this.
     virtual const double *sensitivities() = 0;
+    // The columns at time(), into `s`, as they are with the state at `x`, a rounding error from
+    // state(). It tells in a column carried in a frame of the integrator's own (columns_in_frames):
+    // that one is read against the flows at the state, on the branches it was integrated on.
+    virtual void sensitivities_at(const double *, std::vector<double> &s) {
+        const double *as_read = sensitivities();
+        s.assign(as_read, as_read + static_cast<std::size_t>(size()) * columns());
+    }
 
     // Advances toward `tout`, never past `stop` (+inf: no stop). Returns
     // Reached with time() at min(tout, stop) exactly (contract G2), or Root
@@ -130,10 +137,11 @@ class Integrator {
         return false;
     }
 
-    // Whether `t` is too close to where the integrator last restarted for it
-    // to take a step there: no step taken since, and t within the solver's
-    // roundoff of that time. A row or an instant that close is reached where
-    // the integrator stands, with no step (contract D2 (a), #1646).
+    // Whether a row or an instant at `t` is reached where the integrator
+    // stands, with no step (contract D2 (a), #1646): `t` is where it last
+    // restarted, to within the solver's roundoff of that time, it has taken no
+    // step since, and it takes none so short, or the state does not move over
+    // it (issue #1836).
     virtual bool too_close(double t) const = 0;
 
     // The right-hand side at (t, x), on the branches the model holds now, and,
@@ -238,6 +246,10 @@ class Integrator {
         std::vector<double> s_start;
         std::vector<double> powers;
         double past = 0.0;
+        // A time after which the state is off the surface: the restart's first step is that
+        // long, for in one that does not move the state its Jacobian is not finite either
+        // (issue #1836). 0 where the state is off the surface already.
+        double off = 0.0;
     };
     virtual bool set_columns_opening(double t, const double *x, const ColumnsOpening &opening,
                                      std::exception_ptr refusal) {

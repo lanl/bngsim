@@ -24,9 +24,10 @@ class Before {
 
     void go(double d) {
         const double tb = t_ - d;
+        const double ub = m_.data.clock.own(tb);
         if (solver_.cvode_mem != nullptr && static_cast<N_Vector>(on_step_) != nullptr &&
-            h_ != 0.0 && tb >= now_ - std::fabs(h_) && tb <= now_ &&
-            CVodeGetDky(solver_.cvode_mem, tb, 0, on_step_) == CV_SUCCESS) {
+            h_ != 0.0 && ub >= now_ - std::fabs(h_) && ub <= now_ &&
+            CVodeGetDky(solver_.cvode_mem, ub, 0, on_step_) == CV_SUCCESS) {
             m_.at(tb, on_step_.data());
             return;
         }
@@ -45,7 +46,7 @@ class Before {
     const SolverSteps &solver_;
     const double t_;
     const std::vector<double> x_;
-    const double h_; // CVODES' last step, and where it ended
+    const double h_; // CVODES' last step, and where it ended on its own clock
     const double now_;
     NVectorGuard on_step_;
     std::vector<double> f_;

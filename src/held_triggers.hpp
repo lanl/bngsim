@@ -83,6 +83,7 @@ struct SolverSteps {
             CVodeGetLastStep(cvode_mem, &h);
         return static_cast<double>(h);
     }
+    // On CVODES' own clock (SolverClock).
     double current_time() const {
         sunrealtype t = 0.0;
         if (cvode_mem != nullptr)

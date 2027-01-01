@@ -884,7 +884,7 @@ def test_a_long_run_below_0_counts_from_its_end(tmp_path):
     assert NOTE in msg and "elapsed since t = -1048576:" in msg, msg
 
 
-def _long_run_below_0(tmp_path):
+def _long_run_below_0(tmp_path, columns=("sigma",)):
     # From -2e17 - 2^20 to -1e17 the run is counted from its end: its start is
     # 1e17 + 2^20 before 0 on its clock, where the doubles are 16 apart.
     net = tmp_path / "decay.net"
@@ -892,16 +892,28 @@ def _long_run_below_0(tmp_path):
     start, end = -2e17 - 2.0**20, -1e17
     offs = [0.0, 32.0, 64.0]
     assert [(start + o) - start for o in offs] == offs
-    sim = bngsim.Simulator(bngsim.Model.from_net(str(net)), "ode", sensitivity_params=["sigma"])
+    sim = bngsim.Simulator(
+        bngsim.Model.from_net(str(net)), "ode", sensitivity_params=list(columns)
+    )
     return sim.run(sample_times=[start + o for o in offs] + [end], rtol=1e-10, atol=1e-12)
 
 
-def test_a_long_run_below_0_whose_first_rows_are_too_close_is_refused(tmp_path):
-    # Its first rows are two doubles apart, where CVODE has no step to take, and
-    # its crossing 2.5 after the start rounds onto the start.
+@pytest.mark.parametrize("columns", [(), ("k",)], ids=["plain", "k"])
+def test_a_long_run_below_0_whose_first_rows_are_too_close_is_refused(tmp_path, columns):
+    # Its first rows are two doubles apart, where CVODE has no step to take.
     with pytest.raises(bngsim.UsageError, match=r"is 32 after the time.*are 16 apart") as info:
-        _long_run_below_0(tmp_path)
+        _long_run_below_0(tmp_path, columns)
     assert NOTE in str(info.value) and "elapsed since t = -1e+17:" in str(info.value)
+
+
+def test_a_long_run_below_0_that_restarts_at_its_start_has_its_first_rows(tmp_path):
+    # Its crossing 2.5 after the start rounds onto the start, and with a column for it the run
+    # restarts there. CVODES' time is 0 from then on (#1836), and 32 later it has steps to take.
+    with pytest.warns(bngsim.OneSidedSensitivityWarning):
+        res = _long_run_below_0(tmp_path)
+    assert _species(res)[:3, 0] == pytest.approx([0.5, 32.5, 64.5], rel=1e-14)
+    assert _species(res)[:, 1] == pytest.approx([0.0, 2.0, 2.0, 2.0], rel=1e-10)
+    assert _column(res) == pytest.approx([0.0, -2.0, -2.0, -2.0], rel=1e-10)
 
 
 @pytest.mark.previous_engine

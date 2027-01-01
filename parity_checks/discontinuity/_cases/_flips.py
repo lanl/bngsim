@@ -26,8 +26,8 @@ from __future__ import annotations
 #: Why the failing runs failed, by kind.
 WHY: dict[str, str] = {
     "log_code": "every run refuses at log(X)'s surface, as D8 asks, but on the runs that failed CVODES gave out just before it, so the refusal names the solver's stop (solver.stalled or run.failed) and not solver.branch_not_finite",
-    "onset_ulp": "on the runs that failed, dX/don at the row on the onset was read an ulp or so past it: the column goes as k1*s^0.2 in the time s since the onset, so an ulp there moves it from 0 to about 1.7e-3",
     "gauss_floor": "on the runs that failed, the w column came back past its allowance at rtol 1e-12, at up to 3 times it: a solver that takes the narrow pulse in steps of its own choosing reaches a floor there, AMICI too (G11)",
+    "width_floor": "on the runs that failed, the w column came back past its allowance at rtol 1e-12, at up to 1.4 times it: the pulse is 0.003 wide where the counter is at 200, and the counter's rounding there is divided by the width twice in that column",
 }
 
 #: key: (runs passed, runs, a kind of ``WHY`` or the reason itself).
@@ -35,10 +35,38 @@ FLIPS: dict[str, tuple[int, int, str]] = {
     "abs_pow[kd=0.4]|rtol=1e-12,grid=u4,sens=kd+x0": (
         480,
         480,
-        "at up to 730 times its tolerance against a median of 687: near enough its allowance to pass it on another step sequence",
+        "at up to 707 times its tolerance against a median of 674: near enough its allowance to pass it on another step sequence",
     ),
-    "counter_onset_sbml|rtol=1e-06,grid=u11,sens=on": (454, 480, "onset_ulp"),
-    "counter_onset_sbml|rtol=1e-08,grid=u11,sens=on": (478, 480, "onset_ulp"),
+    "coupling_triangle[a=-1.0,b=-1.0]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+        480,
+        480,
+        "at up to 2684 times its tolerance against a median of 878: near enough its allowance to pass it on another step sequence",
+    ),
+    "coupling_triangle[a=-1.0,b=-1.0]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+        480,
+        480,
+        "at up to 2619 times its tolerance against a median of 921: near enough its allowance to pass it on another step sequence",
+    ),
+    "coupling_triangle[a=-1.0,b=-1.0]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+        480,
+        480,
+        "at up to 2668 times its tolerance against a median of 847: near enough its allowance to pass it on another step sequence",
+    ),
+    "coupling_triangle[a=-1.0,b=-1.0]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w": (
+        480,
+        480,
+        "at up to 2634 times its tolerance against a median of 661: near enough its allowance to pass it on another step sequence",
+    ),
+    "coupling_triangle[a=2.0,b=0.5]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+        480,
+        480,
+        "at up to 2812 times its tolerance against a median of 558: near enough its allowance to pass it on another step sequence",
+    ),
+    "coupling_triangle[a=2.0,b=0.5]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+        480,
+        480,
+        "at up to 2754 times its tolerance against a median of 501: near enough its allowance to pass it on another step sequence",
+    ),
     "gauss_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
         312,
         545,
@@ -73,24 +101,79 @@ FLIPS: dict[str, tuple[int, int, str]] = {
     "log_surface|rtol=1e-12,grid=offset31,sens=kd+x0": (415, 480, "log_code"),
     "log_surface|rtol=1e-12,grid=u31,sens=kd+x0": (403, 480, "log_code"),
     "log_surface|rtol=1e-12,grid=u4,sens=kd+x0": (397, 480, "log_code"),
-    "triangle_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+    "sawtooth_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
         545,
         545,
-        "at up to 2709 times its tolerance against a median of 824: near enough its allowance to pass it on another step sequence",
+        "at up to 3683 times its tolerance against a median of 1405: near enough its allowance to pass it on another step sequence",
     ),
-    "triangle_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+    "sawtooth_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
         545,
         545,
-        "at up to 2669 times its tolerance against a median of 925: near enough its allowance to pass it on another step sequence",
+        "at up to 3683 times its tolerance against a median of 1405: near enough its allowance to pass it on another step sequence",
     ),
-    "triangle_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+    "sawtooth_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
         545,
         545,
-        "at up to 2598 times its tolerance against a median of 888: near enough its allowance to pass it on another step sequence",
+        "at up to 3695 times its tolerance against a median of 1363: near enough its allowance to pass it on another step sequence",
     ),
-    "triangle_clock[T0=-49.95,c=0.04999999999999716]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w": (
+    "sawtooth_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
         545,
         545,
-        "at up to 2521 times its tolerance against a median of 634: near enough its allowance to pass it on another step sequence",
+        "at up to 3683 times its tolerance against a median of 1390: near enough its allowance to pass it on another step sequence",
+    ),
+    "sawtooth_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w": (
+        545,
+        545,
+        "at up to 3683 times its tolerance against a median of 1390: near enough its allowance to pass it on another step sequence",
+    ),
+    "triangle_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+        534,
+        545,
+        "width_floor",
+    ),
+    "triangle_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+        535,
+        545,
+        "width_floor",
+    ),
+    "triangle_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+        531,
+        545,
+        "width_floor",
+    ),
+    "triangle_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+        532,
+        545,
+        "width_floor",
+    ),
+    "triangle_clock[c=200.0,k_clock=8.0]|rtol=1e-12,grid=u4,sens=kx+k_clock+c+w": (
+        522,
+        545,
+        "width_floor",
+    ),
+    "triangle_clock[c=50.74]|rtol=1e-12,grid=aligned2,sens=kx+k_clock+c+w": (
+        545,
+        545,
+        "at up to 2519 times its tolerance against a median of 833: near enough its allowance to pass it on another step sequence",
+    ),
+    "triangle_clock[c=50.74]|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+        545,
+        545,
+        "at up to 2624 times its tolerance against a median of 833: near enough its allowance to pass it on another step sequence",
+    ),
+    "triangle_clock[c=50.74]|rtol=1e-12,grid=offset31,sens=kx+k_clock+c+w": (
+        545,
+        545,
+        "at up to 2588 times its tolerance against a median of 868: near enough its allowance to pass it on another step sequence",
+    ),
+    "triangle_clock[c=50.74]|rtol=1e-12,grid=u31,sens=kx+k_clock+c+w": (
+        545,
+        545,
+        "at up to 2643 times its tolerance against a median of 709: near enough its allowance to pass it on another step sequence",
+    ),
+    "triangle_clock|rtol=1e-12,grid=aligned31,sens=kx+k_clock+c+w": (
+        545,
+        545,
+        "at up to 2514 times its tolerance against a median of 801: near enough its allowance to pass it on another step sequence",
     ),
 }

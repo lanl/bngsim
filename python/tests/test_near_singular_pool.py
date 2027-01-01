@@ -113,6 +113,20 @@ def test_the_same_law_in_sbml(h, guard, numerator, rtol):
     assert (s, p) == pytest.approx((0.0, 0.6), abs=100 * rtol)
 
 
+@pytest.mark.parametrize("t_end", [20.0, 50.0, 100.0, 300.0])
+def test_a_pool_does_not_come_back_to_the_same_state_for_ever(t_end):
+    """It rests at 3.5e-11, and goes above and below 0 on its way there. With the same first step
+    after each crossing it came back to the same states without end: to 50 and to 100 it did not
+    return, and to 300 it was refused after 1,000 crossings."""
+    model = bngsim.Model.from_antimony_string(
+        "species S = 1; R1: -> S; 0.1 - piecewise(S^0.12/(0.5 + S^0.12), S > 0, 0);"
+    )
+    result = bngsim.Simulator(model, "ode", codegen=False).run(
+        t_span=(0.0, t_end), n_points=11, rtol=1e-5, atol=1e-9, timeout=30
+    )
+    assert np.asarray(result.species)[-1, 0] == pytest.approx(0.0, abs=1e-8)
+
+
 @pytest.mark.parametrize("spelling", _SPELLINGS)
 def test_a_balance_below_the_smallest_double_is_refused(tmp_path, spelling):
     """The balance is 1e-1463 here, so no S can stand for it. The run used not to return."""

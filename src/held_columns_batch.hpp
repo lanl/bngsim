@@ -45,6 +45,12 @@ class ColumnsBatch {
     // Reads the run as it arrives, refuses a branch marked not finite there (D8), and finds how
     // fast each surface hit is crossed.
     void arrive();
+    void read_flows_before();
+    // The clocks have been moved onto the instant: reads the flows before it there, and the columns
+    // with them, one in a moving frame being its frame's less what the flows add to it. Where the
+    // flows have no value there, the pulse's end having rounded past it, both stay as they were
+    // read.
+    void read_where_the_clocks_landed();
     void find_crossing_speeds();
     // Refuses the run where a rate reads a surface crossed at a pole or a jump of its residual.
     void refuse_a_leap(int surface) const;
@@ -85,9 +91,8 @@ class ColumnsBatch {
 
     void jump_over_flips();
     // The flows on the branches now set, into `f_after`: by their one-sided limit, where settle()
-    // gave one, and else landing the scheduled instant's clocks where they are not finite.
+    // gave one.
     void read_flows_after();
-    void land_flows_after();
     // Hands the integrator the state and `s_after`, where `restart` or something it steps on
     // changed, `changed`.
     void finish(bool changed);

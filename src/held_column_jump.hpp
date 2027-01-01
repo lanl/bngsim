@@ -106,9 +106,11 @@ void columns_inside(Integrator &integ, Host &host, double t, const double *x,
 // it, and writes its value at `t` in `fs`. d/dXth of (X - Xth)^p does, for p
 // under 1. Leaves `fs` as it is where no entry grows so. False where one does
 // and its integral cannot be told to the run's tolerance: `fs` is then infinite
-// there, as it is on the surface, for D8 to refuse.
+// there, as it is on the surface, for D8 to refuse. `bend`: the run crossed the surface to
+// get here, and the columns did not jump.
 bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
-                     const std::vector<double> &f, const double *s, std::vector<double> &fs);
+                     const std::vector<double> &f, const double *s, std::vector<double> &fs,
+                     bool bend);
 
 // Moves `x` along the gradient `gx`, by the species `sp`, onto the point of `surface` it is next
 // to, and gives the residual there: 0 where it lands on it to the bit, NaN where the gradient shows

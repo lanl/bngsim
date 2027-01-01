@@ -76,14 +76,9 @@ void ColumnsBatch::arrive() {
     const double *x = integ.state();
     at.x.assign(x, x + n);
     at.s.assign(integ.sensitivities(), integ.sensitivities() + un * static_cast<std::size_t>(nc));
-    at.f.assign(un, 0.0);
-    if (loop.has_roots || loop.has_events) {
-        at.f_scale.assign(un, 0.0);
-        at.f_terms.assign(un, 0);
-        integ.flows_with_scale(at.t, x, at.f.data(), at.f_scale.data(), at.f_terms.data());
-    } else if (scheduled && moves_columns(integ, at.t, instant->flips)) {
-        integ.flows(at.t, x, at.f.data());
-    }
+    read_flows_before();
+    if (scheduled && stop->clocks != nullptr && loop.land_clocks(*stop->clocks, at.t))
+        read_where_the_clocks_landed();
     if (scheduled) {
         host.check_departing_instant_refusals(at.t, x, *instant, stop->clocks.get());
         if (loop.has_roots)
@@ -92,6 +87,32 @@ void ColumnsBatch::arrive() {
     if (!switch_hits.empty()) {
         host.check_departing_refusals(at.t, x, switch_hits);
         find_crossing_speeds();
+    }
+}
+
+void ColumnsBatch::read_flows_before() {
+    const auto un = static_cast<std::size_t>(n);
+    at.f.assign(un, 0.0);
+    if (loop.has_roots || loop.has_events) {
+        at.f_scale.assign(un, 0.0);
+        at.f_terms.assign(un, 0);
+        integ.flows_with_scale(at.t, at.x.data(), at.f.data(), at.f_scale.data(),
+                               at.f_terms.data());
+    } else if (scheduled && moves_columns(integ, at.t, instant->flips)) {
+        integ.flows(at.t, at.x.data(), at.f.data());
+    }
+}
+
+void ColumnsBatch::read_where_the_clocks_landed() {
+    const Arrival integrated = at;
+    at.x.assign(integ.state(), integ.state() + n);
+    read_flows_before();
+    if (all_finite(at.f)) {
+        integ.sensitivities_at(at.x.data(), at.s);
+    } else {
+        at.f = integrated.f;
+        at.f_scale = integrated.f_scale;
+        at.f_terms = integrated.f_terms;
     }
 }
 
@@ -480,9 +501,8 @@ std::vector<Flips> ColumnsBatch::flips_by_surface() const {
 void ColumnsBatch::check_order_nearby() {
     const double *x = integ.state();
     const double here = band(sigma_t);
-    const auto within = [&](double t_recent, double reach) {
-        return at.t > t_recent && at.t - t_recent <= reach;
-    };
+    // A crossing can come so soon after an instant that the run's time there is the same double.
+    const auto within = [&](double t_recent, double reach) { return at.t - t_recent <= reach; };
     if (roots_flipped()) {
         for (const RecentFlips &recent : loop.recent_sched)
             if (within(recent.t, here))
@@ -511,16 +531,9 @@ void ColumnsBatch::check_order_nearby() {
 }
 
 void ColumnsBatch::read_flows_after() {
-    land_flows_after();
-    loop.take_limits(at.t, has_lim ? &lim : nullptr, /*to_start=*/false, f_after);
-}
-
-void ColumnsBatch::land_flows_after() {
     f_after.assign(static_cast<std::size_t>(n), 0.0);
-    if (scheduled && stop->clocks != nullptr)
-        loop.read_landing_clocks(*stop->clocks, at.t, f_after);
-    else
-        integ.flows(at.t, integ.state(), f_after.data());
+    integ.flows(at.t, integ.state(), f_after.data());
+    loop.take_limits(at.t, has_lim ? &lim : nullptr, /*to_start=*/false, f_after);
 }
 
 void ColumnsBatch::jump_over_flips() {
@@ -534,8 +547,6 @@ void ColumnsBatch::jump_over_flips() {
         if (jumps) // of the others, finish() asks no more than to start on them
             host.require_finite(at.t, integ.state(), f_after.data(), nullptr);
         restart = true;
-    } else if (scheduled && sched_rhs && stop->clocks != nullptr) {
-        land_flows_after(); // for the clocks alone: a row here reads them
     }
     if (!jumps)
         return;
@@ -558,7 +569,8 @@ void ColumnsBatch::finish(bool changed) {
                            host.one_instant(at.t, loop.t_last),
                        at.s);
     if (steps_on && changed) {
-        given = loop.check_flows(at.t, s_after.data(), has_lim ? &lim : nullptr);
+        const bool bend = roots_flipped() && !moves_columns(integ, at.t, all.after);
+        given = loop.check_flows(at.t, s_after.data(), has_lim ? &lim : nullptr, bend);
         watch_columns_past_surfaces(integ, host, plan, at.t, integ.state(), s_after.data(),
                                     settled.surfaces);
         restart = true;

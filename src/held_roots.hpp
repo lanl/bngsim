@@ -517,7 +517,7 @@ double held_root_tol_g(const HeldRoot &root, const held::Tolerances &tol, const 
                        const std::vector<int> &species, const std::vector<double> &gx);
 double held_first_step_target(void *cvode_mem, NetworkModel &model, N_Vector y, double target,
                               double horizon, double rtol, double atol,
-                              const std::vector<double> &atol_v);
+                              const std::vector<double> &atol_v, const SolverClock &clock);
 #if defined(__GNUC__)
 #pragma GCC visibility pop
 #endif

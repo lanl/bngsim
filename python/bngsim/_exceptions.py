@@ -891,9 +891,10 @@ class RoundoffStepWarning(UserWarning):
     clock does not, so the rows after it can be wrong with no solver error.
     Far from ``t = 0`` the doubles are coarse, 0.125 apart at 1e15 and 2^-6
     at 2^46: a decay whose rate reads ``time()``, run from 1e15, returned
-    ``A(+5) = 0.000587`` for ``exp(-5) = 0.00674``, and a switch 2.5 before
-    the end of a run from 0 over 2^46 came back with ``dX/dsigma`` at a third
-    of its value. CVODE says so on standard error ten times and then not again.
+    ``A(+5) = 0.000587`` for ``exp(-5) = 0.00674``. CVODE says so on standard
+    error ten times and then not again. After an event or a switch the solver
+    counts its time from there, so a late one in a long run does not do this
+    (issue #1836), but with ``switches="live"`` it does.
 
     Emitted by every ODE run that took one (:meth:`Simulator.run`, and so
     ``run_until``, ``run_batch``, ``parameter_scan`` and
