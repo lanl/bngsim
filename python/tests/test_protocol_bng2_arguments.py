@@ -352,7 +352,7 @@ def test_output_step_interval_is_lossy(action):
     "arguments, method",
     [
         ('method=>"ssa"', "ssa"),
-        ('method=>"ssa",poplevel=>50', "psa"),
+        ('method=>"ssa",poplevel=>50', "ssa"),
         ('method=>"psa",poplevel=>50', "psa"),
     ],
 )
@@ -360,6 +360,7 @@ def test_an_ssa_or_psa_simulate_carries_output_step_interval(arguments, method):
     """BNG2.pl hands the value to run_network -I as written (BNGAction.pm),
     so the protocol holds it as written, with the grid the action gives."""
     (exp,) = _only(f"simulate({{{arguments},t_end=>10,n_steps=>2,output_step_interval=>10}})")
+    assert exp.method == method  # a poplevel does not make it psa (issue #2536)
     assert exp.extra["output_step_interval"] == 10
     assert (exp.t_span, exp.n_points) == ((0.0, 10.0), 3)
     assert exp.approximations == ()

@@ -285,7 +285,9 @@ def test_a_poplevel_does_not_make_a_protocol_scan_psa(verb) -> None:
     """A scan with ``method=>"protocol"`` runs the ``begin protocol`` block at each
     point, and ``simulate_protocol`` hands its lines only a prefix (``BNGAction.pm``),
     so a ``poplevel`` reaches no run. Read as PSA, the scan was no longer refused as
-    one the protocol cannot carry, and ran as a PSA scan."""
+    one the protocol cannot carry, and ran as a PSA scan. The one warning is of
+    the block the protocol does not carry: nothing is said of the ``poplevel``,
+    which reached no run in any BNG2.pl (issue #2536)."""
     text = (
         "begin model\nend model\n"
         'begin protocol\nsimulate({method=>"ode",t_end=>1,n_steps=>1})\nend protocol\n'
@@ -294,9 +296,9 @@ def test_a_poplevel_does_not_make_a_protocol_scan_psa(verb) -> None:
     )
     with pytest.raises(bngsim.ConversionError, match="begin protocol block"):
         parse_bngl_protocol(text)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    with pytest.warns(bngsim.ConversionWarning) as said:
         assert parse_bngl_protocol(text, strict=False).steps[0].method == "protocol"
+    assert len(said) == 1 and "poplevel" not in str(said[0].message)
 
 
 def test_network_gen_reads_past_quit_as_the_loader_does() -> None:
@@ -762,27 +764,35 @@ def test_the_generation_step_is_where_the_network_is_made() -> None:
     assert parse_bngl_protocol(no_generate).generation_step == 1
 
 
-def test_poplevel_makes_a_run_psa() -> None:
-    """BNG2.pl's simulate runs PSA whenever a poplevel is given."""
-    p = parse_bngl_protocol(
-        'begin model\nend model\nsimulate({method=>"ssa",t_end=>1,poplevel=>100})\n'
-    )
-    assert p.steps[0].method == "psa"
+def test_a_poplevel_does_not_make_a_run_psa() -> None:
+    """BNG2.pl's simulate ran PSA whenever a poplevel was given through 2.9.3, and
+    since 2.9.4 runs the method as written (issue #2536; BNG2.pl 2.9.7 prints
+    ``ACTION: simulate( method=>"ssa" )`` for this action, and 2.9.3 ``"psa"``).
+    Only ``simulate_psa`` and ``method=>"psa"`` are PSA."""
+    with pytest.warns(bngsim.ConversionWarning, match="the poplevel is ignored"):
+        p = parse_bngl_protocol(
+            'begin model\nend model\nsimulate({method=>"ssa",t_end=>1,poplevel=>100})\n'
+        )
+    assert p.steps[0].method == "ssa" and p.steps[0].extra["poplevel"] == 100
     assert parse_bngl_protocol(_REPLAYED).steps[4].method == "psa"
 
 
-def test_poplevel_makes_a_method_nf_run_psa_but_not_simulate_nf() -> None:
-    """``BNGAction.pm``'s simulate sets the method to psa for a poplevel before it
-    looks at the one given, so ``method=>"nf"`` runs PSA; ``simulate_nf`` is its own
-    action and never reads a poplevel."""
+def test_a_poplevel_leaves_a_method_nf_run_and_simulate_nf_network_free() -> None:
+    """``BNGAction.pm``'s simulate set the method to psa for a poplevel before it
+    looked at the one given, through 2.9.3; since 2.9.4 ``method=>"nf"`` goes to
+    ``simulate_nf`` with or without one (issue #2536). ``simulate_nf`` is its own
+    action and never read a poplevel, so nothing is said of one there."""
     head = "begin model\nend model\n"
-    nf_method = parse_bngl_protocol(
-        head + 'simulate({method=>"nf",t_end=>1,n_steps=>1,poplevel=>100})\n', strict=False
-    )
-    assert nf_method.steps[0].method == "psa"
-    nf_action = parse_bngl_protocol(
-        head + "simulate_nf({t_end=>1,n_steps=>1,poplevel=>100})\n", strict=False
-    )
+    with pytest.warns(bngsim.ConversionWarning, match="the poplevel is ignored"):
+        nf_method = parse_bngl_protocol(
+            head + 'simulate({method=>"nf",t_end=>1,n_steps=>1,poplevel=>100})\n', strict=False
+        )
+    assert nf_method.steps[0].method == "nf"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        nf_action = parse_bngl_protocol(
+            head + "simulate_nf({t_end=>1,n_steps=>1,poplevel=>100})\n", strict=False
+        )
     assert nf_action.steps[0].method == "nf"
 
 
