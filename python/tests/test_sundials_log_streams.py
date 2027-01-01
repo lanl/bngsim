@@ -28,9 +28,19 @@ import sys
 import bngsim
 import pytest
 
-# A -> 0 at k = 1e9 over (1e6, 1e6 + 1): right ([1, 0, 0]), and CVODE's first
-# steps are shorter than the doubles are apart at 1e6, which draws the warning.
+# A -> 0 at k = 1e9 over START: right ([1, 0, 0]), and CVODE's first steps are shorter
+# than the doubles are apart there, which draws the warning. Its rate reads the time,
+# which those doubles are too coarse for. A run whose rates do not, or from nearer 0,
+# counts the solver's time from its start, and draws none (issue #1929).
 DECAY = (
+    "begin parameters\n 1 k 1e9\nend parameters\n"
+    "begin functions\n 1 rate() k+0*time()\nend functions\n"
+    "begin species\n 1 A() 1\nend species\n"
+    "begin reactions\n 1 1 0 rate\nend reactions\n"
+)
+START = (1e7, 1e7 + 1)
+# The same decay at a rate that reads no time, which a steady state can be asked of.
+PLAIN = (
     "begin parameters\n 1 k 1e9\nend parameters\n"
     "begin species\n 1 A() 1\nend species\n"
     "begin reactions\n 1 1 0 k\nend reactions\n"
@@ -58,12 +68,13 @@ ROOTED = (
 # DECAY's A beside a window that opens 25 into the run, on time or on a clock T = 2t,
 # 0.003 wide. The run restarts at the window's two ends. Its first steps are DECAY's: at
 # t = 1e6 they are shorter than the doubles are apart. None after a restart is, since the
-# solver's own clock starts at 0 again there (issue #1836).
+# solver's own clock starts at 0 again there (issue #1836). A's rate reads the time as
+# DECAY's does, so that the run's start is not such a one too.
 WINDOW = (
     "begin parameters\n 1 kx 1\n 2 kc 2\n 3 c {c}\n 4 w 0.003\n 5 k 1e9\nend parameters\n"
-    "begin functions\n 1 f() if({u}>c,if({u}<c+w,kx/w,0),0)\nend functions\n"
+    "begin functions\n 1 f() if({u}>c,if({u}<c+w,kx/w,0),0)\n 2 rate() k+0*time()\nend functions\n"
     "begin species\n 1 T() 0\n 2 X() 10\n 3 Y() 0\n 4 A() 1\nend species\n"
-    "begin reactions\n 1 0 1 kc\n 2 2 3 f\n 3 4 0 k\nend reactions\n"
+    "begin reactions\n 1 0 1 kc\n 2 2 3 f\n 3 4 0 rate\nend reactions\n"
     "begin groups\n 1 Tobs 1\nend groups\n"
 )
 CHILD = r"""
@@ -121,7 +132,7 @@ def _child(tmp_path, model, t0, t1, call="run", **env):
 
 
 _RUNS = {
-    "decay": (DECAY, 1e6, 1e6 + 1, "run"),
+    "decay": (DECAY, *START, "run"),
     "square": (SQUARE, 0.0, 2.0, "run"),
 }
 
@@ -149,7 +160,7 @@ def _needs(drawn, *names):
 
 def test_a_healthy_runs_warnings_go_to_standard_error(tmp_path, drawn):
     _needs(drawn, "decay")
-    out, warned, errors = _child(tmp_path, DECAY, 1e6, 1e6 + 1)
+    out, warned, errors = _child(tmp_path, DECAY, *START)
     assert out == "returned [1.0, 0.0, 0.0]"
     assert warned["stdout"] == 0
     assert warned["stderr"] > 0  # moved, not dropped
@@ -167,7 +178,7 @@ def test_a_failing_runs_warnings_join_its_error_on_standard_error(tmp_path, draw
 def test_each_thread_of_a_batch_sends_its_warnings_to_standard_error(tmp_path, drawn):
     _needs(drawn, "decay")
     # A batch row runs on its own context.
-    out, warned, _ = _child(tmp_path, DECAY, 1e6, 1e6 + 1, call="batch")
+    out, warned, _ = _child(tmp_path, DECAY, *START, call="batch")
     assert out.startswith("returned [1.0, ")
     assert warned["stdout"] == 0 and warned["stderr"] > 0
 
@@ -181,7 +192,7 @@ def test_the_callers_own_choice_of_where_they_go_is_kept(tmp_path, drawn, where,
     _needs(drawn, "decay")  # so that the null device's "none" means dropped
     # SUNLOGGER_WARNING_FILENAME is SUNDIALS' own variable, read when a logger
     # is made: "stdout" puts the warnings back where they were.
-    out, warned, _ = _child(tmp_path, DECAY, 1e6, 1e6 + 1, SUNLOGGER_WARNING_FILENAME=where)
+    out, warned, _ = _child(tmp_path, DECAY, *START, SUNLOGGER_WARNING_FILENAME=where)
     assert out == "returned [1.0, 0.0, 0.0]"
     assert (warned["stdout"] > 0) is stdout
     assert (warned["stderr"] > 0) is stderr
@@ -189,7 +200,7 @@ def test_the_callers_own_choice_of_where_they_go_is_kept(tmp_path, drawn, where,
 
 def test_an_empty_choice_is_no_choice(tmp_path, drawn):
     _needs(drawn, "decay")
-    out, warned, _ = _child(tmp_path, DECAY, 1e6, 1e6 + 1, SUNLOGGER_WARNING_FILENAME="")
+    out, warned, _ = _child(tmp_path, DECAY, *START, SUNLOGGER_WARNING_FILENAME="")
     assert out == "returned [1.0, 0.0, 0.0]"
     assert warned["stdout"] == 0 and warned["stderr"] > 0
 
@@ -270,7 +281,7 @@ def test_a_log_file_sundials_cannot_open_is_named_in_the_error(
     _needs(drawn, "decay", "square")
     where = tmp_path / "no such directory" / "sundials.log"
     net = tmp_path / "model.net"
-    net.write_text(DECAY)
+    net.write_text(PLAIN)
     monkeypatch.setenv(variable, str(where))
     kw = {"sensitivity_params": ["k"]} if call == "sensitivities" else {}
     sim = bngsim.Simulator(bngsim.Model.from_net(str(net)), method="ode", **kw)
@@ -291,7 +302,7 @@ def test_a_log_file_name_that_is_not_utf8_is_shown_in_the_error(tmp_path, monkey
     # the byte 0xff of a POSIX file name; elsewhere the name need only be named.
     _needs(drawn, "decay", "square")
     net = tmp_path / "model.net"
-    net.write_text(DECAY)
+    net.write_text(PLAIN)
     monkeypatch.setenv("SUNLOGGER_WARNING_FILENAME", f"{tmp_path}/no\udcff directory/w.log")
     sim = bngsim.Simulator(bngsim.Model.from_net(str(net)), method="ode")
     with pytest.raises(bngsim.SimulationError) as caught:
