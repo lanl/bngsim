@@ -2892,17 +2892,22 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     }
     std::vector<char> rate_reads_time(nr, 0);
     bool time_dependent_rates = false;
-    if (model.functions_use_time())
+    if (model.functions_use_time()) {
+        // One pass for every reaction (issue #2371), not a walk for each.
+        const std::vector<char> moving = model.rates_reading_time(&pc_fn);
+        const std::vector<char> reading =
+            impl_->pc_functions.empty() ? moving : model.rates_reading_time();
         for (int r = 0; r < nr; ++r) {
             if (reactions[r].is_rate_rule_ode || reactions[r].ode_only)
                 continue;
-            if (model.reaction_rate_reads_time(r, &pc_fn)) {
+            if (moving[static_cast<std::size_t>(r)]) {
                 rate_reads_time[r] = 1;
                 time_dependent_rates = true;
-            } else if (!impl_->pc_functions.empty() && model.reaction_rate_reads_time(r)) {
+            } else if (reading[static_cast<std::size_t>(r)]) {
                 pc_rxns.push_back(r);
             }
         }
+    }
 
     // Leave the function-bound parameters holding their t_start values, which is
     // where the probe this replaced left them. Nothing above has necessarily
@@ -4272,11 +4277,12 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         // (a Functional rate that reads no time is static, and reads them).
         std::vector<char> lean_ok(nr, 1);
         {
+            const std::vector<char> reads_fn = model.rates_reading_functions();
             std::vector<char> static_reads_fn(nr, 0);
             for (int r = 0; r < nr; ++r)
                 static_reads_fn[r] =
                     !is_dyn[r] && (reactions[r].rate_law_type == RateLawType::Functional ||
-                                   model.reaction_rate_reads_functions(r));
+                                   reads_fn[static_cast<std::size_t>(r)]);
             for (int r = 0; r < nr; ++r)
                 for (int a : dep_graph.affected_reactions(r))
                     if (static_reads_fn[a])

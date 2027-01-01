@@ -465,19 +465,19 @@ class NetworkModel {
 
     // The species the rate of reaction `rxn_idx0` reads in an ODE run, sorted,
     // into `species`, and whether it reads the time, into `time`: as
-    // reaction_rate_species_support() and reaction_rate_reads_time(), but for
+    // reaction_rate_species_support() and rates_reading_time(), but for
     // what only a propensity reads, and a reactant that a rate law with no
     // species factor (SBML's) takes from without reading it. False when it
     // cannot be decided.
     bool ode_rate_support(int rxn_idx0, std::vector<int> &species, bool &time) const;
 
-    // Does a rate parameter of reaction `rxn_idx0` take its value from a model
+    // For each reaction, does a rate parameter take its value from a model
     // function, directly or through a derived parameter (issue #719)? Such a
     // rate moves with whatever the function reads, time included, whatever the
     // reaction's rate-law type.
-    bool reaction_rate_reads_functions(int rxn_idx0) const;
+    std::vector<char> rates_reading_functions() const;
 
-    // Does reaction `rxn_idx0`'s rate move with time between firings (issue
+    // For each reaction, does its rate move with time between firings (issue
     // #719)? Decided from the text of every function and derived parameter its
     // rate reads, directly or through one another: a `time()` call, a call to a
     // time-indexed table function, or a rate accessor (which reads the running
@@ -487,13 +487,17 @@ class NetworkModel {
     // `pc_functions` (indexed like functions()) marks functions known to be
     // constant between the run's breakpoints: their own clock reads are not
     // counted (issue #719 follow-up).
-    bool reaction_rate_reads_time(int rxn_idx0,
-                                  const std::vector<char> *pc_functions = nullptr) const;
+    //
+    // One pass answers for every reaction (issue #2371): a walk for each was
+    // O(reactions × parameters) on every run, and read every definition again on
+    // a clone's first. What each definition reads is found once and kept with
+    // the walks below, shared with clones.
+    std::vector<char> rates_reading_time(const std::vector<char> *pc_functions = nullptr) const;
 
     // Does event `event_idx0`'s trigger read the clock, through the same walk?
     // A trigger that does not can change only when the state does.
     //
-    // `pc_functions` as for reaction_rate_reads_time. `own_text_held`: the
+    // `pc_functions` as for rates_reading_time. `own_text_held`: the
     // trigger's own text reads the clock only inside conditions whose crossings
     // are the run's breakpoints (the caller resolved them), so its own clock
     // reads are not counted either; a table on the clock, a running derivative
@@ -502,7 +506,7 @@ class NetworkModel {
                                   bool own_text_held = false) const;
 
     // Does any reaction's rate read the clock (issue #961)? The same walk as
-    // reaction_rate_reads_time, without a rate accessor, which reads the running
+    // rates_reading_time, without a rate accessor, which reads the running
     // derivatives and not the time: at a steady state they are 0 whatever the
     // time. A model whose rates read no clock has an f(y) = 0 to solve even
     // where a function that only reports reads it. False without a walk where
@@ -1518,11 +1522,27 @@ class NetworkModel {
         bool unknown = false; // something whose reads cannot be named
         std::set<int> species;
     };
+    // What a definition's text says it reads: the clock, a rate accessor, and
+    // what the index of a table function it calls names.
+    struct TextScan;
+    // Who reads the time through whom (issue #2371). A node for each parameter,
+    // by index, then one for each function; a parameter a function writes reads
+    // that function.
+    struct TimeReads {
+        std::vector<char> time;                // moves with the time whatever functions are held
+        std::vector<char> clock;               // the same, without a rate accessor
+        std::vector<char> own_clock;           // the function's own text reads the clock
+        std::vector<int> reads_all;            // reads a running derivative: every parameter
+        std::vector<std::vector<int>> readers; // the nodes that read it directly
+    };
+    const TimeReads &time_reads_() const;
+    TimeReads find_time_reads_() const;
+    // Which nodes read the clock, a rate accessor apart.
+    std::vector<char> nodes_reading_clock_() const;
     RateDeps rate_dependencies_(std::vector<int> params, const std::vector<std::string> &texts,
                                 const std::vector<char> *pc_functions = nullptr,
                                 bool texts_clock = true) const;
-    RateDeps reaction_rate_dependencies_(int rxn_idx0,
-                                         const std::vector<char> *pc_functions = nullptr) const;
+    RateDeps reaction_rate_dependencies_(int rxn_idx0) const;
     // One probe of the right-hand side into the rateOf buffer:
     // compute_derivs() makes 1 + rateof_flow_nesting() of them before its own
     // pass, and refresh_rateof_derivs() 1 + rateof_nesting(). On a probe a
