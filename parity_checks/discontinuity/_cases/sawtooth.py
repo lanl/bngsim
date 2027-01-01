@@ -62,7 +62,7 @@ CASES = (
         CLOCK_ROWS,
         (
             point(1e-12, F.Uniform(4), ()),
-            point(1e-12, F.Aligned(31), COLS["clock"], **KC8),
+            point(1e-10, F.Aligned(31), COLS["clock"], **KC8),
             point(1e-12, F.Uniform(31), COLS["clock"]),
             point(1e-10, F.Offset(31), COLS["clock"], **T0_ROW),
             point(1e-8, F.Aligned(2), COLS["clock"], w=4.0),

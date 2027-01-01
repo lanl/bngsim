@@ -822,9 +822,10 @@ def test_each_kind_covers_its_own_failures_only():
     assert kind(log + sens, "stall", "tol:dX()/dkd") is None  # an answer, and a wrong one
     assert kind(log + "none", "stall") is None
     assert kind("guard_pow|rtol=1e-12,grid=u4,sens=kd+x0", "stall") is None
-    onset = "counter_onset_sbml|rtol=1e-06,grid=u11,sens=on"
-    assert kind(onset, "tol:dX/don@x") == "onset_ulp"
-    assert kind(onset, "tol:X") is None
+    triangle = "triangle_clock[c={},k_clock=8.0]|rtol=1e-12,grid=u4,sens=kx+w"
+    assert kind(triangle.format("200.0"), "tol:dX()/dw@x") == "width_floor"
+    assert kind(triangle.format("200.0"), "tol:dX()/dkx") is None
+    assert kind(triangle.format("12.5"), "tol:dX()/dw") is None
     gauss = "gauss_clock[T0=-49.95]|rtol={},grid=u31,sens=kx+w"
     assert kind(gauss.format("1e-12"), "tol:dX()/dw", "tol:dY()/dw@x") == "gauss_floor"
     assert kind(gauss.format("1e-10"), "tol:dX()/dw") is None

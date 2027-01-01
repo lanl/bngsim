@@ -325,7 +325,7 @@ with lost runs or of two builds, one that lacks a point of the sweep, an unmarke
 point that fails every run in one way, a mark that passes on a run, and a
 convergence row of the kept points that fails on a draw.
 
-The table has 29 entries, of the 885 it had on the engine before #2060:
+The table has 44 entries, of the 885 it had on the engine before #2060:
 
 - **`log_surface`, 19** (`log_code`). Every run is refused where `log(X)` ends, as
   D8 asks. On up to 28% of the runs at rtol 1e-12, and a few at 1e-10, CVODES gives
@@ -333,10 +333,18 @@ The table has 29 entries, of the 885 it had on the engine before #2060:
 - **`gauss_clock`, 3** (`gauss_floor`). The narrow pulse's width column at rtol 1e-12
   is past its allowance on 43% of the runs, at up to 3 times it. The previous
   engine and AMICI miss it as well (G11).
-- **`counter_onset_sbml`, 2** (`onset_ulp`). An ulp of the onset's time moves the
-  column there from 0 to 1.7e-3, on 5% of the runs at rtol 1e-6 and 2 of 480 at 1e-8.
-- **Near misses, 5.** They pass every run, and come near their allowance on one:
-  4 of `triangle_clock`'s narrow pulse at rtol 1e-12 and 1 of `abs_pow`'s.
+- **`triangle_clock`, 5** (`width_floor`). The narrow pulse's width column at rtol 1e-12
+  is past its allowance on 2 to 4% of the runs, at up to 1.4 times it, where the counter
+  runs at 8 and the pulse is at 200.
+- **Near misses, 17.** They pass every run, and come near their allowance on one: the
+  width columns of the same pulse, of `sawtooth_clock`'s and of `coupling_triangle`'s at
+  rtol 1e-12, and one point of `abs_pow`.
+
+The width columns were up to 5 times closer before #1836, and by luck. Each counter here
+runs at a power of two, so its value and the time were rounded alike, and the two
+roundings cancelled in where the pulse starts and ends. Since #1836 the solver counts
+its time from the last switch, and they do not. At rates of 3, 5, 6.3, 7 and 2.7 the
+columns are as good as they were.
 
 ## AMICI on the suite (#2036)
 
