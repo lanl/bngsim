@@ -106,6 +106,11 @@ def test_a_horizon_row_that_disagrees_has_its_own_subclass(status):
     # The alert shows the comment, so it says how far apart they are.
     assert "t=0→10" in diverged.comment
     assert "ensembles diverged (max mean z 41.2, tolerance 9.13)" in diverged.comment
+    # A row can also fail on its share of non-finite replicates, whose tolerance is lower.
+    low = {**case, f"{status}_pass": False, "max_mean_z": 6.0}
+    assert (
+        "ensembles diverged (max mean z 6) " in sa.case_to_job_result(low, mean_z_tol=9.13).comment
+    )
     # Provisional either way: the fault is undetermined, so the screen's own exit
     # code and its regression diff do not count it as a bngsim defect.
     assert not sa.is_regression("PASS", None, "DIFF", diverged.subclass)

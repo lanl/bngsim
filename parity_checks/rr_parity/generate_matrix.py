@@ -3171,10 +3171,10 @@ def generate_ssa_html(report_path: Path, output_path: Path) -> None:
         # Agreement metric — the SSA analog of the ODE relative-difference line.
         metric_html = ""
         if value is not None and tol is not None and outcome in ("PASS", "DIFF"):
-            # A DIFF row need not be over the gate: PARTIAL and EXTENDED rows whose
-            # ensembles agreed are DIFF too.
-            alert = "alert" if value > tol else ""
-            word = "exceeds" if value > tol else "within"
+            # PARTIAL and EXTENDED rows whose ensembles agreed are DIFF too.
+            agreed = outcome == "PASS" or subclass in ("partial_horizon", "extended_horizon")
+            alert = "" if agreed else "alert"
+            word = "within" if agreed else "exceeds"
             metric_html = (
                 f'<div class="metric {alert}">Largest BNGsim-vs-RoadRunner mean z-score: '
                 f"<strong>{value:.2f}</strong> ({word} the {tol:g} agreement gate)</div>"

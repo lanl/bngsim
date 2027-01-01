@@ -207,8 +207,11 @@ def _comment(case: dict, status: str, mean_z_tol: float) -> str:
     agreed = "agreed"
     if _diverged(case, status):
         agreed = "diverged"
-        if case.get("max_mean_z") is not None:
-            agreed += f" (max mean z {case['max_mean_z']:.3g}, tolerance {mean_z_tol:.3g})"
+        z = case.get("max_mean_z")
+        if z is not None:
+            # The share of non-finite replicates is held to a lower tolerance.
+            over = f", tolerance {mean_z_tol:.3g}" if z > mean_z_tol else ""
+            agreed += f" (max mean z {z:.3g}{over})"
     if status == "rr_known":
         info = case.get("known_rr_issue") or {}
         issue = info.get("issue", "")
