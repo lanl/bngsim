@@ -288,7 +288,7 @@ def test_a_zero_beside_a_group_reads_as_the_condition_reads_it(cond):
 def test_an_added_zero_leaves_the_repeats_shared():
     """``X + 0`` is X but for the sign of a zero, so the rules in X are still
     computed once, where nothing reads that sign: written out, the residual of
-    a chain of rules doubles with each one. A divisor reads it."""
+    a chain of rules doubles with each one."""
     model = bngsim.Model.from_antimony_string(
         "species A = 0.9; x = 1.3; z = 2; y = 0.5; k = 1; J1: A -> ; k*A"
     )
@@ -303,11 +303,37 @@ def test_an_added_zero_leaves_the_repeats_shared():
     for a in (0.3, 0.9, 7.0):
         residual, written = core._state_switch_residual_values(f"{chain} + 0 > x", 0.0, [a])
         assert residual == written
-    # -0 + 0 is 0, and 1 over it inf.
-    cond = "1/((y*z)+0) + A > x + (y*z)"
-    core.set_param("y", -0.0)
-    residual, written = core._state_switch_residual_values(cond, 0.0, [1.0])
-    assert residual == written == math.inf
+
+
+@pytest.mark.parametrize(
+    "cond",
+    [
+        "1/(abs(y)*z+0) + A > x + abs(y)*z",
+        "A + (abs(y)*z+0)^(-1) > x + abs(y)*z",
+        "A + pow(abs(y)*z+0,-1) > x + abs(y)*z",
+        "A + pow(0+sqrt(y)/k,z-2) > x + sqrt(y)*sqrt(y)",
+        "A + atan2(0+sqrt(y)/k,z) > x + sqrt(y)",
+    ],
+)
+def test_an_added_zero_counts_where_its_sign_is_read(cond):
+    """ExprTk reads ``g + 0`` as g for some g, -0 and all, and computes it for
+    others, which makes a -0 a 0. A divisor, a power and a call may each tell
+    the two apart, so there the residual adds the zero as the condition does."""
+    model = bngsim.Model.from_antimony_string(
+        "species A = 0.9; x = 1.3; z = 2; y = 0.5; k = 1; J1: A -> ; k*A"
+    )
+    core = model._core
+    for y in (0.0, -0.0, 0.5):
+        for z in (-2.0, -0.0, 0.0, 1.0, 2.0):
+            core.set_param("y", y)
+            core.set_param("z", z)
+            residual, written = core._state_switch_residual_values(cond, 0.0, [0.9])
+            assert residual == written or (math.isnan(residual) and math.isnan(written)), (
+                y,
+                z,
+                residual,
+                written,
+            )
 
 
 def test_generated_residuals_are_their_conditions_values():

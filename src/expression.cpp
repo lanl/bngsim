@@ -3250,10 +3250,11 @@ class GroupSharer {
         return false;
     }
 
-    // By id, whether what the residual `root` makes of a group's value may
-    // tell -0 from 0: it divides by it, raises it or raises to it, or hands it
-    // to a function not known to take the two alike. Anywhere else one in
-    // place of the other changes at most the sign of another zero.
+    // By id, whether what the residual `root` makes of a group's value, or a
+    // call of its arguments', may tell -0 from 0: it divides by it, raises it
+    // or raises to it, or hands it to a function not known to take the two
+    // alike. Anywhere else one in place of the other changes at most the sign
+    // of another zero.
     std::vector<char> reads_sign_of_zero(const std::string &root) const {
         static const std::unordered_set<std::string> alike = {
             "abs",   "sqrt",  "exp",   "expm1", "log",  "log2", "log10", "log1p", "sin",
@@ -3280,8 +3281,14 @@ class GroupSharer {
             while (ident_char(body[name_end])) {
                 ++name_end;
             }
-            const bool of_call = name_end > 0 && alike.count(body.substr(0, name_end)) == 0;
-            read(body, of_call || (signs[id] != 0 && !adds_a_number(body)));
+            if (name_end > 0 && alike.count(body.substr(0, name_end)) == 0) {
+                // Its arguments' signs are read, whatever is made of its value:
+                // those of the groups in them, and that of `0+g` written there.
+                signs[id] = 1;
+                read(body, true);
+            } else {
+                read(body, signs[id] != 0 && !adds_a_number(body));
+            }
         }
         return signs;
     }
