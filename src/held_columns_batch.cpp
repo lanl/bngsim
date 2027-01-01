@@ -501,9 +501,8 @@ std::vector<Flips> ColumnsBatch::flips_by_surface() const {
 void ColumnsBatch::check_order_nearby() {
     const double *x = integ.state();
     const double here = band(sigma_t);
-    const auto within = [&](double t_recent, double reach) {
-        return at.t > t_recent && at.t - t_recent <= reach;
-    };
+    // A crossing can come so soon after an instant that the run's time there is the same double.
+    const auto within = [&](double t_recent, double reach) { return at.t - t_recent <= reach; };
     if (roots_flipped()) {
         for (const RecentFlips &recent : loop.recent_sched)
             if (within(recent.t, here))

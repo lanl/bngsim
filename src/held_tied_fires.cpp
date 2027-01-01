@@ -48,8 +48,7 @@ void TiedFires::check_against_crossings() {
         for (const Flips &of : b_.flips_by_surface())
             check_against(of, all);
     for (const RecentFlips &recent : b_.loop.recent_roots)
-        if (b_.at.t > recent.t &&
-            b_.at.t - recent.t <= std::max(b_.band(b_.event_sigma_t), recent.band))
+        if (b_.at.t - recent.t <= std::max(b_.band(b_.event_sigma_t), recent.band))
             check_against(recent.flips, all);
     for (const Flips &of : b_.crossings_ahead)
         check_against(of, all);

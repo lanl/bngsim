@@ -545,9 +545,18 @@ void CvodeSimulator::Impl::CvodesIntegrator::fail(int flag) {
     start_.refuse_if_unresolved();
     sunrealtype tn = u_now_;
     CVodeGetCurrentTime(solver_.mem, &tn);
-    throw SolverFailure(
-        cvode_failure_message(time_of(target()), flag, data, time_of(static_cast<double>(tn))),
-        cvode_failure_flag(flag, data));
+    const double at = time_of(static_cast<double>(tn));
+    std::string msg = cvode_failure_message(time_of(target()), flag, data, at);
+    if (clock_.moved() && cvode_failure_flag(flag, data) != "pole_crossed") {
+        // What SUNDIALS logs of it gives the time on the solver's own clock.
+        std::ostringstream where;
+        where.precision(10);
+        where << " The run stood at t = " << at
+              << "; a time in SUNDIALS' own message is counted from t = " << time_of(0.0)
+              << ", where the solver last started.";
+        msg += where.str();
+    }
+    throw SolverFailure(msg, cvode_failure_flag(flag, data));
 }
 
 // ─── With no roots ──────────────────────────────────────────────────────────

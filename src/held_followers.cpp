@@ -19,10 +19,10 @@ namespace bngsim::held {
 
 void add_flips_just_before(Flips &flips, const std::optional<RecentFlips> &last,
                            const HeldPlan &plan, double t0, double t, double root_tol) {
-    if (last && t > last->t && (t - last->t <= root_tol || just_after(last->t) == t))
+    if (last && (t - last->t <= root_tol || just_after(last->t) == t))
         for (std::size_t k = 0; k < last->flips.after.size(); ++k)
             flips.add(last->flips.after[k], last->flips.before[k].value);
-    if (just_after(t0) != t)
+    if (t > just_after(t0))
         return;
     for (const HeldFlip &was : plan.start_row_flips) {
         HeldFlip is = was;
@@ -33,7 +33,7 @@ void add_flips_just_before(Flips &flips, const std::optional<RecentFlips> &last,
 
 void speed_just_past(const Flips &flips, const std::vector<RecentEvents> &recent, double t,
                      std::vector<double> &speed) {
-    const bool past_events = !recent.empty() && just_after(recent.back().t) == t;
+    const bool past_events = !recent.empty() && t <= just_after(recent.back().t);
     for (std::size_t j = 0; j < speed.size(); ++j) {
         const int column = static_cast<int>(j);
         if (!flips.empty())

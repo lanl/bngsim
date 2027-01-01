@@ -270,7 +270,9 @@ def test_a_pulse_stop_restarts_the_run_as_today(tmp_path):
     """A smooth pulse's stop restarts the run, as the previous engine restarts it
     (#1286): the fall after the peak is taken from a first step, not from the
     step that reached the peak. With no switch beside the pulse, the held run
-    takes the previous engine's steps; carried on from the peak instead, it took 19 fewer."""
+    takes the previous engine's steps; carried on from the peak instead, it took 19 fewer.
+    From the restart on the solver counts its time from the peak, so the values are those
+    of the previous engine to rounding, 2e-12 here (#1836)."""
     text = _net(
         "kx*exp(-((time()-c25)/w)^2)",
         params="    4 kx 2\n    5 w 0.1\n    6 c25 25.37\n",
@@ -282,7 +284,7 @@ def test_a_pulse_stop_restarts_the_run_as_today(tmp_path):
         runs.append(sim.run(t_span=(0.0, 30.0), n_points=31, rtol=1e-8, atol=1e-11))
     live, held = runs
     assert held.solver_stats == live.solver_stats
-    np.testing.assert_allclose(held.species, live.species, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(held.species, live.species, rtol=1e-10, atol=1e-13)
 
 
 def test_a_pulse_stop_on_an_instant_still_restarts_the_run(tmp_path):
@@ -303,7 +305,7 @@ def test_a_pulse_stop_on_an_instant_still_restarts_the_run(tmp_path):
     live, held = runs
     assert len(_held(_load(tmp_path, text, name="slots"))._held.slots) == 1
     assert held.solver_stats == live.solver_stats
-    np.testing.assert_allclose(held.species, live.species, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(held.species, live.species, rtol=1e-10, atol=1e-13)
     assert list(np.asarray(held.expressions["g"])[25:27]) == [0.0, 1.0]
 
 
@@ -394,7 +396,7 @@ def test_a_state_switch_beside_a_pulse_leaves_its_restart(tmp_path, columns):
         runs.append(sim.run(t_span=(0.0, 30.0), n_points=4, rtol=1e-8, atol=1e-11))
     without, beside = runs
     assert beside.solver_stats["n_steps"] == without.solver_stats["n_steps"]
-    np.testing.assert_allclose(beside.species, without.species, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(beside.species, without.species, rtol=1e-10, atol=1e-13)
 
 
 @pytest.mark.parametrize(
