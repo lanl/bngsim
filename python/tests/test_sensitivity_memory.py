@@ -106,23 +106,22 @@ def test_a_block_handed_over_is_refused_and_not_empty(tmp_path):
     assert res.state.shape == (6, 4)
 
 
-@pytest.mark.parametrize("functions", ["f1() 2*T1", "_rateLaw1() 2*T1"])
-def test_a_block_taken_is_the_block_copied(tmp_path, functions):
-    """Every row kept; most, moved up in place; and few, where more than half the
-    functions are BNG2.pl's own ``_rateLawN``."""
+@pytest.mark.parametrize("dropped", [(), (1,), (3,), (1, 2, 4), (2, 3, 4, 5)])
+def test_a_block_taken_is_the_block_copied(tmp_path, dropped):
+    """Every function kept; most, which are moved up in place, from the first or
+    from a middle one; and few. Dropped ones are BNG2.pl's own ``_rateLawN``."""
     net = _chain(tmp_path / "c.net", 5)
-    text = net.read_text(encoding="utf-8").replace("f1() 2*T1", functions)
-    for few in (False, True):
-        if few:
-            for i in (2, 3, 4):
-                text = text.replace(f" f{i}() ", f" _rateLaw{i}() ")
-        net.write_text(text, encoding="utf-8")
-        core = core_of(lambda: _sens_run(net))
-        for name in BLOCKS:
-            copied = np.array(getattr(core, name))
-            taken = core._take_sensitivity_block(name)
-            assert copied.size > 0 and taken.flags.c_contiguous and taken.flags.writeable
-            np.testing.assert_array_equal(taken, copied)
+    text = net.read_text(encoding="utf-8")
+    for i in dropped:
+        text = text.replace(f" f{i}() ", f" _rateLaw{i}() ")
+    net.write_text(text, encoding="utf-8")
+    core = core_of(lambda: _sens_run(net))
+    assert core.expression_sensitivity_data.shape[1] == 5 - len(dropped)
+    for name in BLOCKS:
+        copied = np.array(getattr(core, name))
+        taken = core._take_sensitivity_block(name)
+        assert copied.size > 0 and taken.flags.c_contiguous and taken.flags.writeable
+        np.testing.assert_array_equal(taken, copied)
 
 
 def test_a_species_only_run_leaves_the_outputs_sensitivities_out(tmp_path, monkeypatch):
@@ -190,3 +189,27 @@ def test_a_species_only_result_reads_as_having_no_outputs(tmp_path):
     for name in BLOCKS:
         if not name.startswith("sens"):
             assert getattr(core, name).shape == (0, 0, 0)
+
+
+@pytest.mark.parametrize("sbml", [LINEAR, NONLINEAR], ids=["observable", "function"])
+def test_so_does_one_whose_rule_species_needed_an_output(sbml):
+    sim = bngsim.Simulator(
+        bngsim.Model.from_sbml_string(sbml), method="ode", sensitivity_params=["k", "kd"]
+    )
+    core = sim.run(t_span=(0.0, 5.0), n_points=6, record="species")._core
+    assert core.observable_sensitivity_data.shape == (0, 0, 0)
+    assert core.expression_sensitivity_data.shape == (0, 0, 0)
+
+
+def test_a_batch_rows_sensitivities_are_handed_over_too(tmp_path):
+    model = bngsim.Model.from_net(str(_chain(tmp_path / "c.net", 4)))
+    sim = bngsim.Simulator(model, method="ode", sensitivity_params=["k1", "k2"])
+    rows = sim.run_batch(t_span=(0.0, 5.0), n_points=6, params=[{"k3": 0.4}, {"k3": 0.8}])
+    for k3, row in zip((0.4, 0.8), rows, strict=True):
+        model.reset()
+        model.set_param("k3", k3)
+        np.testing.assert_array_equal(
+            row.sensitivities, sim.run(t_span=(0.0, 5.0), n_points=6).sensitivities
+        )
+        with pytest.raises(RuntimeError, match="handed to its bngsim.Result"):
+            _ = row._core.sensitivity_data
