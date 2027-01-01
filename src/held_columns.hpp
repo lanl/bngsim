@@ -107,7 +107,7 @@ class HeldColumnStart {
     HeldColumnStart(HeldRestartLimit &limit, const CvodeUserData &data, int n, int nc)
         : limit_(limit), data_(data), n_(n), nc_(nc) {}
 
-    bool set(double t, double u, const double *x, const double *s, const double *fs, double off,
+    bool set(double t, double u, const double *x, const double *s, const double *fs,
              std::exception_ptr refusal);
     bool open(double t, double u, const double *x, const Integrator::ColumnsOpening &opening,
               std::exception_ptr refusal);
@@ -118,12 +118,10 @@ class HeldColumnStart {
         return limit_.cols_window > 0.0 ? limit_.cols_u + limit_.cols_window
                                         : std::numeric_limits<double>::quiet_NaN();
     }
-    // How long the first step of a restart at `u` is to be, where a start is set for it; 0: as
+    // How long the first step of a restart at `u` is to be, where an opening is set for it; 0: as
     // CVODES would have it.
     double first_step(double u) const {
-        return (limit_.cols_active || limit_.cols_window > 0.0) && limit_.cols_u == u
-                   ? limit_.cols_off
-                   : 0.0;
+        return limit_.cols_window > 0.0 && limit_.cols_u == u ? limit_.cols_off : 0.0;
     }
     // There, the state and the columns the opening has.
     void go_on_from_the_end(double *x, std::vector<double> &s) const;

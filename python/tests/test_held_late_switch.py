@@ -173,6 +173,37 @@ def test_each_jacobian_is_read_at_the_runs_time(jacobian, codegen, sparse):
     assert res.solver_stats["n_steps"] < 300
 
 
+@pytest.mark.parametrize(("fast", "too_slow"), [(1e4, (1e-4, 1e-6)), (1e8, (1e-2,))])
+@pytest.mark.parametrize(
+    ("law", "of"),
+    [
+        ("(X-Xth)^0.5", np.sqrt),
+        ("(X-Xth)^0.5/(1e-3+(X-Xth)^0.5)", lambda d: np.sqrt(d) / (1e-3 + np.sqrt(d))),
+    ],
+)
+def test_an_unbounded_slope_beside_a_far_faster_species(law, of, fast, too_slow):
+    # X rests on its threshold until `on`. The first moments past it are worked out on the time
+    # scale of the fastest species, over which X moves by a few doubles or by none: where it is
+    # rounded back onto the threshold the rate is the other side's, 0. That was taken for a slope
+    # with a bound, and the solver went on from there by steps of 2e-17, each of them back to
+    # where it began. It did so after an early switch too.
+    u = np.array(ROWS)
+    for on in (1e-6, 2.1, 2.0**30, 2.0**LONGEST):
+        made = (
+            f"species A = 1; A' = piecewise(-{fast}*A, time >= on, 0); species X = 0.5; X' = "
+            "piecewise(v, time >= on, 0); species Z = 0; on = 1; v = 0.5; Xth = 0.5;\n"
+            f"R2: -> Z; piecewise({law}, X > Xth, 0);"
+        )
+        res = _run(_model(made, on=on), [0.0, *(on + u)], 1e-8, ["Xth"])
+        gone = 0.5 * ((on + u) - on)
+        assert _column(res, "Z") == pytest.approx(-of(gone) / 0.5, rel=1e-5), on
+        # So much slower, X moves by a few doubles, or by none, in any time that A takes: refused,
+        # and at once.
+        for v in too_slow:
+            with pytest.raises(bngsim.SimulationError, match="column for Xth is not finite"):
+                _run(_model(made, on=on, v=v), [0.0, *(on + u)], 1e-8, ["Xth"])
+
+
 @pytest.mark.parametrize("jacobian", ["auto", "fd"])
 def test_a_late_slide_is_read_at_the_runs_time(jacobian):
     # X comes to 1 and is held there, pushed up by 3 and down by 1, so that a quarter of the time

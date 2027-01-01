@@ -207,21 +207,17 @@ class Integrator {
     // are (issue #2377): the integrator returns it for an evaluation at
     // `(t, x, s)` to the bit, as set_restart_limit does for the flows. Kept
     // across a restart at that point and dropped by one anywhere else.
-    // `off` is a time after which the state is off the surface: the restart's
-    // first step is that long, for in one that does not move the state its
-    // Jacobian is not finite either (issue #1836).
     // `refusal` is the error the run met there before such a start: the
     // integrator raises it in place of a failure, a step too small to move
     // its clock, or steps that move the clock but never the state away from
     // that start, where the columns are not resolved at the tolerance. False
     // where the integrator cannot take it, or would not read it.
     virtual bool set_columns_start(double t, const double *x, const double *s, const double *fs,
-                                   double off, std::exception_ptr refusal) {
+                                   std::exception_ptr refusal) {
         (void)t;
         (void)x;
         (void)s;
         (void)fs;
-        (void)off;
         (void)refusal;
         return false;
     }
@@ -250,7 +246,9 @@ class Integrator {
         std::vector<double> s_start;
         std::vector<double> powers;
         double past = 0.0;
-        // As set_columns_start's; 0 where the state is off the surface already.
+        // A time after which the state is off the surface: the restart's first step is that
+        // long, for in one that does not move the state its Jacobian is not finite either
+        // (issue #1836). 0 where the state is off the surface already.
         double off = 0.0;
     };
     virtual bool set_columns_opening(double t, const double *x, const ColumnsOpening &opening,

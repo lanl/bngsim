@@ -93,9 +93,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     void set_first_steps(std::vector<held::FirstStep> steps) override {
         first_steps_ = std::move(steps);
     }
-    bool set_columns_start(double t, const double *x, const double *s, const double *fs, double off,
+    bool set_columns_start(double t, const double *x, const double *s, const double *fs,
                            std::exception_ptr refusal) override {
-        return columns_ != nullptr && start_.set(t, own(t), x, s, fs, off, std::move(refusal));
+        return columns_ != nullptr && start_.set(t, own(t), x, s, fs, std::move(refusal));
     }
     bool set_columns_opening(double t, const double *x, const ColumnsOpening &opening,
                              std::exception_ptr refusal) override {

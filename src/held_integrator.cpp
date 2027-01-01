@@ -222,7 +222,6 @@ void CvodeSimulator::Impl::CvodesIntegrator::begin_at(double t, double u) {
     u_watched_ = 0.0;
     u_returned_ = 0.0;
     mid_step_ = false;
-    too_short_ = 0;
     forget_the_step();
     if (columns_)
         columns_->unread();

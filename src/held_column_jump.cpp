@@ -277,6 +277,7 @@ class Powers {
         for (int j = 2; j < kHalvings; ++j)
             if (!read(std::ldexp(longest, -j)))
                 break;
+        drop_those_on_the_surface();
         if (reads_.size() < 4) {
             grows_ = on;
             return true;
@@ -290,6 +291,12 @@ class Powers {
     }
 
     bool grows(std::size_t k) const { return grows_[k] != 0; }
+
+    // Whether the state moves by too few doubles over the longest window for what is read there to
+    // tell whether an entry grows: none moved, or one was read back on the surface.
+    bool too_close() const {
+        return rounded_back_ || (reads_.size() > 1 && reads_[0].fs == reads_[1].fs);
+    }
 
     // Whether those that grow do so slightly enough for the integrator to resolve, as
     // w^p·log(w) for a small p > 0, which turns back only far closer than any read: what is
@@ -379,6 +386,26 @@ class Powers {
         return true;
     }
 
+    // So close to the surface that the state is rounded back onto it, an entry can have a value
+    // again: that of the other side, where the law says `X > Xth`. From the first read with one
+    // that has grown up to there and is back where it came from, and stays, none is kept.
+    void drop_those_on_the_surface() {
+        const auto back = [&](std::size_t j, std::size_t k) {
+            const double by = gain(j - 1, k);
+            const double grown = reads_[j - 1].fs[k] - reads_[0].fs[k];
+            return on[k] && grown * gain(0, k) > 0.0 && by * grown < 0.0 &&
+                   std::fabs(by) > 0.5 * std::fabs(grown) &&
+                   (j + 1 == reads_.size() || std::fabs(gain(j, k)) <= 0x1p-10 * std::fabs(by));
+        };
+        for (std::size_t j = 2; j < reads_.size(); ++j)
+            for (std::size_t k = 0; k < on.size(); ++k)
+                if (back(j, k)) {
+                    rounded_back_ = true;
+                    reads_.resize(j);
+                    return;
+                }
+    }
+
     // Marks the entries that move over the longest window as none that is smooth
     // there does. Whether any is marked.
     bool mark_growing() {
@@ -450,6 +477,7 @@ class Powers {
     std::vector<Read> reads_;
     std::vector<char> grows_;
     std::size_t best_ = 0; // the read whose ratios repeat best
+    bool rounded_back_ = false;
 
   public:
     std::vector<char> on; // the entries a window has to carry
@@ -706,18 +734,31 @@ bool columns_opening(Integrator &integ, Host &host, double t, const double *x,
     Integrator::ColumnsOpening opening;
     std::optional<Powers> powers;
     bool opens = false;
-    for (const double longest : longest_windows(t, x, f)) {
+    bool too_close = false;
+    const auto look_over = [&](double longest) {
         powers.emplace(integ, t, x, f, s, fs, bend, longest);
         const bool found = powers->find();
         opens = found && open_window(integ, t, x, f, s, *powers, agree, opening);
-        if (opens)
-            break;
+        too_close = !found && powers->too_close();
         if (!found)
             powers.reset();
+    };
+    const auto is_the_integrators = [&] {
+        return !powers || (!opens && all_finite(fs) && powers->slight());
+    };
+    const std::vector<double> windows = longest_windows(t, x, f);
+    for (std::size_t i = 0; i < windows.size() && !opens; ++i)
+        look_over(windows[i]);
+    // Beside a species far faster than the one that crosses, or soon after 0, the state moves by no
+    // more than a few doubles over any of those, or by none. Over 256 times as long it may move by
+    // enough.
+    if (!opens && (too_close || !is_the_integrators())) {
+        const std::optional<Powers> before = powers;
+        look_over(256.0 * windows.back());
+        if (!opens && before)
+            powers.emplace(*before);
     }
-    if (!powers)
-        return true;
-    if (!opens && all_finite(fs) && powers->slight())
+    if (is_the_integrators())
         return true;
     if (!all_finite(fs))
         opening.off = powers->nearest();
@@ -770,7 +811,7 @@ void columns_inside(Integrator &integ, Host &host, double t, const double *x,
     if (!all_finite(start))
         return;
     const std::exception_ptr refusal = refused(host, t, x, f, fs);
-    if (refusal && integ.set_columns_start(t, x, s, start.data(), h, refusal))
+    if (refusal && integ.set_columns_start(t, x, s, start.data(), refusal))
         fs = std::move(start);
 }
 
