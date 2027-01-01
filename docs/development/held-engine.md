@@ -677,9 +677,12 @@ first restart, so a run with none takes the steps it took before.
   of two runs was the difference of their errors: 1e-4 to 1e-2 off at the default
   tolerances, for 1e-6. So for the first step after a restart CVODES is given the distance
   to the next stop, or to the run's end, rounded down to a power of two
-  (`CvodesIntegrator::goal_to_the_horizon`), and never that to a row (G6). It is less a
-  few sixteenths, other ones after each restart: with the same first step each time, a
-  switch that chatters at a state near 0 can come back to the same state for ever.
+  (`CvodesIntegrator::goal_to_the_horizon`), and never that to a row (G6). With the same
+  first step each time, a switch that chatters at a state near 0 can come back to the
+  same state for ever. So where a restart came soon after the last, which is where
+  `kHeldChatterCrossings` stretches as short fit in what is left, the distance is up to
+  2^7 less, by shares that do not repeat. Most such runs then get on. Those that do not
+  are refused by `CrossingGuard`, or go on until they time out, as they could before.
 - Near 0 the solver's clock tells the shortest step from none, but the state may not:
   0.5 + 5e-17 is 0.5. Where a rate is as steep as `(X - 0.5)^(-0.5)` is a few doubles
   past 0.5, the solver takes such steps for ever, with X where it was and the rate as

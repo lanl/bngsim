@@ -300,7 +300,8 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     Goal stop_;
     // A step has been taken since the last restart.
     bool stepped_ = false;
-    unsigned restarts_ = 0;
+    bool soon_ = false; // whether the last restart came soon after the one before it
+    unsigned soon_restarts_ = 0;
     // The steps in a row, up to the last, that were too short for the state to move.
     long long too_short_ = 0;
     // CVODES stopped at a root inside its last step, and has not been restarted.

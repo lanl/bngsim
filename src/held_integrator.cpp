@@ -190,6 +190,10 @@ void CvodeSimulator::Impl::CvodesIntegrator::take_first_step(double t) {
 
 // On the state, and the columns, as they stand.
 void CvodeSimulator::Impl::CvodesIntegrator::reinit(double t, double u) {
+    if (solver_.data.clock.moved() && u > 0.0) {
+        soon_ = u * held::kHeldChatterCrossings < u_end_ - u;
+        soon_restarts_ += soon_;
+    }
     CVodeClearStopTime(solver_.mem);
     if (roots_ != nullptr && roots_->slides != nullptr) {
         roots_->slides->set_up_solver();
@@ -207,7 +211,6 @@ void CvodeSimulator::Impl::CvodesIntegrator::reinit(double t, double u) {
         columns_->reinit(t);
     t_restart_ = t;
     stepped_ = false;
-    ++restarts_;
 }
 
 // reinit(), with every time that is kept on the solver's clock put on the new one, and the watch
@@ -597,15 +600,22 @@ void CvodeSimulator::Impl::CvodesIntegrator::refuse_an_output_outside_the_step(d
 // started again at 0, its guess of that step follows the distance to the last bit, and every step
 // after it follows the guess. Moving a switch time a little would then change the error of the
 // whole run, and the difference of two runs would be the difference of their errors (1e-2 of it
-// at the default tolerances, for 1e-6). So for that one step it is the power of two below, less a
-// few sixteenths that change from one restart to the next. With the same step at each, a switch
-// that chatters at a state near 0 can come back to the same state each time and never get on
-// (S' = 0.1 - E*S^0.12/(K + S^0.12) while S > 0). A later step is not given less than the stop:
-// CVODES would go past that.
+// at the default tolerances, for 1e-6). So for that one step it is the power of two below.
+//
+// A switch that chatters can come back to the same state after the same few steps and never get on
+// (S' = 0.1 - E*S^0.12/(K + S^0.12) while S > 0, which rests far below atol). So where this restart
+// came so soon after the last that kHeldChatterCrossings stretches as short fit in what is left,
+// it is up to 2^7 less, by shares that never repeat: a round of eight fell into step with a pool.
+//
+// A later step is not given less than the stop: CVODES would go past that.
 double CvodeSimulator::Impl::CvodesIntegrator::goal_to_the_horizon() {
     double goal = horizon().u;
-    if (first_since_a_restart())
-        goal = std::ldexp(1.0 - 0x1p-4 * static_cast<double>(restarts_ % 8), std::ilogb(goal));
+    if (first_since_a_restart()) {
+        constexpr double golden = 0.6180339887498949;
+        goal = std::ldexp(1.0, std::ilogb(goal));
+        if (soon_)
+            goal *= std::exp2(-7.0 * std::fmod(golden * soon_restarts_, 1.0));
+    }
     return held_first_step_target(solver_.mem, impl_.model, solver_.y, target().u, goal,
                                   solver_.rtol, solver_.atol, solver_.atol_v, solver_.data.clock);
 }
