@@ -13,10 +13,10 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
 ## Current Baseline
 
 - `bngsim/third_party/rulemonkey/VENDOR.json` currently records authoritative
-  branch `main`, resolved source ref `v3.16.0`, and commit
-  `940a32a4bf6d02f8a878eac75d327e18e27b0500`: the RuleMonkey 3.16.0 release
-  tag, vendored with `--ref v3.16.0`. Its ExprTk sync pin, bngsim `006ce23`, is
-  the one 3.15.0 had, and still matched this tree.
+  branch `main`, resolved source ref `v3.17.0`, and commit
+  `3404ea36f74c6be2eca3e806a88396158d771627`: the RuleMonkey 3.17.0 release
+  tag, vendored with `--ref v3.17.0`. Its ExprTk sync pin is bngsim `af65a60`,
+  and it matched this tree.
 - **Refreshing this pin can be a two-repo, ordered job.** The `EXPRTK_SYNC_FILES`
   guard compares RuleMonkey's standalone `third_party/bngsim_expr` copy against
   this tree's `expression.cpp` and friends, and it fails closed. So when
@@ -49,7 +49,10 @@ land it upstream in RuleMonkey first and then re-run `vendor_rulemonkey.py`.
   3.14.3 → 3.15.0 did, before the release: GH #2449 moved `expression.cpp`,
   and richardposner/RuleMonkey#254 re-synced the copy to `006ce23`, so the
   `v3.15.0` tag itself matched. 3.15.0 → 3.15.1 and 3.15.1 → 3.16.0 needed no
-  such step.
+  such step. 3.16.0 → 3.17.0 did, before the release: GH #2554 had ExprTk
+  compute arithmetic as written, through a new header, `exprtk_as_written.hpp`,
+  and richardposner/RuleMonkey#280 re-synced the copy to `af65a60` and added the
+  header to it, so the `v3.17.0` tag itself matched.
 - Vendoring metadata records canonical upstream remote
   `https://github.com/richardposner/RuleMonkey.git`.
 - The preferred disposable checkout is `/tmp/rulemonkey-vendor-candidate`.
@@ -207,8 +210,9 @@ all seven rules of `rm_dot_context_reactant.bngl` as the network does.
   `dual.hpp`, `c_locale_numbers.hpp`, `exprtk_dual_pre.hpp` and
   `exprtk_dual.hpp` (the `EXPRTK_SYNC_FILES` set). A file left out would pass the guard while
   RuleMonkey's copy of it kept old text: `expr_compat.hpp` was added after
-  GH #49, and the last four after GH #1330 and GH #1235. RuleMonkey's own
-  `FILES` table has to gain `exprtk_as_written.hpp` before its next refresh.
+  GH #49, the last four after GH #1330 and GH #1235, and
+  `exprtk_as_written.hpp` with GH #2554. RuleMonkey's own `FILES` table has all
+  nine since 3.17.0.
   `python/tests/test_rulemonkey_exprtk_sync_closure.py` walks the includes and
   fails when the set is not exactly what they reach, so a new include in
   `expression.cpp` names the file to add here and to the `FILES` table of

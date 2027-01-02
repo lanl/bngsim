@@ -5223,9 +5223,6 @@ PYBIND11_MODULE(_bngsim_core, m) {
              "Seed amounts for the next run by <Species id=>, replacing any set before")
         .def("set_molecule_limit", &bngsim::RuleMonkeySimulator::set_molecule_limit,
              py::arg("limit"), "Set global molecule limit")
-        .def("set_block_same_complex_binding",
-             &bngsim::RuleMonkeySimulator::set_block_same_complex_binding, py::arg("enabled"),
-             "Block same-complex binding. Default: true.")
         .def("set_reads_clock", &bngsim::RuleMonkeySimulator::set_reads_clock, py::arg("enabled"),
              "Whether the model reads the clock (default true): one-shot runs then run on "
              "the model's clock, else on time elapsed since t_start")

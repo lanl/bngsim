@@ -28,8 +28,10 @@ One row per (model, check), its ``method`` the check:
     the path agrees with its reference .............. PASS
     it does not, past the bound ..................... DIFF
     it declined by type (a refusal by name) ......... UNSUPPORTED
-    the path does not apply here (no KLU, no MIR),
-      or the model does not load or run at all ....... SKIP
+    the path does not apply here (no KLU, no MIR, an
+      NF job recorded with same-complex binding
+      allowed, which RuleMonkey does not take), or
+      the model does not load or run at all .......... SKIP
     it raised where the base ran .................... EXCEPTION
       (a solver failure in stable's reruns: DIFF,
       contested; in restart's run after the stop,

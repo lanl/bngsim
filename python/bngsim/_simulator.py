@@ -1161,7 +1161,9 @@ class Simulator:
         Used for ``method="nf"`` / ``"nf_reject"`` / ``"nfsim"`` and
         ``method="rm"`` / ``"rulemonkey"``. When ``True`` (the default), a
         bimolecular rule cannot bind two molecules of one complex: BNGL's
-        semantics, as BNG2.pl's network applies them. ``False`` allows it.
+        semantics, as BNG2.pl's network applies them. ``False`` allows it, and
+        only the NFsim methods take it: RuleMonkey always runs as ``True``, and
+        ``method="rm"`` with ``False`` raises a :class:`~bngsim.UsageError`.
         With the NFsim methods, a rule whose products are written apart
         (``A.B -> A + B``) and that deletes a bond or a molecule does not fire
         where the molecules it acts on would stay in one complex across
@@ -1169,16 +1171,9 @@ class Simulator:
         yet tested), so with ``False`` a
         gelling model can run far
         slower: it fills with ring bonds such a rule may never break, and each
-        attempt on one is refused. With ``method="rm"``, ``False`` also stops
-        RuleMonkey making that test, so on a model with rings such a rule can
-        break a bond inside a ring, which gives wrong counts with no error.
-        RuleMonkey 3.13.0 deprecates ``False`` with ``method="rm"``, and bngsim
-        warns of it with a ``FutureWarning``. RuleMonkey 4.0 removes the mode,
-        and once bngsim takes it, ``False`` with ``method="rm"`` is refused with
-        an error. The NFsim methods keep the option. With the NFsim methods, a
-        reactant a rule leaves unchanged is counted once per complex whatever
-        this setting, as BNG2.pl's network counts it (see ``NfsimSession`` for
-        what that means with ``False``).
+        attempt on one is refused. A reactant a rule leaves unchanged is counted
+        once per complex whatever this setting, as BNG2.pl's network counts it
+        (see ``NfsimSession`` for what that means with ``False``).
 
     traversal_limit : int, optional
         Only used for ``method="nf"`` / ``"nf_reject"`` / ``"nfsim"``.
@@ -1968,10 +1963,11 @@ class Simulator:
             from bngsim._rulemonkey_session import (
                 load_rulemonkey,
                 refuse_rulemonkey_mixed_scope,
+                refuse_unblocked_same_complex_binding,
                 warn_rulemonkey_diagnostics,
-                warn_unblocked_same_complex_binding,
             )
 
+            refuse_unblocked_same_complex_binding(block_same_complex_binding)
             refuse_rulemonkey_compartments(xml_path)
             refuse_rulemonkey_filtered_rates(xml_path)
             refuse_context_tags(xml_path, "rulemonkey")
@@ -2003,8 +1999,6 @@ class Simulator:
             self._sim.set_reads_clock(reads_clock and not self._rm_clock_offset)
             if gml is not None:
                 self._sim.set_molecule_limit(int_argument("gml", gml))
-            warn_unblocked_same_complex_binding(bool(block_same_complex_binding))
-            self._sim.set_block_same_complex_binding(bool(block_same_complex_binding))
         # Default solver options (ODE only)
         self._rtol = 1e-8
         self._atol = 1e-8
