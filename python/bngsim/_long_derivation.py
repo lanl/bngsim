@@ -6,19 +6,20 @@ memory can grow meanwhile. Nothing here stops such a call. A thread says, after
 :data:`FIRST_S` seconds on one part and at each doubling of that, which part it is, and
 which setting leaves that derivation out.
 
-A derivation is marked with :func:`watched`, and names each part as it comes to it with
-:func:`at`. The thread starts at the first part, so a build that derives nothing starts
+A derivation is marked with :func:`watched`, and names each part it works on with
+:func:`part`. The thread starts at the first part, so a build that derives nothing starts
 none, and ends with the derivation.
 """
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import functools
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, TypeVar
 
 from bngsim import _notices
@@ -66,7 +67,7 @@ class _Watch:
                 continue
             if now is not seen:
                 seen, due = now, FIRST_S
-            what, way_out, part, law, began = now
+            what, way_out, name, law, began = now
             took = time.monotonic() - began
             if took >= due:
                 _notices.log(
@@ -77,7 +78,7 @@ class _Watch:
                     "stop a long one, and memory can grow meanwhile. %s",
                     what,
                     took,
-                    f"{part} {_short(law)}" if law else part,
+                    f"{name} {_short(law)}" if law else name,
                     way_out,
                 )
                 while due <= took:
@@ -86,7 +87,7 @@ class _Watch:
             wait = min(FIRST_S, due - took)
 
 
-def watched(what: str, way_out: str) -> Callable[[_F], _F]:
+def watched(what: str, way_out: str = "") -> Callable[[_F], _F]:
     """Mark a function that derives *what*; *way_out* is a sentence on how to do
     without it. One called from another is said under its own name."""
 
@@ -115,13 +116,24 @@ def watched(what: str, way_out: str) -> Callable[[_F], _F]:
     return mark
 
 
-def at(part: str, law: str = "") -> None:
-    """Say that the derivation under way on this thread comes to *part*, whose text *law* is
-    quoted, shortened, if a line is said. Outside a derivation, nothing."""
+@contextlib.contextmanager
+def part(name: str, law: str = "", way_out: str | None = None) -> Iterator[None]:
+    """The part of the derivation under way on this thread that the block works on.
+
+    *law* is its text, quoted shortened if a line is said, and *way_out* what is said of
+    doing without it, where that is not the derivation's own. What follows the block is
+    not charged to it. Outside a derivation, nothing."""
     stack = getattr(_here, "stack", None)
     if not stack:
+        yield
         return
     watch = _here.watch
-    watch.now = (*stack[-1], part, law, time.monotonic())
+    what, usual = stack[-1]
+    held = watch.now
+    watch.now = (what, usual if way_out is None else way_out, name, law, time.monotonic())
     if not watch.started:
         watch.start()
+    try:
+        yield
+    finally:
+        watch.now = held

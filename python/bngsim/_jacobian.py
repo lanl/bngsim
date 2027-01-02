@@ -4655,11 +4655,18 @@ def attach_decline_verdict(core) -> dict:
     return out
 
 
-@_long_derivation.watched(
-    "the analytical Jacobian",
-    "Setting BNGSIM_ANALYTICAL_FUNCTIONAL_JAC=0 leaves it out, and runs use a "
-    "difference-quotient Jacobian.",
-)
+def _jacobian_way_out(n_species: int) -> str:
+    """What a user can do about an analytical Jacobian that is long to derive."""
+    if n_species >= _FD_NONVIABLE_SPECIES:
+        return "A model of this size needs the analytical Jacobian, so let it finish."
+    slow = ", which is slow at this model's size" if n_species >= _FD_COSTLY_SPECIES else ""
+    return (
+        "Setting BNGSIM_ANALYTICAL_FUNCTIONAL_JAC=0 leaves it out, and runs use a "
+        f"difference-quotient Jacobian{slow}."
+    )
+
+
+@_long_derivation.watched("the analytical Jacobian")
 def attach_functional_jacobian(core) -> bool:
     """Differentiate every Functional rate law of a freshly-built model and
     attach the analytical Jacobian terms.
@@ -4744,6 +4751,7 @@ def attach_functional_jacobian(core) -> bool:
     # a viable fallback, so a genome-scale model is never silently dropped to an
     # intractable FD solve.
     n_species = len(species_meta)
+    way_out = _jacobian_way_out(n_species)
     budget = _derivation_budget_s(n_species=n_species)
     start = _derivation_clock()
     deadline = (start + budget) if budget is not None else None
@@ -4788,8 +4796,8 @@ def attach_functional_jacobian(core) -> bool:
 
     if deadline is not None:
         for rate_expr in dict.fromkeys(rxn["rate_expr"] for rxn in rxns):
-            _long_derivation.at("the rate law", rate_expr)
-            written_out, settled = _written_out_measure(rate_expr, func_map)
+            with _long_derivation.part("the rate law", rate_expr, way_out):
+                written_out, settled = _written_out_measure(rate_expr, func_map)
             if not written_out:
                 continue
             if record is not None and settled:
@@ -4837,25 +4845,25 @@ def attach_functional_jacobian(core) -> bool:
             key = (has_species_factor, rate_expr)
             terms = derived.get(key)
             if terms is None:
-                _long_derivation.at("the rate law", rate_expr)
-                if has_species_factor:
-                    # .net per-observable path: emit ∂func/∂obs_k; the C++ callback
-                    # scatters through the observable group and applies the
-                    # mass-action species-factor product rule.
-                    terms = build_per_observable_terms(
-                        rate_expr, func_map, obs_names, constants, deadline
-                    )
-                else:
-                    # SBML per-species path.
-                    terms = build_per_species_terms(
-                        rate_expr,
-                        func_map,
-                        obs_groups,
-                        species_meta,
-                        constants,
-                        deadline,
-                        species_volume_sym,
-                    )
+                with _long_derivation.part("the rate law", rate_expr, way_out):
+                    if has_species_factor:
+                        # .net per-observable path: emit ∂func/∂obs_k; the C++ callback
+                        # scatters through the observable group and applies the
+                        # mass-action species-factor product rule.
+                        terms = build_per_observable_terms(
+                            rate_expr, func_map, obs_names, constants, deadline
+                        )
+                    else:
+                        # SBML per-species path.
+                        terms = build_per_species_terms(
+                            rate_expr,
+                            func_map,
+                            obs_groups,
+                            species_meta,
+                            constants,
+                            deadline,
+                            species_volume_sym,
+                        )
                 if terms is None:
                     logger.debug("analytical Jacobian: reaction %d declined", rxn["rxn_idx"])
                     return False

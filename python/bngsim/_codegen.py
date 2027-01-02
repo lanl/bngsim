@@ -2393,6 +2393,11 @@ def _inline_derived_param_refs(
     return s
 
 
+#: What a user can do about a derived parameter that is long to differentiate. No
+#: setting leaves it out: a mass-action model derives it too.
+_DERIVED_WAY_OUT = "Writing its expression more simply makes it quicker."
+
+
 def _check_derivation_deadline(deadline: float | None) -> None:
     """Raise :class:`_DerivationBudgetExceeded` if the build-time symbolic
     derivation has run past ``deadline`` (GH #90).
@@ -8374,15 +8379,18 @@ def _mm_dfdp_terms(data, plan_mm, param_idx_by_name, primary_param_names, derive
             pname = params[pidx]["name"]
             if pname not in derived_exprs:
                 continue
-            jac, why = _derived_param_jacobian_checked(
-                derived_exprs[pname],
-                primary_param_names,
-                param_idx_by_name,
-                derived_exprs=derived_exprs,
-                cache=derived_jac_cache,
-                name=pname,
-                include_derived=True,
-            )
+            with _long_derivation.part(
+                f"the rate constant {pname},", derived_exprs[pname], _DERIVED_WAY_OUT
+            ):
+                jac, why = _derived_param_jacobian_checked(
+                    derived_exprs[pname],
+                    primary_param_names,
+                    param_idx_by_name,
+                    derived_exprs=derived_exprs,
+                    cache=derived_jac_cache,
+                    name=pname,
+                    include_derived=True,
+                )
             if why is not None:
                 return {}, (
                     f"{label}'s derived rate constant {pname} = {derived_exprs[pname]!r} "
@@ -8709,17 +8717,17 @@ def _functional_jacobian_groups(
             continue
         affected = _net_affected(rxn)
         if rxn["rate_expr"] not in species_terms_by_law:
-            _long_derivation.at("the rate law", rxn["rate_expr"])
-            terms = build_per_species_c(
-                rxn["rate_expr"],
-                func_map,
-                obs_groups,
-                species_meta,
-                constants,
-                resolve_symbol,
-                deadline,
-                species_volume_sym,
-            )
+            with _long_derivation.part("the rate law", rxn["rate_expr"]):
+                terms = build_per_species_c(
+                    rxn["rate_expr"],
+                    func_map,
+                    obs_groups,
+                    species_meta,
+                    constants,
+                    resolve_symbol,
+                    deadline,
+                    species_volume_sym,
+                )
             if terms is None:
                 return None
             species_terms_by_law[rxn["rate_expr"]] = terms
@@ -8822,10 +8830,10 @@ def _functional_jacobian_groups(
         rxn_idx = int(rxn["rxn_idx"])
         od = observable_terms_by_law.get(rxn["rate_expr"])
         if od is None:
-            _long_derivation.at("the rate law", rxn["rate_expr"])
-            od = differentiate_rate_law_c(
-                rxn["rate_expr"], func_map, ctx_obs_names, constants, resolve_symbol, deadline
-            )
+            with _long_derivation.part("the rate law", rxn["rate_expr"]):
+                od = differentiate_rate_law_c(
+                    rxn["rate_expr"], func_map, ctx_obs_names, constants, resolve_symbol, deadline
+                )
             if od is None:
                 return None
             observable_terms_by_law[rxn["rate_expr"]] = od
@@ -12253,9 +12261,9 @@ def _functional_dfdp_terms(
         rate_expr = frxn["rate_expr"]
         hit = cache.get(rate_expr)
         if hit is None:
-            _long_derivation.at(f"the rate law of {label},", rate_expr)
             try:
-                hit = _functional_rate_law_partials(rate_expr, scope)
+                with _long_derivation.part(f"the rate law of {label},", rate_expr):
+                    hit = _functional_rate_law_partials(rate_expr, scope)
             except _DerivationBudgetExceeded:
                 # GH #90. The deadline is checked on entry to the differentiation
                 # as well as per-parameter, so this doubles as the between-laws
@@ -12849,7 +12857,8 @@ def _guard_clock_columns(group: list[str], clock_cols: set[int]) -> list[str]:
 @_long_derivation.watched(
     "the sensitivity right-hand side",
     "Setting BNGSIM_NO_FUNCTIONAL_SENS_RHS=1 leaves it out, and the run uses CVODES' "
-    "difference quotient.",
+    "difference quotient. With switches='live', a model whose rate laws switch on the "
+    "state is then refused.",
 )
 def generate_sens_from_model(
     model, *, functional: bool = False, emit_term_scale: bool = False
@@ -13075,18 +13084,18 @@ def generate_sens_from_model(
         expr = p.get("expression", "")
         if not expr:
             continue
-        _long_derivation.at(f"the rate constant {p['name']}")
         try:
-            jac, reason = _derived_param_jacobian_checked(
-                expr,
-                primary_param_names,
-                param_idx_by_name,
-                derived_exprs=derived_exprs,
-                deadline=deadline,
-                cache=derived_jac_cache,
-                name=p["name"],
-                include_derived=True,
-            )
+            with _long_derivation.part(f"the rate constant {p['name']},", expr, _DERIVED_WAY_OUT):
+                jac, reason = _derived_param_jacobian_checked(
+                    expr,
+                    primary_param_names,
+                    param_idx_by_name,
+                    derived_exprs=derived_exprs,
+                    deadline=deadline,
+                    cache=derived_jac_cache,
+                    name=p["name"],
+                    include_derived=True,
+                )
         except _DerivationBudgetExceeded:
             # GH #90: same budget as the Functional pass above, and the same
             # outcome — decline to CVODES' difference quotient rather than let a
@@ -13118,9 +13127,9 @@ def generate_sens_from_model(
     # Issue #1003: likewise, the parameters that are left without a case.
     edges_without_case: list = []
     if comoving_thunks:
-        _long_derivation.at("the columns of the parameters that move a switch")
         try:
-            comoving_plan = comoving_thunks[0](counter_powers, edges_without_case)
+            with _long_derivation.part("the columns of the parameters that move a switch"):
+                comoving_plan = comoving_thunks[0](counter_powers, edges_without_case)
         except _DerivationBudgetExceeded:
             comoving_plan = None
         except Exception as exc:  # pragma: no cover - defensive
@@ -13143,9 +13152,9 @@ def generate_sens_from_model(
     # every derivation the build needs has left: past it, the forms found so
     # far are kept and the rest are not looked for.
     for search in jacv_limit_searches:
-        _long_derivation.at("the derivatives that are not a number at a zero state")
         try:
-            search(jacv_limit_forms)
+            with _long_derivation.part("the derivatives that are not a number at a zero state"):
+                search(jacv_limit_forms)
         except _DerivationBudgetExceeded:
             break
     guarded = [
@@ -14024,18 +14033,18 @@ def _compute_output_sens_analysis(model, core) -> dict:
     # step count above the real cost rather than an upper bound on it.
     derived_jac_cache: dict[str, tuple[dict[str, str] | None, str | None]] = {}
     for n_expanded, (dname, dexpr) in enumerate(derived_exprs.items()):
-        _long_derivation.at(f"the derived parameter {dname}")
         try:
-            jac, _ = _derived_param_jacobian_checked(
-                dexpr,
-                primary_param_names,
-                param_idx_by_name,
-                derived_exprs=derived_exprs,
-                deadline=deadline,
-                cache=derived_jac_cache,
-                name=dname,
-                include_derived=True,
-            )
+            with _long_derivation.part(f"the derived parameter {dname},", dexpr, _DERIVED_WAY_OUT):
+                jac, _ = _derived_param_jacobian_checked(
+                    dexpr,
+                    primary_param_names,
+                    param_idx_by_name,
+                    derived_exprs=derived_exprs,
+                    deadline=deadline,
+                    cache=derived_jac_cache,
+                    name=dname,
+                    include_derived=True,
+                )
         except _DerivationBudgetExceeded:
             budget_reason = _output_sens_budget_reason(
                 f"expanded {n_expanded} of {len(derived_exprs)} derived parameters", n_steps
@@ -14089,16 +14098,16 @@ def _compute_output_sens_analysis(model, core) -> dict:
                 {"name": name, "status": "unsupported", "reason": budget_reason, "partials": None}
             )
             continue
-        _long_derivation.at(f"the function {name}")
         try:
-            partials, reason = differentiate_expression_output_partials(
-                f["expression"],
-                species_cref=species_map,
-                observable_cref=obs_map,
-                param_cref=param_map,
-                function_cref=func_map,
-                deadline=deadline,
-            )
+            with _long_derivation.part(f"the function {name},", f["expression"]):
+                partials, reason = differentiate_expression_output_partials(
+                    f["expression"],
+                    species_cref=species_map,
+                    observable_cref=obs_map,
+                    param_cref=param_map,
+                    function_cref=func_map,
+                    deadline=deadline,
+                )
         except _DerivationBudgetExceeded:
             budget_reason = _output_sens_budget_reason(
                 f"derived {n_done} of {len(relevant)} functions", n_steps

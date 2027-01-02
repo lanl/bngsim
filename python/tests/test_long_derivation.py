@@ -11,6 +11,7 @@ import threading
 import time
 
 import bngsim
+import numpy as np
 import pytest
 from bngsim import _codegen as cg
 from bngsim import _jacobian as J
@@ -107,7 +108,7 @@ def _slow(monkeypatch, module, name, seconds=0.5):
             "differentiate_expression_output_partials",
             cg._analyze_output_sens,
             "the sensitivities of the model's functions",
-            "the function vosc",
+            "the function vosc, 'kmax*sin(Atot/Km)'",
             "without sensitivity_params",
         ),
     ],
@@ -169,8 +170,8 @@ def _work(parts):
     @L.watched("the thing", "Leave it.")
     def work():
         for name, seconds in parts:
-            L.at(name)
-            time.sleep(seconds)
+            with L.part(name):
+                time.sleep(seconds)
 
     return work
 
@@ -194,10 +195,10 @@ def test_one_inside_another_is_said_under_its_own_name(caplog):
 
     @L.watched("the outer thing", "Or not.")
     def outer():
-        L.at("outer part")
-        inner()
-        L.at("last part")
-        time.sleep(0.5)
+        with L.part("outer part"):
+            inner()
+        with L.part("last part"):
+            time.sleep(0.5)
 
     with caplog.at_level(logging.WARNING, logger="bngsim"):
         outer()
@@ -210,13 +211,14 @@ def test_one_inside_another_is_said_under_its_own_name(caplog):
 def test_a_derivation_that_raises_ends_the_watch():
     @L.watched("the thing", "Leave it.")
     def fails():
-        L.at("a part")
-        raise KeyError("x")
+        with L.part("a part"):
+            raise KeyError("x")
 
     with pytest.raises(KeyError):
         fails()
     assert _gone()
-    L.at("outside any")  # nothing under way: nothing happens
+    with L.part("outside any"):  # nothing under way: nothing happens
+        pass
     assert not _watching()
 
 
@@ -235,8 +237,8 @@ def test_a_derivation_goes_on_where_no_thread_can_be_started(monkeypatch):
 
     @L.watched("the thing", "Leave it.")
     def work():
-        L.at("a part")
-        done.append(1)
+        with L.part("a part"):
+            done.append(1)
 
     work()
     assert done == [1]
@@ -245,9 +247,85 @@ def test_a_derivation_goes_on_where_no_thread_can_be_started(monkeypatch):
 def test_a_long_law_is_quoted_short(caplog):
     @L.watched("the thing", "Leave it.")
     def work():
-        L.at("the rate law", "x+" * 5000)
-        time.sleep(0.5)
+        with L.part("the rate law", "x+" * 5000):
+            time.sleep(0.5)
 
     with caplog.at_level(logging.WARNING, logger="bngsim"):
         work()
     assert len(_said(caplog)[0]) < 500
+
+
+def test_what_follows_a_part_is_not_charged_to_it(caplog):
+    """The C++ check and the printing of the source follow the last rate law."""
+
+    @L.watched("the thing", "Leave it.")
+    def work():
+        with L.part("a quick part"):
+            pass
+        time.sleep(0.5)
+
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        work()
+    assert _said(caplog) == []
+
+
+ELEMENTARY = NET.replace("1 1 2 vosc", "1 1 2 kd2").replace(
+    "end parameters", "    4 kd2    kdeg*2  # ConstantExpression\nend parameters"
+)
+MICHAELIS_MENTEN = NET.replace("1 1 2 vosc", "1 1,2 2 MM kmax kd2").replace(
+    "end parameters", "    4 kd2    kdeg*2  # ConstantExpression\nend parameters"
+)
+
+
+@pytest.mark.parametrize("net", [ELEMENTARY, MICHAELIS_MENTEN], ids=["mass action", "MM"])
+def test_a_derived_rate_constant_is_named_and_offered_no_setting(
+    net, tmp_path, monkeypatch, caplog
+):
+    """No setting leaves it out: a mass-action model derives it with each of them set."""
+    path = tmp_path / "d.net"
+    path.write_text(net)
+    m = bngsim.Model.from_net(str(path))
+    _slow(monkeypatch, cg, "_derived_param_jacobian_checked")
+    with caplog.at_level(logging.WARNING, logger="bngsim"):
+        assert cg.generate_sens_from_model(m, functional=True)
+    said = _said(caplog)
+    assert said and " on the rate constant kd2, 'kdeg*2' so far" in said[0]
+    assert "more simply" in said[0] and "BNGSIM_" not in said[0]
+
+
+@pytest.mark.parametrize(
+    ("n_species", "says", "setting"),
+    [
+        (10, "difference-quotient Jacobian.", True),
+        (J._FD_COSTLY_SPECIES, "slow at this model's size", True),
+        (J._FD_NONVIABLE_SPECIES, "let it finish", False),
+    ],
+)
+def test_the_way_out_of_the_jacobian_goes_by_the_models_size(n_species, says, setting):
+    said = J._jacobian_way_out(n_species)
+    assert says in said
+    assert ("BNGSIM_ANALYTICAL_FUNCTIONAL_JAC=0" in said) is setting
+
+
+def test_what_it_says_of_a_model_that_switches_on_the_state_holds(tmp_path, monkeypatch):
+    """Without the analytic right-hand side such a model is refused with
+    ``switches="live"``, and the default engine's columns are as they were."""
+    path = tmp_path / "s.net"
+    path.write_text(NET.replace("kmax*sin(Atot/Km)", "if(Atot>Km,kmax*Atot,Km*Atot)"))
+
+    def run(**kwargs):
+        sim = bngsim.Simulator(
+            bngsim.Model.from_net(str(path)), method="ode", sensitivity_params=["Km"], **kwargs
+        )
+        res = sim.run(t_span=(0.0, 1.0), n_points=5, rtol=1e-8, atol=1e-10)
+        return sim.has_analytic_sens_rhs, np.asarray(res.sensitivities)
+
+    analytic, columns = run()
+    run(switches="live")
+    monkeypatch.setenv("BNGSIM_NO_FUNCTIONAL_SENS_RHS", "1")
+    without, fallback = run()
+    assert (analytic, without) == (True, False)
+    assert np.abs(columns).max() > 0.1
+    np.testing.assert_allclose(fallback, columns, atol=1e-6)
+    with pytest.raises(bngsim.SensitivityUnsupportedError):
+        run(switches="live")
