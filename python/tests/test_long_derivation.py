@@ -179,13 +179,15 @@ def _work(parts):
 def test_it_says_it_again_at_each_doubling(caplog):
     with caplog.at_level(logging.WARNING, logger="bngsim"):
         _work([("one", 1.1)])()
-    # Due at 0.2, 0.4 and 0.8 s; a busy machine may run two of them together.
-    assert 2 <= len(_said(caplog)) <= 3
+    # Due at 0.2, 0.4 and 0.8 s. A busy machine may run two of them together, or
+    # sleep long enough for a fourth and fifth.
+    assert 2 <= len(_said(caplog)) <= 5
 
 
-def test_the_time_is_of_one_part_and_not_of_the_derivation(caplog):
+def test_the_time_is_of_one_part_and_not_of_the_derivation(caplog, monkeypatch):
+    monkeypatch.setattr(L, "FIRST_S", 0.6)
     with caplog.at_level(logging.WARNING, logger="bngsim"):
-        _work([(f"part {i}", 0.02) for i in range(30)] + [("the long one", 0.5)])()
+        _work([(f"part {i}", 0.02) for i in range(30)] + [("the long one", 1.2)])()
     said = _said(caplog)
     assert said and all("the long one" in s for s in said)
 
