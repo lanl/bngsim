@@ -468,6 +468,7 @@ def _x86_64_python() -> list[str] | None:
         return None
     # Without Rosetta, `arch -x86_64` can wait on the offer to install it: CI's
     # macos-15 runner sat out the whole timeout. Its runtime says it is there.
+    # With it, the first start there often takes over 30 s, and is waited for.
     if not os.path.exists("/Library/Apple/usr/libexec/oah/libRosettaRuntime"):
         return None
     for python in ("/usr/bin/python3", _uv_x86_64_python()):
@@ -477,7 +478,7 @@ def _x86_64_python() -> list[str] | None:
         try:
             out = subprocess.run(
                 [*cmd, "-c", "import platform; print(platform.machine())"],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=120,
             )  # fmt: skip
         except (OSError, subprocess.SubprocessError):
             continue
@@ -557,13 +558,13 @@ subprocess.run(sys.argv[1:], check=True)
 
 @on_macos
 @requires_cc
-def test_from_inside_rosetta_the_old_command_builds_arm64_and_the_new_one_x86_64(
+def test_from_inside_rosetta_the_command_builds_x86_64_whatever_clang_defaults_to(
     x86_64_python, built_for_the_other_machine, tmp_path
 ):
-    """The issue's premise, from a translated process: the compile command
-    without ``-arch`` (main's), run by an x86_64 Python under Rosetta, builds
-    the Mac's arm64, which that Python cannot load; the command with it builds
-    x86_64, which it loads and calls."""
+    """From a translated process, the compile command builds x86_64, which that
+    Python loads and calls. Without ``-arch``, as before #1759, the machine is the
+    toolchain's choice: arm64 with the issue's, and with Command Line Tools 27,
+    which the Python cannot load; x86_64 with the Xcode on CI's macos-15 runner."""
     _, _, source = built_for_the_other_machine
     python = x86_64_python
     src = tmp_path / "rhs.c"
@@ -584,12 +585,8 @@ def test_from_inside_rosetta_the_old_command_builds_arm64_and_the_new_one_x86_64
             [*python, "-c", _COMPILE_HERE, *cmd], capture_output=True, text=True, timeout=300
         )
         assert out.returncode == 0, out.stderr
-    old = _lipo(tmp_path / "old.dylib")
-    if compiler == ["cc"] or "x86_64" not in old:
-        assert old == {"arm64"}
+    if _lipo(tmp_path / "old.dylib") == {"arm64"}:
         assert "incompatible architecture" in _call_in(python, tmp_path / "old.dylib")["error"]
-    # Else a universal clang, called by name, built for the process that ran it,
-    # as CI's macos-15 runner does: the old command was right there by luck.
     assert _lipo(tmp_path / "new.dylib") == {"x86_64"}
     assert _call_in(python, tmp_path / "new.dylib")["ydot"] == [-1.0, 1.0]
 
