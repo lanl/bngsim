@@ -139,7 +139,8 @@ legacy `setup.py` assumes and does not declare:
 
 ```bash
 uv pip install setuptools pip   # setup.py imports setuptools, then shells out
-                                # to `pip install numpy`
+                                # to `pip install numpy`; a venv synced with
+                                # `--group parity` has both already
 uv lock                         # ~20 min: it downloads BNG2.pl at build time
 ```
 

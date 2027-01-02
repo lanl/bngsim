@@ -67,3 +67,12 @@ def test_uv_disables_build_isolation_for_bionetgen():
     assert "bionetgen" in cfg.get("no-build-isolation-package", []), (
         "pyproject.toml [tool.uv] must list bionetgen in no-build-isolation-package"
     )
+
+
+def test_the_parity_group_brings_what_building_bionetgen_runs():
+    """PyBioNetGen's ``setup.py`` imports setuptools and runs ``python -m pip``,
+    declares neither, and builds in this venv, where uv puts no pip. Without
+    them ``uv sync --group parity`` fails on a fresh checkout. CI does not show
+    it: golden-verify.yml puts pip in the venv itself."""
+    parity = tomllib.loads(_PYPROJECT.read_text())["dependency-groups"]["parity"]
+    assert {"pip", "setuptools"} <= set(parity)

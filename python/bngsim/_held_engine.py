@@ -496,6 +496,9 @@ class HeldEngine:
             for ei, meta in enumerate(self._tables.event_meta)
             if meta.clocks
         }
+        # Whether where a run ends can tell one that goes on from it anything (:meth:`_as_left`):
+        # a side a slot was left on, or a clock that stands off an event's crossing.
+        self._legs_matter = bool(self._sides_left or self._clock_events)
 
     # ── The plan ──────────────────────────────────────────────────────────────
 
@@ -1151,18 +1154,23 @@ class HeldEngine:
 
         The three models hold one list of parameters in one order (the held
         copy's slots after it), so each is read whole and compared by
-        position, and only the parameters that differ are written."""
+        position, and only the parameters that differ are written. Most runs
+        move none since the last, and the core says so first."""
         src = self.source._core
+        cores = (self.model._core, self.held._live)
+        self._fill_slots()
+        if all(core._holds_the_params_of(src) for core in cores):
+            return
         values = src.get_param_values()
         n = len(values)
         at_nan = np.isnan(values)
         nan = at_nan if at_nan.any() else None
         written = self._written(src.param_is_expression)
-        cores = (self.model._core, self.held._live)
         pinned = False
         before = None
-        for _ in range(self._passes):
-            self._fill_slots()
+        for again in range(self._passes):
+            if again:
+                self._fill_slots()
             now = [c.get_param_values()[:n] for c in cores]
             stale = np.zeros(n, dtype=bool)
             for v in now:
@@ -1330,7 +1338,7 @@ class HeldEngine:
         finally:
             opts.timeout_seconds = limit
             self._rows = None
-        if self.schedule.clocks or self._trigger_slots:
+        if self._legs_matter and (self.schedule.clocks or self._trigger_slots):
             self._note_leg_end()
         return result
 

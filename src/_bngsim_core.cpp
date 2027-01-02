@@ -3274,6 +3274,15 @@ PYBIND11_MODULE(_bngsim_core, m) {
             "expression again is derived again, from this model's own. Returns whether any "
             "pin moved.")
         .def(
+            "_holds_the_params_of",
+            [](const bngsim::NetworkModel &self, const bngsim::NetworkModel &src) {
+                return self.holds_the_params_of(src);
+            },
+            py::arg("src"),
+            "Whether each of src's parameters that is not internal has its value here, NaN "
+            "for NaN, and each derived one its pin: whether a carry of src's parameters into "
+            "this copy of it would write nothing.")
+        .def(
             "_set_branch_values",
             [](bngsim::NetworkModel &self, const std::vector<double> &values) {
                 self.set_branch_values(values);

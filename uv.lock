@@ -329,6 +329,8 @@ amici = [
 ]
 parity = [
     { name = "bionetgen" },
+    { name = "pip" },
+    { name = "setuptools" },
 ]
 pysb = [
     { name = "pysb" },
@@ -373,7 +375,11 @@ provides-extras = ["antimony", "pandas", "hdf5", "xarray", "bngl", "test", "jax"
 
 [package.metadata.requires-dev]
 amici = [{ name = "amici", git = "https://github.com/AMICI-dev/AMICI.git?subdirectory=python%2Fsdist&rev=7fb8c571ac9e4d5aafb85d5da08982ea7c5a19dc" }]
-parity = [{ name = "bionetgen", git = "https://github.com/RuleWorld/PyBioNetGen.git?rev=ccb23ee" }]
+parity = [
+    { name = "bionetgen", git = "https://github.com/RuleWorld/PyBioNetGen.git?rev=ccb23ee" },
+    { name = "pip" },
+    { name = "setuptools" },
+]
 pysb = [
     { name = "pysb", git = "https://github.com/pysb/pysb.git?rev=9fc6bcb118683ad851e0a4d5604abe646f77cae3" },
     { name = "python-dateutil", specifier = ">=2.8" },
@@ -2633,6 +2639,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/52/9d/b1379cdbd33a49d17d627bc24e2b63cca06a1c5343b38072d2889499e82e/pint-0.25.3.tar.gz", hash = "sha256:f8f5df6cf65314d74da1ade1bf96f8e3e4d0c41b51577ac53c49e7d44ca5acee", size = 255106, upload-time = "2026-03-19T21:57:08.72Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1b/dd/a9fe6a0a09512da23951c68bf36466aeecd89def3183dc095edbc807ddc5/pint-0.25.3-py3-none-any.whl", hash = "sha256:27eb25143bd5de9fcc4d5a4b484f16faf6b4615aa93ece6b3373a8c1a3c1b97d", size = 307488, upload-time = "2026-03-19T21:57:07.022Z" },
+]
+
+[[package]]
+name = "pip"
+version = "26.3.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a0/8b/08f444d34df3d628402a0ab6ba23de930808fe69f56f4a6cd25aecbf7609/pip-26.3.1.tar.gz", hash = "sha256:ee241985dd691cdaad474d27452e5014a546fb24b174c8b6419f8b77792c6a79", size = 1934584, upload-time = "2026-12-10T06:47:35.631Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-26.3.1-py3-none-any.whl", hash = "sha256:5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb", size = 1951159, upload-time = "2026-12-10T06:47:33.919Z" },
 ]
 
 [[package]]

@@ -158,6 +158,12 @@ class NetworkModel {
     // dropped stays dropped. Returns whether any pin moved.
     bool copy_param_pins_from(const NetworkModel &src);
 
+    // Whether this model, of the same parameters as `src` and maybe more after
+    // them, holds them as src does: the value of each that is not internal, and
+    // every pin. Then nothing of src's parameters is left to carry here, and
+    // copy_param_pins_from(src) moves no pin.
+    bool holds_the_params_of(const NetworkModel &src) const;
+
     double get_param(const std::string &name) const;
     std::vector<std::string> param_names() const;
 

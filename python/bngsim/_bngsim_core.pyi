@@ -847,6 +847,10 @@ class NetworkModel:
         """
         A copy whose named functions and derived parameters compute the given texts, with one internal parameter per name in branches, each 0 until set (issue #2051), and whose events by index have the given trigger texts (issue #2375).
         """
+    def _holds_the_params_of(self, src: NetworkModel) -> bool:
+        """
+        Whether each of src's parameters that is not internal has its value here, NaN for NaN, and each derived one its pin: whether a carry of src's parameters into this copy of it would write nothing.
+        """
     def _set_branch_values(self, values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         """
         Set the branch slots of a held copy, in their order.
