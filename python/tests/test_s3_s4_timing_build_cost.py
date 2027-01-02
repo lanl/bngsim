@@ -2,9 +2,10 @@
 
 ``Simulator(...)`` derives the analytic Jacobian and compiles the right-hand
 side. Both scripts timed the model's load and the first ``run()`` and nothing
-between them, so a report's cold cost left that time out: 0.55 s of 0.57 s on
-BIOMD0000000667. S3's export check also solved the model first, in the same
-codegen cache, so the compile it left out had been done already.
+between them, so a report's cold cost left that time out: about 0.5 s on
+BIOMD0000000667, whose first run takes 0.002 s. S3's export check also solved the
+model first, in the same codegen cache, so the compile it left out had been done
+already.
 
 The scripts' models are not in a checkout, so these run the two bngsim rows on a
 first-order decay, with a ``Simulator`` that takes a known time.

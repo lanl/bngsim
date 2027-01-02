@@ -122,8 +122,8 @@ def test_a_subset_of_observables(net):
 
 @pytest.mark.parametrize("kind", ["sse", "chi2", "nll"])
 def test_observable_is_read_as_observables(net, kind):
-    """``observable``, as the output selectors and ``sensitivity_blocks`` spell it,
-    names the same target (issue #1460)."""
+    """``observable``, as the output selectors spell it, names the same target
+    (issue #1460)."""
     r = _run(net)
     data = 1.1 * np.asarray(r.observables)[:, [2, 0]]
     fit = {
@@ -140,8 +140,8 @@ def test_observable_is_read_as_observables(net, kind):
 
 
 def test_a_known_gradient_does_not_search_the_block_for_nans(net, monkeypatch):
-    """The search took three times as long as the contraction, and no run writes
-    such a row (issue #1460). It is still made where the gradient is not finite:
+    """The search takes longer than the contraction, and no run writes such a row
+    (issue #1460). It is still made where the gradient is not finite:
     test_an_unknown_observable_row_the_loss_does_not_weight_is_left_out."""
     r = _run(net)
     data = 1.1 * np.asarray(r.observables)
@@ -194,6 +194,8 @@ def test_the_arguments_are_checked(net):
     data = np.asarray(r.observables)
     with pytest.raises(ValueError, match=r"target must be 'species' or 'observables'"):
         r.sse_gradient(data, target="obs")
+    with pytest.raises(ValueError, match=r"target must be 'species' or 'observables'"):
+        r.sse_gradient(data, target=["observables"])
     with pytest.raises(ValueError, match=r"species_indices selects species"):
         r.sse_gradient(data[:, [0]], target="observables", species_indices=[0])
     with pytest.raises(ValueError, match=r"observable_indices selects observables"):

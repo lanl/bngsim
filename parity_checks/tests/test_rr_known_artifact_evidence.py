@@ -18,8 +18,8 @@ default run:
   move to NO_GROUND_TRUTH (non-scoring). For 373, 682 and the split, neither
   engine agrees with itself at any tolerance it accepts (to rtol 1e-15, or 1e-13
   for the split), so no answer over the job's horizon can be checked, and a PASS
-  there checked nothing. 376's answer is known, but each engine reaches it only at
-  rtol 1e-15, and both refuse 1e-16 (#2249). Since #1339 bngsim refuses MODEL2310250001's run where the glucose
+  there checked nothing. 376's answer is known, but each engine comes near it only
+  at rtol 1e-15, and both refuse 1e-16 (#2249). Since #1339 bngsim refuses MODEL2310250001's run where the glucose
   total crosses 0, and its entry names that refusal (``refused_as``).
 
 Two more were added for #1632. BIOMD0000000627's KNOWN_ARTIFACT quoted RoadRunner
@@ -93,14 +93,15 @@ PULSES = {
 # The four NO_GROUND_TRUTH entries. On 373 and 682 each engine is run at the two
 # tightest tolerances it accepts on both: bngsim at rtol 1e-14 and 1e-15,
 # RoadRunner at 1e-13 and 1e-14 (it fails 682 at 1e-15, and both refuse 1e-16).
-# 376 converges at 1e-15 (the next test but one), so both engines are run at 1e-13
-# and 1e-14 there. ``self_em``: the least err/movement each engine's two runs differ
-# by; 376's measure 0.13 (bngsim) and 0.16 (RoadRunner). ``agree_rows``: the engines agree at the suite's
+# 376's runs at 1e-15 come near its solution (the next test but one), so both
+# engines are run at 1e-13 and 1e-14 there. ``self_em``: the least err/movement each
+# engine's two runs differ by. 376's measure 0.13 (bngsim) and 0.16 (RoadRunner), and
+# 0.055 with rtol a few percent off. ``agree_rows``: the engines agree at the suite's
 # tolerance over this many leading rows of the job's grid, where the trajectory is
 # still pinned (about two thirds of the most that pass, for margin).
 OSCILLATORS = {
     "BIOMD0000000373:ode": {"self_em": 0.5, "agree_rows": 12},
-    "BIOMD0000000376:ode": {"self_em": 0.05, "agree_rows": 8},
+    "BIOMD0000000376:ode": {"self_em": 0.02, "agree_rows": 8},
     "BIOMD0000000682:ode": {"self_em": 0.5, "agree_rows": 300},
 }
 OSC_TIGHT = {
@@ -322,7 +323,8 @@ def test_roadrunner_on_its_own_steps_over_the_pulses(key):
 def test_neither_engine_agrees_with_itself_at_the_tightest_tolerances(key, engine):
     """At the two tightest tolerances it accepts, an engine's two runs DIFF: the
     phase out to t_end is not pinned by any tolerance a double can hold. On 376, at
-    the two before its last, where it does converge (the next test but one)."""
+    the two before its last, where it comes near the solution (the next test but
+    one)."""
     run = _bngsim if engine == "bngsim" else _roadrunner
     tight = OSC_TIGHT["roadrunner" if key == LATE else engine]
     status, em = _compare(*(run(key, *tol) for tol in tight))
@@ -364,17 +366,20 @@ def _dop853(key: str, rtol: float):
     return grid, np.array(rows), list(model.species_names)
 
 
-def test_376s_solution_is_reached_only_at_the_last_tolerance():
-    """DOP853 at two tolerances gives one answer. Each engine passes against it at
-    rtol 1e-15, which is the last it accepts, and at the suite's tolerance is a
-    DIFF, so there the row compares two wrong runs. RoadRunner evaluates its own
-    right-hand side, so the answer is not bngsim's alone."""
+def test_376s_solution_is_neared_only_at_the_last_tolerance():
+    """DOP853 at two tolerances gives one answer. Each engine comes near it at rtol
+    1e-15, which is the last it accepts, and at the suite's tolerance is a DIFF, so
+    there the row compares two wrong runs. RoadRunner evaluates its own right-hand
+    side, so the answer is not bngsim's alone.
+
+    At 1e-15 the bound is not the verdict's 0.01: a few percent of rtol moves either
+    engine between 0.0007 and 0.0092, so another compiler could."""
     status, em = _compare(_dop853(LATE, 1e-13), _dop853(LATE, 2.5e-14))
     assert status == "pass" and em <= 3e-3, em  # measured 7.6e-4
     answer = _dop853(LATE, 2.5e-14)
     for run in (_bngsim, _roadrunner):  # measured 0.0011 and 0.0019
-        status, em = _compare(run(LATE, 1e-15, 1e-20), answer)
-        assert status == "pass", (run.__name__, em)
+        em = _compare(run(LATE, 1e-15, 1e-20), answer)[1]
+        assert em <= 0.03, (run.__name__, em)
         status, em = _compare(_suite(LATE, run), answer)
         assert status == "diff" and em >= 0.3, (run.__name__, em)
         with pytest.raises(Exception, match="CV_TOO_MUCH_ACC"):

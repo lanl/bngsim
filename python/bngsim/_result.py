@@ -2318,7 +2318,7 @@ class Result:
                 code="sens.not_computed",
                 remedies=[pass_argument("sensitivity_params")],
             )
-        kind = {"observables": "observable"}.get(target, target)
+        kind = "observable" if target == "observables" else target
         if kind == "species":
             if observable_indices is not None:
                 raise UsageError(

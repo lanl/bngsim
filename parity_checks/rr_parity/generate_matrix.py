@@ -103,7 +103,7 @@ NO_GROUND_TRUTH_APPLIED = re.compile(re.escape(NO_GROUND_TRUTH_LABEL) + r"( \([^
 
 def is_no_ground_truth(result: dict) -> bool:
     """A BAD_TEST that an authored NO_GROUND_TRUTH override applied to: both
-    engines ran, and neither agrees with itself over the horizon; or, for an
+    engines ran, and neither one's answer settles over the horizon; or, for an
     entry that names a refusal, bngsim refused the run with that code, where the
     model has no unique solution past a point inside it. Drawn as that, not as the default BAD_TEST
     reading of two engines that rejected the model. An entry that did not apply,
@@ -1835,9 +1835,9 @@ def generate_html(report_path: Path, output_path: Path) -> None:
                 bn_footnote += f'<div class="error-msg">{_escape(exception)}</div>'
         elif is_no_ground_truth(result):
             bn_footnote = (
-                '<div class="footnote">Both engines ran; neither agrees with itself as '
-                "the tolerance tightens, so there is no answer over this horizon to "
-                "check either against</div>"
+                '<div class="footnote">Both engines ran; neither one\'s answer settles '
+                "over this horizon at a tolerance this suite could use, so the "
+                "comparison checks nothing</div>"
             )
         elif is_invalid_reference(result):
             if _bngsim_raised(result):

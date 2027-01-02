@@ -72,10 +72,10 @@ sub-particle SSA artifact says nothing about the ODE run):
                     nightly lists that change from BAD_TEST without alerting on
                     it; the refusal itself is guarded by test_pole_crossing.py
                     and the entry's study.) BIOMD0000000376 is the one entry
-                    whose solution is known (#2249): each engine reaches it at
-                    rtol 1e-15, the last tolerance before both refuse, and has
-                    lost it at any tolerance the suite could hold the row to. Each
-                    entry MUST cite the convergence study that shows it, run from this repository by
+                    whose solution is known (#2249): each engine comes near it
+                    only at rtol 1e-15, the last tolerance before both refuse.
+                    Each entry MUST cite the convergence study that shows it, run
+                    from this repository by
                     ``parity_checks/tests/test_rr_known_artifact_evidence.py``.
 
   TOL_OVERRIDES   — a per-model integration tolerance (rtol/atol) applied
@@ -115,8 +115,9 @@ KNOWN_ARTIFACT: dict[str, dict] = {
     # BIOMD0000000879 and MODEL7908934508 survive, each now settled by RoadRunner
     # run so that it cannot step over a pulse (a fine output grid for 879, a
     # bounded step for MODEL7908934508). BIOMD0000000373, 376, 682 and MODEL2310250001
-    # moved to NO_GROUND_TRUTH on 2026-11-10: at the suite's tolerance neither
-    # engine follows the solution over their horizons, so their PASS checked nothing.
+    # moved to NO_GROUND_TRUTH on 2026-11-10: over their horizons, neither engine's
+    # run at a tolerance the suite could use is an answer, so their PASS checked
+    # nothing.
     # parity_checks/tests/test_rr_known_artifact_evidence.py runs all six.
     #
     # BIOMD0000000342:ode and MODEL2012040002:ode — RETIRED 2026-11-02 (GH #1288),
@@ -591,9 +592,9 @@ NO_ORACLE_ADJUDICATED: dict[str, dict] = {
 # No ground truth over the job's horizon -> a DIFF or PASS becomes BAD_TEST.
 # Keyed "model_id:method". `issue` is optional.
 # --------------------------------------------------------------------------- #
-# Both engines ran, and at no tolerance the suite could use does either one follow
-# the solution, so neither trajectory is an oracle: a PASS would claim bngsim was checked, and a
-# DIFF that it diverged from a valid reference. Mirrors the AMICI suite's
+# Both engines ran, and neither one's run settles at a tolerance the suite could
+# use, so neither trajectory is an oracle: a PASS would claim bngsim was checked,
+# and a DIFF that it diverged from a valid reference. Mirrors the AMICI suite's
 # NO_GROUND_TRUTH (amici_dispositions.py), including #1565's rule that a DIFF
 # whose metric is not finite keeps scoring. Each entry MUST cite a convergence
 # study that runs from this repository: parity_checks/tests/
@@ -622,16 +623,17 @@ NO_GROUND_TRUTH: dict[str, dict] = {
         "issue": None,
         "reason": (
             "Bertram2007 islet cell oscillations, 11 rate rules, over the SED-ML "
-            "figure's t_end = 6e5. The solution is known, but each engine reaches it "
+            "figure's t_end = 6e5. The solution is known, but each engine comes near it "
             "only at the last tolerance before it refuses. An explicit Runge-Kutta "
             "method (scipy's DOP853) gives one answer at rtol 1e-13 and 2.5e-14 "
-            "(err/movement 7.6e-4), and the engines' runs at 1e-15 (atol 1e-20) pass "
-            "against it (bngsim 0.0011, RoadRunner 0.0019; the limit is 0.01). Their "
-            "runs at 1e-13 and 1e-14 still DIFF from one another (bngsim 0.13, "
-            "RoadRunner 0.16), at 1e-14 they sit at the limit (0.0097 and 0.016 from "
-            "DOP853), and both refuse 1e-16. At the suite's tolerance each is off by "
-            "most of a range, so the row would compare two wrong runs; they agree with "
-            "one another up to t = 6.6e3. Measured for #2249 on bngsim 0.22.0 and "
+            "(err/movement 7.6e-4). Against it the engines' runs at 1e-15 (atol 1e-20) "
+            "pass, bngsim's at 0.0011 and RoadRunner's at 0.0019, but with no margin: a "
+            "few percent of rtol moves either to as much as 0.009, and the limit is "
+            "0.01. At 1e-14 they are at the limit (0.0097 and 0.016), their runs at "
+            "1e-13 and 1e-14 DIFF from one another (bngsim 0.13, RoadRunner 0.16), and "
+            "both refuse 1e-16. At the suite's tolerance each is off by most of a "
+            "range, so the row would compare two wrong runs; they agree with one "
+            "another up to t = 6.6e3. Measured for #2249 on bngsim 0.22.0 and "
             "RoadRunner 2.11.0. The earlier reason, that neither engine agreed with "
             "itself at any tolerance, held for bngsim 0.17. Formerly a KNOWN_ARTIFACT, "
             "'long-horizon oscillator phase drift'. "

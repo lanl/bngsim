@@ -46,8 +46,8 @@ authored overrides lead into BAD_TEST, each for a case the raised-vs-not
 taxonomy cannot see. INVALID_REFERENCE: a reference that *ran* and answered
 NaN. It self-stales the moment that stops being true, so it cannot pin a row
 there either (``overrides.py``, ``_apply_invalid_reference``). NO_GROUND_TRUTH:
-both engines ran, and neither agrees with itself as the tolerance tightens, so
-the comparison checks nothing; a non-finite DIFF keeps scoring
+both engines ran, and neither one's answer settles at a tolerance the suite could
+use, so the comparison checks nothing; a non-finite DIFF keeps scoring
 (``_apply_no_ground_truth``). Where the model has no unique solution past a
 point inside the horizon, an entry may name the code bngsim refuses the run
 with (``refused_as``): it then disposes of that refusal alone, which checks
@@ -207,8 +207,8 @@ def _apply_no_ground_truth(
 ) -> tuple[Outcome, str, bool]:
     """Resolve a NO_GROUND_TRUTH entry against one job's natural result.
 
-    Returns ``(outcome, comment, applied)``. Both engines ran and no tolerance
-    makes either agree with itself over the horizon, so neither is an oracle: a
+    Returns ``(outcome, comment, applied)``. Both engines ran and neither one's
+    answer settles at a tolerance the suite could use, so neither is an oracle: a
     ``DIFF`` or a ``PASS`` becomes ``BAD_TEST`` (non-scoring), with the reason and
     the natural verdict in the comment.
 
@@ -1196,8 +1196,8 @@ def main() -> int:
             )
             n_stale_invalid_ref += int(stale)
             n_invalid_ref += int(not stale)
-        # No ground truth: both engines ran, and neither agrees with itself as the
-        # tolerance tightens, so a DIFF or PASS here checked nothing -> BAD_TEST;
+        # No ground truth: both engines ran, and neither one's answer settles at a
+        # tolerance the suite could use, so a DIFF or PASS here checked nothing -> BAD_TEST;
         # for an entry that names a refusal (refused_as), only that refusal. A
         # non-finite DIFF and any other uncompared row are left as they are (see
         # _apply_no_ground_truth); so is an archive-refused row, like the two above.

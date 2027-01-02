@@ -26,7 +26,8 @@ name: golden-verify
 # downloads the Actions cache covers (issue #1612, accepted). Its setup.py fetches
 # BioNetGen's Linux, macOS and Windows archives each time it runs, and has no way to
 # take a local copy. uv keeps the built wheel, so this happens only when setup-uv's
-# cache misses: after a change to uv.lock, or to the format of setup-uv's key. If
+# cache misses: after a change to uv.lock, to the runner's Ubuntu or Python version,
+# or to the format of setup-uv's key, and when GitHub has dropped the cache. If
 # "Provision bngsim, then the parity group" fails to download a
 # github.com/RuleWorld/bionetgen release, GitHub's release downloads are down: rerun
 # the job once they are back.

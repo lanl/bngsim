@@ -829,7 +829,10 @@ def _write(results, args, want_engines):
             "engines_present": engines_present,
             "metric": {
                 "cold": "build_sec + integrate_cold_sec (= cold_total_sec)",
-                "bngsim_build": "load_sec + simulator_sec (load_sec alone before issue #1812)",
+                "bngsim_build": (
+                    "load_sec + simulator_sec; a row with no simulator_sec was timed "
+                    "before issue #1812 was fixed, and counts load_sec alone"
+                ),
                 "warm": "integrate_warm_median_sec (= warm_sec)",
                 "warm_reps": {"max": rc.WARM_REPS, "budget_sec": rc.WARM_BUDGET_SEC},
             },
