@@ -55,9 +55,6 @@ the construct, rather than simulate a different system. The main cases:
 - **Sensitivities** a model's math does not allow, refused with a
   `SensitivityUnsupportedError` that names the construct. See the
   [error codes](../reference/error-codes.md).
-- **`method="rm"` (RuleMonkey, also called `"nf_exact"`)** cannot change a
-  parameter once its session has started. A protocol that changes one between
-  two network-free steps raises a `ParameterError`. `method="nf"` (NFsim) can.
 
 ## Departures on purpose
 
@@ -91,7 +88,7 @@ analysis of the same model, on the engine versions it names:
 | ode-sbml | brain_energy_metabolism_winter2017 (BIOMD0000000627) | libRoadRunner | **The reference is wrong.** Blood flow rises on a ramp centred at t = 199, a second before the stimulus turns on. libRoadRunner steps over the ramp. With its step bounded at 0.05 and at 0.01, it agrees with itself, and with BNGsim to about 4e-7 ([#482](https://github.com/lanl/bngsim/issues/482), whose first comment has the triage). |
 | ode-sbml | brain_energy_metabolism_winter2017 | COPASI | **The reference is wrong.** COPASI steps over the same ramp and never applies the stimulus, which is on from t = 200 to t = 240. A one-species model with the same window reproduces it. With its step bounded, COPASI agrees with BNGsim ([#1563](https://github.com/lanl/bngsim/issues/1563)). |
 | ode-sbml | insulin_signalling_oxidative_stress_smith2013 | AMICI | **Cause not established.** AMICI's result is far from BNGsim's (by about 5e219 of a species' peak), while BNGsim agrees with run_network and libRoadRunner on this model. |
-| nf-xml-signaling | tcr_signaling_chylek2014 and erbb_receptor_signaling_creamer2012, the `nf_exact` setting | none (outcome `EXCEPTION`: BNGsim's own run raised) | **A refusal.** Each protocol changes a parameter between network-free steps, which RuleMonkey refuses (above). |
+| nf-xml-signaling | tcr_signaling_chylek2014 and erbb_receptor_signaling_creamer2012, the `nf_exact` setting | none (outcome `EXCEPTION`: BNGsim's own run raised) | **A refusal, lifted since.** Each protocol changes a parameter between network-free steps. A `RuleMonkeySession` refused that in 0.17.2. Since 0.20.0 it takes the change. |
 | sens-net | cstar_trka_ngf_rukhlenko2022 and cstar_trkb_bdnf_rukhlenko2022 | none (outcome `UNSUPPORTED`) | **A refusal.** BNGsim will not carry forward sensitivities across the species reset that starts the protocol's second phase. |
 | nf-xml-aggregation, nf-xml-signaling | 10 `DIFF` jobs on 6 models: tlbr_solution_macken1982, blbr_cooperativity_posner2004, egfr_oligomerization_mitra2019, p53_nhej_dolan2015, car_cd3zeta_phosphorylation_rohrs2018, and erbb_receptor_signaling_creamer2012 (its `nf_reject` setting) | NFsim, RuleMonkey | **Not assessed yet.** The suites' harness and verdicts changed after these snapshots were taken. The rows will be judged again when the suites are next run. |
 
