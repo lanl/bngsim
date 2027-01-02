@@ -30,9 +30,9 @@ namespace bngsim {
 // engine's numbers to the bit. Settings are the caller's; counters are CVODES' own, banked
 // across restarts by reinit_cvode and read by record_solver_stats.
 //
-// CVODES' time starts at 0 at each restart (SolverClock, issue #1836). In here `t` is a time of
-// the run, and `u` one of CVODES': every step, root and stop is told on CVODES' clock, and the
-// loop is told the run's time there.
+// CVODES' time starts at 0 at each restart (SolverClock, issue #1836), and at the run's start. In
+// here `t` is a time of the run, and `u` one of CVODES': every step, root and stop is told on
+// CVODES' clock, and the loop is told the run's time there.
 //
 // With no roots, each stretch is CVODES' own CV_NORMAL. With roots (issue #2055), CVODES is
 // stepped one step at a time, and each step is screened (HeldStepScreen) before the run
@@ -270,6 +270,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     [[noreturn]] void fail(int flag);
     // CVODES restarted where it stands at `u`, at time `t` of the run, and its clock with it.
     void reinit(double t, double u);
+    void count_from_the_start(double t0);
     void begin_at(double t, double u);
     void restart_at(double t, double u, const double *x, const double *s);
     bool reached_where_it_stands();

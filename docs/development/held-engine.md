@@ -656,8 +656,9 @@ made it worse.
 
 So each restart of a held run starts CVODES' time at 0 again. `SolverClock`
 (`src/solver_clock.hpp`) says which time of the run a time of the solver's stands for.
-The code calls the run's times `t` and the solver's `u`. The two are the same until the
-first restart, so a run with none takes the steps it took before.
+The code calls the run's times `t` and the solver's `u`. A run that starts at another
+time than 0 counts from 0 at its start too (`count_from_the_start`, #1929). The two are
+the same until the first restart only in a run from 0, and in one that is left out there.
 
 - The run's time at `u` is the last double at or before it, and `own(T)` is the first
   `u` that is not before T. Both are worked out from the exact sum. So a condition on
@@ -692,8 +693,12 @@ first restart, so a run with none takes the steps it took before.
   either, and 2^40 like it would not reach the run's end. After 10,000 in a row the run
   is refused.
 
-The clock helps only from the first restart on. A run that *starts* far from 0 takes its
-first steps on the run's time, and the checks on such a start are as they were
+A run whose rates read the time takes its first steps on the run's time where the doubles
+there are farther apart than `kTimeIsFine` (= 0.01) of `rtol` times the run's length. From
+0 those steps would be right, and the rates still wrong: a rate that follows the time gets
+it in steps, which at `t = 1e12` is 5,000 times the tolerance of a run of 5 at
+`rtol=1e-8`. On the run's time it takes steps that do not move the clock, and warns of
+them (`RoundoffStepWarning`). The checks on a start far from 0 are as they were
 (`_refuse_so_far_out`, `refuse_a_start_too_far`).
 
 The loop stops on every instant and pulse stop it reaches. The run's

@@ -723,6 +723,12 @@ and the sensitivities after a late switch are then as accurate as after an early
 With a switch 2.5 before the end of a run over `2^46` (7e13) time units, both are good
 to about `rtol`.
 
+It counts from the start of the run in the same way, where a run does not start at 0. A
+stiff model's first steps can be 1e-17 long, and from `t = 42` the doubles are 7e-15
+apart. A run whose rate laws read `time()` is left out where the doubles are coarse for
+it: farther apart than a hundredth of `rtol` times the length of the run. Its rate laws
+then see the time in steps, and it warns as below.
+
 Two limits remain, and neither comes from the solver:
 
 - A switch time is a double. Near `t = 1e15` the doubles are 0.125 apart, so a switch
@@ -754,15 +760,22 @@ at most 0.0625. ...
 `result.notices` the warning, under the code `solver.roundoff_steps`. A run
 that fails keeps it on its error's `notices`.
 
-A run can take such steps and be right at its rows. After a stop, an event or a
-fast transient, CVODE can take steps that short and be past them before the
-next row: `A -> 0` at `k = 1e9` from `t = 1e6` takes dozens as A falls, in its
-first 1e-7, and with rows 0.1 apart every row is right, A being 0 by the first.
-With rows inside that 1e-7 they are not. The warning cannot tell the two apart.
-`result.check()` runs the model again at a tenth of the tolerance and says
-whether the answer moved, which it does for the decay from `1e15` and not for
-the decay at `k = 1e9` on rows 0.1 apart. Tighter tolerances take smaller steps
-and make it worse.
+Few runs take such a step, since the solver counts its time from the start of the run
+and from each switch or event (above). Those that can are:
+
+- a run whose rate laws read `time()` and that starts where the doubles are coarse for
+  it, as a decay whose rate reads `time()` from `1e15` does;
+- a run that turns stiff late, with no switch or event there to count from;
+- a run with `switches="live"`.
+
+Such a run can still be right at its rows, where the short steps are over before the
+next row. `result.check()` runs the model again at a tenth of the tolerance and says
+whether the answer moved. Tighter tolerances take smaller steps and make it worse.
+
+A build against a system SUNDIALS cannot count these steps: its
+`n_roundoff_steps` is always 0, and `bngsim.capabilities()["features"]["roundoff_steps"]`
+is `False`. `steady_state()` does not count them either. It looks for a state at rest,
+and where that is does not depend on the time it is reached at.
 
 ## When a solve fails on a rate law's domain
 
