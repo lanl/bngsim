@@ -162,6 +162,24 @@ def test_only_what_no_rate_reads_is_left_to_the_rows(tmp_path):
     assert {slot.slot for slot in plan.roots[0].slots}.isdisjoint({plan.at_rows[0].slot})
 
 
+def test_a_sum_of_amounts_that_dies_out_is_watched():
+    """Contract D8: a run does not read it as written, which divides one rounding error by
+    another once both are gone. One amount alone is read at the rows."""
+    decay = "species S, I; S = 5; I = 1; S -> ; S; I -> ; I; "
+    of_the_sum = _plan(_antimony(decay + "f := piecewise(S/(S+I), S+I > 0, 0)"))
+    of_one = _plan(_antimony(decay + "f := piecewise(I/S, S > 0, 0)"))
+    assert len(of_the_sum.roots) == 1 and not of_the_sum.at_rows
+    assert not of_one.roots and len(of_one.at_rows) == 1
+
+
+def test_a_condition_left_to_the_rows_is_not_named_for_a_rate_that_fails(tmp_path):
+    """Between two rows its slot is the last row's. ``ln(X - th)`` past th is then no reason that
+    a rate is not finite (``HeldPlan.refusals``)."""
+    model = _net(tmp_path, ["f() if(Xo>th,ln(Xo-th),0)"])
+    assert _plan(model, columns=["k"]).refusals
+    assert _plan(model).at_rows and not _plan(model).refusals
+
+
 def test_a_surface_a_rate_reads_too_is_watched(tmp_path):
     plan = _plan(_net(tmp_path, ["r() if(Xo>th,1,2)", "f() if(Xo<=th,1,0)"], rate="r"))
     assert len(plan.roots) == 1 and not plan.at_rows

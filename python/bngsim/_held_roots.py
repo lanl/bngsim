@@ -934,9 +934,8 @@ def _plain_tables(
     if not any(left):
         return None
     read_at_rows = {k: p for k, p in probes.items() if not p[0]}
-    jumps = any(in_rhs for in_rhs, _ in probes.values())
     stay = [s for s, leave in zip(surfaces, left, strict=True) if not leave]
-    if any(s.reads_state and (s.has_jump or jumps) for s in stay):
+    if any(s.reads_state and s.has_jump for s in stay):
         return None
     for surface, leave in zip(surfaces, left, strict=True):
         for rs in surface.slots if leave else ():
