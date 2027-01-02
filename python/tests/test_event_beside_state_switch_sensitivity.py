@@ -76,9 +76,22 @@ def test_an_event_on_a_switch_threshold_fires_or_is_refused(k):
 
 
 def test_the_same_threshold_written_twice_is_refused_not_skipped():
-    """k = 0, the natural spelling. The message names the switch and the event."""
-    with pytest.raises(SimulationError, match="Crossing there: event 'E'"):
-        _final(RISE.format(thr2=2.0), ["a", "thr1", "kb"], times=(0.0, 4.0, 8.0))
+    """k = 0, the natural spelling. The message names the switch and the event.
+    Which of the tolerances are refused is the steps' doing (about a third of them,
+    before issue #2484 and since); the others have to be right."""
+    refused = 0
+    for tol in np.geomspace(1e-11, 1e-8, 25):
+        model = bngsim.Model.from_antimony_string(RISE.format(thr2=2.0))
+        sim = bngsim.Simulator(model, method="ode", sensitivity_params=["a", "thr1", "kb"])
+        try:
+            run = sim.run(sample_times=[0.0, 4.0, 8.0], rtol=tol, atol=tol / 100)
+        except SimulationError as e:
+            assert "Crossing there: event 'E'" in str(e), str(e)
+            refused += 1
+            continue
+        s = np.asarray(run.sensitivities)[-1, list(run.species_names).index("B")]
+        np.testing.assert_allclose(s, [np.log(5.0) / 0.25, 0.0, 0.0], rtol=1e-5, atol=1e-6)
+    assert refused > 0
 
 
 # C is fed through a smooth gate on a clock species T, about 1e-17 at the switch
