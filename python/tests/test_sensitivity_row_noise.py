@@ -13,7 +13,7 @@ came back with it when it grew:
   fall to 1e-10 between bursts beside an osteoblast entry of 1e2, had a tolerance
   as large as themselves there, and came back 1.3e-3 off.
 
-The absolute tolerance is now ``atol_i/max(|p|, 1)``, or 3% of
+The absolute tolerance is now ``atol_i/max(|p|, 1)``, or a hundredth of
 ``rtol·|y_i(t)|/|p|`` where that is larger (``|p|`` being 1 for a parameter at 0). It
 follows the species down and up again. The second part is also what keeps it over the
 rounding of a row: the terms a row is summed from are those of the species' own rate,

@@ -2,7 +2,7 @@
 
 bngsim states a sensitivity's absolute tolerance as ``atolS[iS][i] =
 atol_i/max(pbar[iS], 1)`` with ``pbar[iS] = |p_iS|``, so that ``p·dy/dp`` is held
-as ``y`` is, and no finer than 3% of ``rtol·|y_i(t)|/|p_iS|``, which
+as ``y`` is, and no finer than a hundredth of ``rtol·|y_i(t)|/|p_iS|``, which
 follows the species. AMICI states a flat ``atol`` for every (row, column) and hands CVODES
 a ``NULL`` pbar (``amici/src/solver.cpp`` 652 and 243). So on a model with a
 parameter over 1, the two engines are not asking their sensitivity error tests

@@ -1799,7 +1799,7 @@ int RunErrorWeights::at(N_Vector y, N_Vector ewt) {
 // ε·|y_i|/|p|, whatever its size. Asked for less than that CVODES cuts its step
 // without end, and what a term is that large from does not show in its value:
 // V' = (a·X − g·V)/C with C = 6.75e-6 had dV/dC held to 1e-12 where V/C rounds to
-// 2.5e-9 (BIOMD0000000232 took 922,144 steps at rtol 1e-9, and takes about 550).
+// 2.5e-9 (BIOMD0000000232 took 922,144 steps at rtol 1e-9, and takes about 580).
 // Holding p·s_i to a part of y_i's own relative tolerance is over that rounding
 // wherever rtol is, needs nothing read but the state, and loses nothing in a
 // trough, since it falls with the species: y_i(0), which GH #214 had here, does
@@ -1808,12 +1808,12 @@ int RunErrorWeights::at(N_Vector y, N_Vector ewt) {
 // An initial-value column has no ∂f/∂p for that rounding to come in by, and has
 // no such part.
 //
-// Measured on the 1,135 columns of 60 corpus models whose p·s is 1e-6 to 1e-4 of y,
-// at rtol 1e-6, 1e-8 and 1e-9: 0.03 is as accurate as 0.01, and at 0.1 more of them
-// are 10% off. At 0.01 the simultaneous corrector fails on the rate constant of
-// BIOMD0000000571's fast equilibria at 3 of 9 tolerances near the defaults, at 0.03
-// at none.
-static constexpr double kSensStateShare = 0.03;
+// Measured on the 17,834 columns of 130 corpus models at rtol 1e-6, 1e-8 and 1e-9:
+// at 0.03, 59 columns are ten times further off at 1e-6 than they were before issue
+// #2484, in seven models, and at 0.01, 31, all but one of them in one model. At 0.003
+// as many models are off as at 0.01, and BIOMD0000000013 takes 1.8 times the steps
+// at 1e-9.
+static constexpr double kSensStateShare = 0.01;
 
 // The sensitivity tolerances for the step from y: each the larger of its floor
 // and its share of y. CVODES sets the columns' weights from them next.

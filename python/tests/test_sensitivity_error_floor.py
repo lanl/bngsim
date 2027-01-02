@@ -12,7 +12,7 @@ a difference of huge fluxes, and a species at 1e18 is covered many times over by
 ``rtol·|x|``. ``test_scalar_solve_is_fast_and_exact`` pins that asymmetry.
 
 The terms are those of the species' own rate, over p, so what covers the species covers
-them: ``p·∂y_i/∂p`` is held no finer than 3% of ``rtol·|y_i|`` (issue #2484).
+them: ``p·∂y_i/∂p`` is held no finer than a hundredth of ``rtol·|y_i|`` (issue #2484).
 An estimate of the roundoff itself, from Σ|term| of the sum, stood here before that.
 
 **What the fix may not do.** The sensitivities that *are* resolvable were correct on
@@ -102,7 +102,7 @@ def test_sensitivity_solve_does_not_micro_step(sens_run):
     model is small enough that the run still returns — it just spent ~900x the
     steps of its own scalar solve to do it.
 
-    It takes 287 steps now, from 183,219. ``∂f/∂p`` here is ``c1·S − c2·X``, two
+    It takes 300 steps now, from 183,219. ``∂f/∂p`` here is ``c1·S − c2·X``, two
     2e18-scale terms whose difference says nothing about what cancelled to produce
     it, and both are of the size of X, which the run holds to ``rtol·X``.
     """
@@ -141,8 +141,8 @@ def test_sensitivities_are_accurate_where_resolvable(sens_run):
 
     The last of those points is the exception since issue #2484: at t = 20 a
     change of p moves X = 2e18 by 4e-8 of itself per unit, and the run holds X to
-    rtol 1e-8. ``p·dX/dp`` is held no finer than 3% of that, and is 5e-3 of
-    itself off there, 6e-10 of its peak.
+    rtol 1e-8. ``p·dX/dp`` is held no finer than a hundredth of that, and is 2e-3 of
+    itself off there, 2e-10 of its peak.
     """
     t = np.asarray(sens_run.time)
     s = np.asarray(sens_run.sensitivities)[:, 1, 0]
@@ -150,7 +150,7 @@ def test_sensitivities_are_accurate_where_resolvable(sens_run):
     live = np.abs(exact) > 1e-8 * np.abs(exact).max()
     assert live.sum() >= 3
     off = np.abs(s[live] - exact[live])
-    of_x = 0.03 * 1e-8 * _exact_state(t[live]) / P0
+    of_x = 0.01 * 1e-8 * _exact_state(t[live]) / P0
     over = off / np.maximum(1e-4 * np.abs(exact[live]), 2 * of_x)
     assert over.max() < 1, f"analytic dX/dp off the closed form, {over.max():.2e} of the bound"
 
