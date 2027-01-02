@@ -941,6 +941,8 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted() {
             return AdvanceResult{};
         go_on_from_the_end_of_the_step();
     }
+    if (std::exchange(look_at_end_, false) && stepped_)
+        look_(time_of(u_internal_), x_internal_.data());
     set_stop();
     int standing_still = 0;
     while (true) {
@@ -962,6 +964,7 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted() {
             go_on_from_the_end_of_the_step();
             set_stop();
         } else if (step.end >= target().u || step.at_stop) {
+            look_at_end_ = look_ && !step.at_stop && step.end > target().u;
             return row_at_target();
         } else if (stops_by(step.end)) {
             return stopped();
@@ -969,6 +972,8 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted() {
             t_now_ = time_of(step.end);
             u_now_ = step.end;
             return AdvanceResult{AdvanceOutcome::Step, {}, 0.0};
+        } else if (look_) {
+            look_(time_of(step.end), x_internal_.data());
         }
     }
 }

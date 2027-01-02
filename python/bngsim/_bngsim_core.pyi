@@ -6,7 +6,7 @@ import collections.abc
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['COUNTS_ROUNDOFF_STEPS', 'CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldComparison', 'HeldDependent', 'HeldEventMeta', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'HeldTimer', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SensitivitySeedEnd', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
+__all__: list[str] = ['COUNTS_ROUNDOFF_STEPS', 'CvodeSimulator', 'HAS_KLU', 'HAS_LAPACK_DENSE', 'HAS_MIR', 'HAS_NFSIM', 'HAS_RULEMONKEY', 'HeldClocks', 'HeldComparison', 'HeldDependent', 'HeldEventMeta', 'HeldEventRead', 'HeldEventRoot', 'HeldEventStop', 'HeldFlip', 'HeldHolds', 'HeldInstant', 'HeldParamPartial', 'HeldPartial', 'HeldPlan', 'HeldRefusal', 'HeldRescheduleResult', 'HeldRoot', 'HeldRootSlot', 'HeldSurfaceKind', 'HeldTimer', 'ModelBuilder', 'NetworkModel', 'NfsimSimulator', 'ResultCore', 'RuleMonkeySimulator', 'SensitivitySeedEnd', 'SolverOptions', 'SolverStats', 'SsaDiagnostics', 'SsaSimulator', 'SteadyStateOptions', 'SteadyStateResultCore', 'TimeSpec', 'bench_ssa_propensity_jit', 'emit_ssa_propensity_source_structure', 'find_steady_state', 'net_file_structure', 'net_function_tables', 'net_refuse_parameters_that_read_state', 'reserved_names', 'ssa_propensity_plan']
 class CvodeSimulator:
     def __init__(self, model: NetworkModel) -> None:
         """
@@ -138,6 +138,43 @@ class HeldEventMeta:
         ...
     @moved_triggers.setter
     def moved_triggers(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+class HeldEventRead:
+    gt_expr: str
+    has_fixed_rest: bool
+    is_read_again: bool
+    residual_expr: str
+    def __init__(self) -> None:
+        ...
+    @property
+    def events(self) -> list[int]:
+        ...
+    @events.setter
+    def events(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def gates(self) -> list[str]:
+        ...
+    @gates.setter
+    def gates(self, arg0: collections.abc.Sequence[str]) -> None:
+        ...
+    @property
+    def gx(self) -> list[HeldPartial]:
+        ...
+    @gx.setter
+    def gx(self, arg0: collections.abc.Sequence[HeldPartial]) -> None:
+        ...
+    @property
+    def root(self) -> int:
+        ...
+    @root.setter
+    def root(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def triggers(self) -> list[int]:
+        ...
+    @triggers.setter
+    def triggers(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         ...
 class HeldEventRoot:
     gp_complete: bool
@@ -390,6 +427,12 @@ class HeldPlan:
         ...
     @event_meta.setter
     def event_meta(self, arg0: collections.abc.Sequence[HeldEventMeta]) -> None:
+        ...
+    @property
+    def event_reads(self) -> list[HeldEventRead]:
+        ...
+    @event_reads.setter
+    def event_reads(self, arg0: collections.abc.Sequence[HeldEventRead]) -> None:
         ...
     @property
     def event_roots(self) -> list[HeldEventRoot]:

@@ -4383,6 +4383,17 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("moved_triggers", &bngsim::HeldEventMeta::moved_triggers)
         .def_readwrite("holds_on_threshold", &bngsim::HeldEventMeta::holds_on_threshold)
         .def_readwrite("gives_back", &bngsim::HeldEventMeta::gives_back);
+    py::class_<bngsim::HeldEventRead>(m, "HeldEventRead")
+        .def(py::init<>())
+        .def_readwrite("residual_expr", &bngsim::HeldEventRead::residual_expr)
+        .def_readwrite("gt_expr", &bngsim::HeldEventRead::gt_expr)
+        .def_readwrite("gx", &bngsim::HeldEventRead::gx)
+        .def_readwrite("root", &bngsim::HeldEventRead::root)
+        .def_readwrite("events", &bngsim::HeldEventRead::events)
+        .def_readwrite("triggers", &bngsim::HeldEventRead::triggers)
+        .def_readwrite("gates", &bngsim::HeldEventRead::gates)
+        .def_readwrite("is_read_again", &bngsim::HeldEventRead::is_read_again)
+        .def_readwrite("has_fixed_rest", &bngsim::HeldEventRead::has_fixed_rest);
     py::class_<bngsim::HeldTimer>(m, "HeldTimer")
         .def(py::init([](int event_idx, std::string trigger, std::vector<std::string> times,
                          std::vector<bool> strict) {
@@ -4428,6 +4439,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("flow_scales", &bngsim::HeldPlan::flow_scales)
         .def_readwrite("event_roots", &bngsim::HeldPlan::event_roots)
         .def_readwrite("event_meta", &bngsim::HeldPlan::event_meta)
+        .def_readwrite("event_reads", &bngsim::HeldPlan::event_reads)
         .def_readwrite("timers", &bngsim::HeldPlan::timers)
         .def_readwrite("check_timers", &bngsim::HeldPlan::check_timers)
         .def_readwrite("elapsed", &bngsim::HeldPlan::elapsed);

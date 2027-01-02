@@ -4,7 +4,9 @@
 
 #include "held_slides.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,8 @@ CvodeSimulator::Impl::HeldEventRuntime::HeldEventRuntime(Impl &impl, const HeldS
 
 void CvodeSimulator::Impl::HeldEventRuntime::attach_roots(HeldRootRuntime *roots) {
     run_.roots.runtime = roots;
+    run_.resting.attach(roots,
+                        [this](const std::string &text) { return impl_.compile_held_expr(text); });
     if (roots != nullptr) {
         roots->event_dormant = &run_.repeats.those_asleep();
         roots->sides = &run_.sides;
@@ -52,10 +56,13 @@ bool CvodeSimulator::Impl::HeldEventRuntime::init_at_start(double t0, const doub
                                                            std::vector<int> &t0_firing) {
     const NetworkModel::EventCarry *carry = impl_.model.event_carry_for(t0, run_.model.n_events);
     const HeldClocksCarried &clocks = impl_.held_clocks_carried;
+    run_.resting.begin(t0, x);
     if (carry != nullptr && carry->t == clocks.t) {
         run_.solver.before = clocks.steps;
         run_.triggers.carry_on(clocks.rate_at_crossing, clocks.state);
         run_.repeats.carry_on(clocks.largest, clocks.off, clocks.state, x);
+        if (std::equal(clocks.state.begin(), clocks.state.end(), x))
+            run_.resting.take_over(clocks.arrived, clocks.fell, t0, x);
     }
     if (carry != nullptr)
         for (const auto &ce : carry->pending)
@@ -79,6 +86,7 @@ void CvodeSimulator::Impl::HeldEventRuntime::finish_at_start(double t0, const do
         run_.pending.drop_lapsed(run_.model, run_.triggers);
     }
     run_.triggers.hold_those_on_a_threshold(t0, x);
+    run_.resting.have_read(t0, x);
 }
 
 void CvodeSimulator::Impl::HeldEventRuntime::on_advance(double t_now, const double *x,
@@ -87,8 +95,21 @@ void CvodeSimulator::Impl::HeldEventRuntime::on_advance(double t_now, const doub
         run_.roots.runtime->slides->triggers().go_on_to(t_now, x);
     if (run_.triggers.leave_touches(t_now))
         run_.pending.drop_lapsed(run_.model, run_.triggers);
+    if (at_output)
+        look(t_now, x);
+    else
+        run_.resting.come_to_instant(t_now, x, [this](int ei) { return now_of(ei); });
     if (at_output && run_.repeats.wake(x))
         sync_event_roots();
+}
+
+void CvodeSimulator::Impl::HeldEventRuntime::look(double t, const double *x) {
+    run_.resting.look(t, x, [this](int ei) { return now_of(ei); });
+}
+
+held::EventNow CvodeSimulator::Impl::HeldEventRuntime::now_of(int ei) const {
+    return {!run_.triggers.scheduled(ei) && !run_.repeats.asleep(ei), run_.triggers.holds(ei),
+            !run_.model.event(ei).persistent && run_.pending.has(ei)};
 }
 
 void CvodeSimulator::Impl::HeldEventRuntime::publish_carry(double final_t) {
@@ -106,9 +127,14 @@ void CvodeSimulator::Impl::HeldEventRuntime::publish_carry(double final_t) {
     impl_.model.publish_event_carry(std::move(carry), continued);
     std::vector<double> state(static_cast<std::size_t>(run_.model.ns));
     impl_.model.get_state_into(state.data());
-    impl_.held_clocks_carried = {
-        final_t,          run_.solver.taken(),    run_.triggers.rates_at_crossing(),
-        std::move(state), run_.repeats.largest(), run_.repeats.off()};
+    impl_.held_clocks_carried = {final_t,
+                                 run_.solver.taken(),
+                                 run_.triggers.rates_at_crossing(),
+                                 std::move(state),
+                                 run_.repeats.largest(),
+                                 run_.repeats.off(),
+                                 run_.resting.arrived(),
+                                 run_.resting.fell()};
 }
 
 } // namespace bngsim

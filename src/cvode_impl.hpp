@@ -1631,6 +1631,9 @@ struct CvodeSimulator::Impl {
         // Of its guard on events that turn their own triggers false (held_repeat_guard.hpp).
         std::vector<std::pair<int, double>> largest;
         std::vector<std::pair<double, std::vector<std::pair<int, double>>>> off;
+        // Of the switches its events read at rest (held_resting_reads.hpp).
+        std::vector<std::pair<char, int>> arrived;
+        std::vector<int> fell;
     } held_clocks_carried;
     // bngsim's own Jacobian quotients' f calls this run (CvodeUserData::
     // jac_rhs_evals points here), reset with closed_segments (issue #1333).

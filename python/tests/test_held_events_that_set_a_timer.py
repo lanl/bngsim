@@ -865,7 +865,8 @@ def test_a_guard_that_changes_nothing_leaves_the_sensitivities(rate, guard):
 )
 def test_a_guard_whose_fire_is_in_the_result_is_refused(guard):
     """Whether V crosses 0 is up to the solver's steps, and here the result depends on it: where
-    the event fires, k's column is refused, not answered as if it did not depend on k."""
+    the event fires, the run is refused, and not answered as if V had crossed 0 by itself. Where
+    it is not, k's column is, and not answered as if it did not depend on k."""
     refused = 0
     for i in range(RESTS):
         k = 1.3 * (1 + i / 40)
@@ -873,6 +874,9 @@ def test_a_guard_whose_fire_is_in_the_result_is_refused(guard):
             out = _guarded(guard, "saturating", k, 1e-6, timer=3)
         except bngsim.SensitivityRefusedForParametersError as refusal:
             assert "k" in str(refusal)
+            refused += 1
+        except bngsim.SimulationError as refusal:
+            assert "set by rounding, not by the model" in str(refusal)
             refused += 1
         else:
             if "T = 0" not in guard:

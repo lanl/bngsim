@@ -44,6 +44,11 @@ void PendingEvents::drop_of(int ei) {
                all_.end());
 }
 
+bool PendingEvents::has(int ei) const {
+    return std::any_of(all_.begin(), all_.end(),
+                       [ei](const PendingEvent &pe) { return pe.event_idx == ei; });
+}
+
 void PendingEvents::drop_lapsed(const EventModel &model, const Triggers &triggers) {
     changed_ = true;
     all_.erase(std::remove_if(all_.begin(), all_.end(),

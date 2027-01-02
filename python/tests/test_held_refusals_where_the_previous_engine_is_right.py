@@ -246,6 +246,8 @@ at (X < q): dn = 1
 at (X >= q): dn = 0
 """
 _RAMP = "k*up*(X - q) + k*dn*(X - q)"
+# The run is refused, and not its columns alone: what the event does is up to rounding.
+_BY_ROUNDING = "come to rest on the surface.*set by rounding, not by the model"
 
 
 def _settled(text, param, rtol):
@@ -291,9 +293,7 @@ def test_a_flag_set_where_what_it_multiplies_is_0(param, right, rtol):
     ],
 )
 def test_an_event_that_does_more_than_set_a_flag_is_still_refused(rate, also):
-    with pytest.raises(
-        bngsim.SensitivityUnsupportedError, match="the time a switch crosses there"
-    ):
+    with pytest.raises(bngsim.SimulationError, match=_BY_ROUNDING):
         _settled(_FLAGS.format(rate=rate, also=also), "b", 1e-8)
 
 
@@ -301,7 +301,5 @@ def test_an_event_that_does_more_than_set_a_flag_is_still_refused(rate, also):
 def test_a_flag_that_is_not_taken_back_where_it_is_set_is_still_refused(back):
     # Whether it is set at rest is up to the solver's error, and it stays so once X leaves rest.
     text = _FLAGS.format(rate="k*up*(X - q)", also="").replace("at (X > q): up = 1", back)
-    with pytest.raises(
-        bngsim.SensitivityUnsupportedError, match="the time a switch crosses there"
-    ):
+    with pytest.raises(bngsim.SimulationError, match=_BY_ROUNDING):
         _settled(text + "at (time > 50): X = 5\n", "b", 1e-8)

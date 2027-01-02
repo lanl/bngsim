@@ -760,7 +760,12 @@ surface whose exit lies inside the run may refuse the columns that move its exit
 (#1279's rule), and must be answered where it outlasts the run. One test of rest
 stays, for #1548's refusal: a state at rest within the run's tolerance of a
 surface, closer than G11's accuracy can tell apart from it, may be refused as
-come to rest, and must never take the far branch silently.
+come to rest, and must never take the far branch silently. That holds for what an
+event reads too, of a switch that no rate reads: where its trigger, what it
+assigns, its delay or its priority would differ between the two sides of a
+surface that the state rests on, the run is refused, and only if that event then
+does something (*added 2027-01-02*). A threshold that only an output reads
+refuses no run.
 
 **Today.** Beside G1's zero hold and hold, an equality is rooted only while its
 residual is exactly 0.0, and an exit no stop covers is refused
@@ -999,6 +1004,7 @@ the narrower classes below (D12).
 | a flow that reads two slides' joint branch | owed (D5) | a plain run: a `SimulationError` with the code `solver.slide_not_unique`, naming the switches, the instant and what reads them; the columns: `SensitivityRefusedDuringRunError` | G8 | `slide_pair_joint` (its columns are refused today; its plain runs chatter: #1634) |
 | the columns of a parked stretch whose exit lies inside the run | permitted | `SensitivityRefusedForParametersError` (`parked_on_surface`), or `SensitivityRefusedDuringRunError` naming the branch it holds (`parked_event_onto`) | G9 | `parked_on_surface`, `parked_event_onto` |
 | a state at rest within the tolerance of a step | permitted | `SimulationError`, its message saying it came to rest on the surface (#1548) | G9 | `parked_asymptote` (refusing a slow approach that is not at rest is #1991's bug: `slow_threshold_run`) |
+| an event that reads a switch with the state at rest on it, and does another thing on the other side (*added 2027-01-02*) | owed | `SimulationError`, its message naming the event and what would differ | G9 | none yet in the suite; `python/tests/test_held_event_reads_at_rest.py` |
 | an event whose whole trigger is an equality of the time that no double near its instant satisfies: `at (time - 1 == 1.3)`, since 2.3 - 1 is 1.2999999999999998 (*added 2026-12-29, #2060*) | owed | `SimulationError` (`run.failed`) at the instant, naming the event and what to write instead, as on today's engine | G7 | none; `python/tests/test_held_equality_of_time.py` |
 | chattering or Zeno behavior | owed (D6) | `SimulationError` with the code `solver.chattering`, naming the switch, the instant and the count | G10 | the chattering slides, `zeno_time` (today `run.failed` in plain runs, and its k column refused as unsupported: #2082), `zeno_state` (today `run.failed`, come to rest on the surface, or at rtol 1e-12 a's and b's columns refused by parameters: #2057) |
 | two switches located together whose joint classification has more than one solution | owed (D16) | `SimulationError` with the code `solver.branch_not_unique`, naming the switches and the instant | G9 | `joint_corner` (today it chatters to its budget, or returns one answer with no warning: #2055) |

@@ -29,6 +29,7 @@ class PendingEvents {
     // Drops those of event `ei`; and those of each event that does not persist and whose trigger
     // holds no longer.
     void drop_of(int ei);
+    bool has(int ei) const;
     void drop_lapsed(const EventModel &model, const Triggers &triggers);
 
     std::vector<PendingEvent> &all() { return all_; }

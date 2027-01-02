@@ -40,6 +40,12 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     void finish_at_start(double t0, const double *x, bool t0_fired);
     // The run has come to (t_now, x).
     void on_advance(double t_now, const double *x, bool at_output);
+    // Whether events read switches that the state can come to rest on, and the run is to look at
+    // that at the end of each step; and it has taken one to (t, x). A solve for a steady state
+    // does not (Host::take_rest).
+    bool looks() const { return run_.resting.any(); }
+    void look(double t, const double *x);
+    void take_rest() { run_.resting.stand_down(); }
     // Whether an event can turn its own trigger false; and, of those that have, once the run has
     // come to (t_now, x) and fired every event up to there.
     bool watches() const { return run_.repeats.watches(); }
@@ -77,6 +83,7 @@ class CvodeSimulator::Impl::HeldEventRuntime {
     void publish_carry(double final_t);
 
   private:
+    held::EventNow now_of(int ei) const;
     void sync_event_roots() {
         if (run_.roots.runtime != nullptr)
             run_.roots.runtime->sync_directions();

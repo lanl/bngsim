@@ -257,6 +257,23 @@ struct HeldEventMeta {
     std::vector<int> gives_back; // species it assigns what they hold (`S = S`), or can do
 };
 
+// The surface of a jump switch that events read: in a trigger, a delay, a priority or what one
+// assigns, written there or in a function it calls.
+struct HeldEventRead {
+    std::string residual_expr;   // zero on the surface
+    std::string gt_expr;         // the residual's partial by the time ("0" if none)
+    std::vector<HeldPartial> gx; // and by the species
+    int root = -1;               // the surface of the plan's (HeldPlan::roots) it is, or -1
+    std::vector<int> events;     // those that read it
+    std::vector<int> triggers;   // of these, those whose triggers do
+    // While the state rests there, what those triggers are on a side of it changes only where one
+    // of these changes sign. Or that is not known, and they are to be read again each time.
+    std::vector<std::string> gates;
+    bool is_read_again = false;
+    // Whether its residual moves with species alone: no instant changes the rest of it.
+    bool has_fixed_rest = false;
+};
+
 // An event's trigger whose stops the run can place itself after a fire that moves them (issue
 // #2477): `time - last > period`, where the event sets `last = time`. It reads the time,
 // parameters, and values that only events set. Each of its comparisons crosses once, at a time
@@ -356,6 +373,8 @@ struct HeldPlan {
     // rescheduling callback (issue #2056).
     std::vector<HeldEventRoot> event_roots;
     std::vector<HeldEventMeta> event_meta;
+    // Where the state rests on one of these, an event that reads it can be refused (G9).
+    std::vector<HeldEventRead> event_reads;
     // The triggers the run can place itself, by event. With `check_timers` it has the replan
     // worked out all the same, and compares the two.
     std::vector<HeldTimer> timers;

@@ -855,8 +855,9 @@ These are refused:
 
 - a state that slides along the threshold, such as `if(S < 1, amp, -amp)`, where
   both branches point to `S = 1`. A run without sensitivities follows it;
-- a state that comes to rest on a threshold at which the rate law jumps, so that
-  rounding decides which branch it reads. A run without sensitivities is refused too;
+- a state that comes to rest on a threshold at which the rate law jumps, or that an
+  event reads, so that rounding decides which branch it reads. A run without
+  sensitivities is refused too;
 - two thresholds crossed at the same instant, where the order matters: the columns
   that move them apart;
 - a peak that only touches its threshold: the columns that would open or close a
