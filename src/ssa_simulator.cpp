@@ -205,11 +205,14 @@ class SumTree {
 //   (NetworkModel::reaction_rate_reads, issue #2349). Where those cannot be
 //   named (a rateOf read, a table function), every species in any observable,
 //   and every observable and function is refreshed after every firing.
-// Under PSA (psa_product_deps): every reaction ALSO depends on its product
+// Under PSA (ProductDeps): every reaction ALSO depends on its product
 //   species, because the leap factor iScaling is the min population over
 //   reactants ∪ products (GH #14) — a change to a product can change the
 //   reaction's scaled propensity. Exact SSA does not add this (products do
-//   not enter the raw rate), keeping its recompute set minimal.
+//   not enter the raw rate), keeping its recompute set minimal. Nor does the
+//   discrete loop under PSA: it keeps the reactions that only make a species in
+//   a list of their own (leap_only), since a firing that moves a product moves
+//   their leap at most, never their rate (issue #1949).
 //
 // When a reaction fires, it changes certain species (reactants consumed,
 // products produced). We look up all reactions that depend on any changed
@@ -233,6 +236,13 @@ struct FlatLists {
     }
 };
 
+// Where a dependency graph puts a reaction's dependency on its products.
+enum class ProductDeps {
+    None,   // exact SSA: a rate does not read them
+    Merged, // PSA's continuous loop: among the affected reactions
+    Apart,  // PSA's discrete loop: in leap_only
+};
+
 struct DependencyGraph {
     // species_to_reactions[s] = sorted list of 0-based reaction indices
     // whose propensity depends on species s (0-based).
@@ -249,6 +259,10 @@ struct DependencyGraph {
     // re-derived with a per-step std::sort + std::unique + vector inserts. The
     // SSA hot loop then reads it as a const reference — zero per-step allocation.
     FlatLists reaction_to_affected_reactions;
+
+    // Issue #1949 — leap_only[s]: the reactions whose leap under PSA reads
+    // species s, a product, and whose rate does not. Empty unless asked for.
+    FlatLists leap_only;
 
     // has_functional_rates: true if any reaction uses Functional rate laws
     bool has_functional_rates = false;
@@ -281,8 +295,8 @@ struct DependencyGraph {
     // window probe reads (issue #2349).
     std::vector<char> trigger_reads_state;
 
-    // Build dependency graph from model. psa_product_deps: also register each
-    // reaction's dependency on its product species (needed only under PSA, where
+    // Build dependency graph from model. product_deps: whether, and where, to
+    // register each reaction's dependency on its product species (under PSA, where
     // iScaling is bounded by the min population over reactants ∪ products).
     // full_refresh (BNGSIM_SSA_FULL_REFRESH, an ablation): the graph before
     // issue #2349, every Functional rate on every species in any observable and
@@ -291,7 +305,7 @@ struct DependencyGraph {
     // rates_compiled: the propensities are compiled (issue #2349, part 2), and
     // each computes what it reads from the state itself, so a firing refreshes
     // only what a trigger reads.
-    void build(const NetworkModel &model, bool psa_product_deps, bool full_refresh = false,
+    void build(const NetworkModel &model, ProductDeps product_deps, bool full_refresh = false,
                bool rates_compiled = false) {
         const int ns = model.n_species();
         const int nr = model.n_reactions();
@@ -340,6 +354,8 @@ struct DependencyGraph {
         }
 
         // 2. For each reaction, determine propensity dependencies
+        std::vector<std::vector<int>> leap_readers(
+            product_deps == ProductDeps::Apart ? static_cast<std::size_t>(ns) : 0);
         for (int r = 0; r < nr; ++r) {
             const auto &rxn = reactions[r];
 
@@ -375,11 +391,17 @@ struct DependencyGraph {
             // bounded by the min population over reactants ∪ products, so a change
             // to any product population can change this reaction's effective
             // propensity. Register that dependency (PSA only).
-            if (psa_product_deps) {
+            if (product_deps != ProductDeps::None) {
                 for (int pi : rxn.product_indices) {
                     int si = pi - 1;
-                    if (si >= 0 && si < ns) {
+                    if (si < 0 || si >= ns)
+                        continue;
+                    if (product_deps == ProductDeps::Merged) {
                         deps.insert(si);
+                    } else if (deps.count(si) == 0) {
+                        auto &made_by = leap_readers[static_cast<std::size_t>(si)];
+                        if (made_by.empty() || made_by.back() != r)
+                            made_by.push_back(r);
                     }
                 }
             }
@@ -388,6 +410,13 @@ struct DependencyGraph {
             for (int s : deps) {
                 species_to_reactions[s].push_back(r);
             }
+        }
+
+        leap_only.start.assign(1, 0);
+        leap_only.items.clear();
+        for (const auto &made_by : leap_readers) {
+            leap_only.items.insert(leap_only.items.end(), made_by.begin(), made_by.end());
+            leap_only.start.push_back(leap_only.items.size());
         }
 
         // Remove duplicates in species_to_reactions (shouldn't have any with set, but be safe)
@@ -919,7 +948,8 @@ struct SsaSimulator::Impl {
     bool dep_graph_built = false;
     int dep_graph_ns = -1; // topology fingerprint guarding stale reuse
     int dep_graph_nr = -1;
-    bool dep_graph_psa = false; // GH #14 — PSA adds product-population deps
+    // GH #14 — PSA adds product-population deps
+    ProductDeps dep_graph_products = ProductDeps::None;
     // Issue #2349 — the graph follows what each rate reads through the model's
     // functions and derived parameters, which a set_param (detaching a derived
     // parameter) or a replaced function body can change between runs.
@@ -1015,20 +1045,20 @@ struct SsaSimulator::Impl {
     // Build the dependency graph if not already cached for the current topology.
     // The (ns, nr) fingerprint defends against a model whose structure changed
     // under the simulator (unusual — topology is normally fixed once loaded).
-    DependencyGraph &dependency_graph(bool use_psa, bool rates_compiled) {
+    DependencyGraph &dependency_graph(ProductDeps product_deps, bool rates_compiled) {
         const int ns = model.n_species();
         const int nr = model.n_reactions();
         const std::uint64_t epoch = model.definitions_epoch();
         const char *fr = std::getenv("BNGSIM_SSA_FULL_REFRESH");
         const bool full_refresh = fr && fr[0] != '\0' && fr[0] != '0';
         if (!dep_graph_built || dep_graph_ns != ns || dep_graph_nr != nr ||
-            dep_graph_psa != use_psa || dep_graph_epoch != epoch ||
+            dep_graph_products != product_deps || dep_graph_epoch != epoch ||
             dep_graph_full_refresh != full_refresh || dep_graph_rates_compiled != rates_compiled) {
-            dep_graph.build(model, use_psa, full_refresh, rates_compiled);
+            dep_graph.build(model, product_deps, full_refresh, rates_compiled);
             dep_graph_built = true;
             dep_graph_ns = ns;
             dep_graph_nr = nr;
-            dep_graph_psa = use_psa;
+            dep_graph_products = product_deps;
             dep_graph_epoch = epoch;
             dep_graph_full_refresh = full_refresh;
             dep_graph_rates_compiled = rates_compiled;
@@ -1545,17 +1575,37 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     double psa_scaled_int = 0.0;                          // ∫ Σ_r a_r/m_r dt
     double psa_peak_pop = 0.0;                            // running max participating count
     double psa_now = times.t_start;                       // mirror of current sim time
+    // Issue #1949: the discrete loop (psa_totals) banks a reaction only while it
+    // is scaled, or as it starts or stops being. Its total propensity is the
+    // scaled rate of every reaction, so one product a step (psa_advance) is
+    // ∫ Σ_r a_r/m_r dt, and what the scaled reactions bank over their dwells is
+    // what the exact integral has beyond it. Every affected reaction banked at
+    // every firing cost a run in which nothing scaled as much as its firings.
+    bool psa_totals = false;
+    double psa_saved_int = 0.0; // ∫ Σ_r (a_r − a_r/m_r) dt, where psa_totals
     auto psa_flush = [&](int r) {
         const double dt = psa_now - psa_last_t[r];
         if (dt > 0.0) {
             const double m = psa_m_at[r];
             const double a = psa_a_at[r];
             psa_mbar_int[r] += m * dt;
-            psa_qexc_int[r] += (m - 1.0) * a * dt;
-            psa_exact_int += a * dt;
-            psa_scaled_int += (a / m) * dt; // m >= 1 by construction
+            if (!psa_totals) {
+                psa_qexc_int[r] += (m - 1.0) * a * dt;
+                psa_exact_int += a * dt;
+                psa_scaled_int += (a / m) * dt; // m >= 1 by construction
+            } else if (m > 1.0) {               // at m = 1, a is not kept
+                psa_qexc_int[r] += (m - 1.0) * a * dt;
+                psa_saved_int += (a - a / m) * dt;
+            }
         }
         psa_last_t[r] = psa_now;
+    };
+    // The discrete loop's clock moves to t_to, the total propensity having been
+    // `total` since it last moved.
+    auto psa_advance = [&](double t_to, double total) {
+        if (use_psa && t_to > psa_now)
+            psa_scaled_int += total * (t_to - psa_now);
+        psa_now = t_to;
     };
 
     // GH #110 — sign-split firing direction per reaction. +1 forward (rate >= 0,
@@ -1961,10 +2011,45 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         }
     }
 
+    // The species whose populations bound reaction r's leap, each once, laid out
+    // flat: reading them through the reaction's record and the species' was a
+    // third of what PSA added to a firing (issue #1949).
+    std::vector<std::size_t> leap_start;
+    std::vector<int> leap_species;
+    if (use_psa) {
+        leap_start.reserve(static_cast<std::size_t>(nr) + 1);
+        leap_start.push_back(0);
+        for (int r = 0; r < nr; ++r) {
+            const auto from = static_cast<std::ptrdiff_t>(leap_species.size());
+            for (const auto *side : {&reactions[r].reactant_indices, &reactions[r].product_indices})
+                for (int ci : *side)
+                    if (ci >= 1 && ci <= ns &&
+                        std::find(leap_species.begin() + from, leap_species.end(), ci - 1) ==
+                            leap_species.end())
+                        leap_species.push_back(ci - 1);
+            leap_start.push_back(leap_species.size());
+        }
+    }
+    // Each species' volume_factor, which a resize between firings can move:
+    // read again wherever firing_changes is.
+    std::vector<double> leap_volume;
+    // Whether species s held 2 N_c molecules or more when the leaps of the
+    // reactions that only make it were last settled, or may have since. Below
+    // that it holds every leap it bounds at 1.
+    std::vector<char> leap_moves;
+    auto read_leap_volumes = [&]() {
+        if (!use_psa)
+            return;
+        leap_volume.resize(static_cast<std::size_t>(ns));
+        for (int si = 0; si < ns; ++si)
+            leap_volume[si] = species_list[si].volume_factor;
+        leap_moves.assign(static_cast<std::size_t>(ns), 1);
+    };
+    read_leap_volumes();
+
     // GH #14 — the PSA leap m_r for reaction r at the current populations,
     // updating the peak-population diagnostic (GH #15).
     auto psa_leap = [&](int r) -> double {
-        const auto &rxn = reactions[r];
         // GH #14 — PSA leap factor (iScaling = 1/λ_r) is governed by the
         // smallest population among ALL species the reaction changes: its
         // reactants (a leap cannot consume more than are present) AND its
@@ -1977,31 +2062,41 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         // unlike run_network, which scales synthesis by a fixed N_c regardless
         // of A. Direction is irrelevant here since both sides are inspected.
         double n_min = std::numeric_limits<double>::max();
-        auto fold_min = [&](const std::vector<int> &idx) {
-            for (int ci : idx) {
-                int si = ci - 1;
-                if (si >= 0 && si < ns) {
-                    const double count = conc[si] * species_list[si].volume_factor;
-                    n_min = std::min(n_min, count);
-                    psa_peak_pop = std::max(psa_peak_pop, count); // GH #15
-                }
-            }
-        };
-        fold_min(rxn.reactant_indices);
-        fold_min(rxn.product_indices);
+        const std::size_t last = leap_start[r + 1];
+        for (std::size_t k = leap_start[r]; k < last; ++k) {
+            const int si = leap_species[k];
+            const double count = conc[si] * leap_volume[si];
+            n_min = std::min(n_min, count);
+            psa_peak_pop = std::max(psa_peak_pop, count); // GH #15
+        }
         // Only a null reaction (no reactants and no products) leaves the
-        // sentinel; it changes nothing, so leave it unscaled.
-        if (n_min == std::numeric_limits<double>::max())
-            n_min = 0.0;
+        // sentinel; it changes nothing, so leave it unscaled. Below 2 N_c the
+        // leap is 1, with no division.
+        if (n_min < 2.0 * poplevel || n_min == std::numeric_limits<double>::max())
+            return 1.0;
         double m = std::max(1.0, std::floor(n_min / poplevel));
         // ...and never more than a species changed by more than N_c per fire
         // holds (see psa_overdraw). Either direction: a reverse fire consumes
         // the products.
         for (const auto &[si, d] : psa_overdraw[r]) {
-            const double count = conc[si] * species_list[si].volume_factor;
+            const double count = conc[si] * leap_volume[si];
             m = std::min(m, std::max(1.0, std::floor(count / d)));
         }
         return m;
+    };
+
+    // Reaction r's unscaled propensity is now `a` (>= 0): take its leap, bank the
+    // dwell that ends here where it has to be (GH #15), and return what the
+    // selection holds, a / m_r.
+    auto psa_take = [&](int r, double a) -> double {
+        const double m = a > 0.0 ? psa_leap(r) : 1.0;
+        if (psa_totals && m == 1.0 && psa_m_at[r] == 1.0)
+            return a;
+        scaling_factors[r] = 1.0 / m;
+        psa_flush(r);
+        psa_m_at[r] = m;
+        psa_a_at[r] = a;
+        return scaling_factors[r] * a;
     };
 
     // Helper: (re)compute one reaction's propensity, direction, PSA scaling,
@@ -2068,26 +2163,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         if (rec_stats) // GH #616 — psa_now mirrors t (kept current on every advance)
             rs_bank(r, psa_now, prop);
 
-        double effective_prop = prop;
-        if (use_psa && prop > 0.0) {
-            const double inv_lambda = psa_leap(r);
-            scaling_factors[r] = 1.0 / inv_lambda;
-            effective_prop = scaling_factors[r] * prop;
-            // GH #15 — bank the (m_r, a_r) that was in force over its dwell, then
-            // record the pair now taking effect. inv_lambda is exactly m_r.
-            psa_flush(r);
-            psa_m_at[r] = inv_lambda;
-            psa_a_at[r] = prop;
-        } else if (use_psa) {
-            scaling_factors[r] = 1.0;
-            effective_prop = 0.0;
-            // GH #15 — reaction inactive (prop == 0): close its dwell, record the
-            // idle pair (m=1, a=0) so the integrals see no contribution.
-            psa_flush(r);
-            psa_m_at[r] = 1.0;
-            psa_a_at[r] = 0.0;
-        }
-        sel_set(r, effective_prop);
+        sel_set(r, use_psa ? psa_take(r, prop) : prop);
     };
 
     // The rates held constant between breakpoints (pc_rxns, classified below;
@@ -2125,7 +2201,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // read the parameters as they stood when the run began or an event last
     // fired, so the table's then do as well, whatever a stop callback sets. A
     // library serves every plain mass-action reaction or, on a large network,
-    // none.
+    // none. Not under PSA, whose rates all follow the parameters.
     bool table_keeps_start = false;
     impl_->rate_table_size = 0;
     // Laid out again where a parameter it was made from has moved.
@@ -2199,6 +2275,54 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         }
     };
 
+    // The same under PSA, each rate scaled by its leap as it is set: from the
+    // table, from the library, and otherwise by set_propensity. In order, as
+    // set_from_table is.
+    auto set_scaled = [&](FlatLists::View rxns) BNGSIM_SSA_OUT_OF_LINE {
+        for (const int *q = rxns.first; q != rxns.last; ++q) {
+            const int r = *q;
+            double a = rate_table.rate(r, conc.data());
+            int dir = 1;
+            if (!RateTable::plain(a) && !direct_rates.empty() && direct_rates[r]) {
+                a = prop_rxn_fn(r, conc.data(), param_vals.data());
+                if (a < 0.0) {
+                    dir = -1;
+                    a = -a;
+                }
+            }
+            if (!RateTable::plain(a)) {
+                set_propensity(r);
+                continue;
+            }
+            rxn_dir[r] = dir;
+            propensities[r] = a;
+            sel_set(r, psa_take(r, a));
+        }
+    };
+    // ...and then the leaps of the reactions that only make a species the firing
+    // moved (issue #1949). Their rates are as they were, so only one whose leap
+    // has changed is set again. Where such a species was and is below 2 N_c, no
+    // leap it bounds was or is above 1, and there is nothing to look at but the
+    // peak population, which counts the species of a reaction that can fire.
+    auto settle_leaps = [&](int fired) BNGSIM_SSA_OUT_OF_LINE {
+        for (int si : impl_->dep_graph.reaction_to_affected_species[fired]) {
+            const double count = conc[si] * leap_volume[si];
+            const bool moves = count >= 2.0 * poplevel;
+            const auto makers = impl_->dep_graph.leap_only[si];
+            if (!moves && !leap_moves[si]) {
+                if (count > psa_peak_pop && std::any_of(makers.begin(), makers.end(), [&](int r) {
+                        return propensities[r] > 0.0;
+                    }))
+                    psa_peak_pop = count;
+                continue;
+            }
+            leap_moves[si] = moves;
+            for (int r : makers)
+                if (propensities[r] > 0.0 && psa_leap(r) != psa_m_at[r])
+                    sel_set(r, psa_take(r, propensities[r]));
+        }
+    };
+
     // Helper: recompute ALL propensities + sum-tree entries. Called after
     // an event fires (assignments can touch any species, so the dep-graph
     // narrow-update is unsafe).
@@ -2211,12 +2335,15 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             const double a = use_rate_table ? rate_table.rate(r, conc.data()) : -1.0;
             if (RateTable::plain(a)) {
                 rxn_dir[r] = 1;
-                sel_set(r, a);
+                if (use_psa)
+                    propensities[r] = a;
+                sel_set(r, use_psa ? psa_take(r, a) : a);
             } else {
                 set_propensity(r);
             }
         }
         reread_held_rates(pc_rxns);
+        std::fill(leap_moves.begin(), leap_moves.end(), 1);
     };
 
     // ─── GH #81: rate-rule ODE targets (deterministic sub-step integration) ──
@@ -3060,9 +3187,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             // Functional ones included, serves the dependency-graph loop, with
             // or without events, and the fast loop of a small model without
             // them. Not with rates that move between firings (the continuous
-            // loop), nor PSA, which the library is not built for.
-            if (!prop_jit_active && prop_lib && !use_psa && !time_dependent_rates &&
-                !has_rate_rules && !pc_refresh) {
+            // loop). PSA's loop scales each rate it is served (issue #1949).
+            if (!prop_jit_active && prop_lib && !time_dependent_rates && !has_rate_rules &&
+                !pc_refresh) {
                 const auto rxn_fn = prop_lib->per_reaction;
                 const auto shape = prop_lib->shape;
                 if (rxn_fn && shape && prop_lib->serves &&
@@ -3207,7 +3334,11 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             fast_partial = false;
         }
     }
-    impl_->dependency_graph(use_psa, prop_rxn_fn != nullptr);
+    psa_totals = use_psa && !cont_mode;
+    impl_->dependency_graph(!use_psa    ? ProductDeps::None
+                            : cont_mode ? ProductDeps::Merged
+                                        : ProductDeps::Apart,
+                            prop_rxn_fn != nullptr);
     // Issue #2349: with the propensities compiled, the sum tree's updates and
     // descent were a sixth of a firing on a small model with events (p21, 37
     // reactions); the flat pass is the fast loop's, a fresh sum each draw.
@@ -3217,9 +3348,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         flat_eff.assign(static_cast<std::size_t>(nr), 0.0);
     }
     // The table serves the discrete loop alone. The others compute more with a
-    // propensity than its value: the continuous loop integrates some, PSA scales
-    // each, reaction statistics bank each, and the events-free loop of a small
-    // model has a compiled vector of its own. It comes before a compiled rate of
+    // propensity than its value: the continuous loop integrates some, reaction
+    // statistics bank each, and the events-free loop of a small model has a
+    // compiled vector of its own. PSA scales each rate it takes from here
+    // (set_scaled). It comes before a compiled rate of
     // the same reaction, whose arithmetic is the same and which costs a call.
     // The other compiled rates are called where they are needed (direct_rates),
     // in the same runs and for the same reason.
@@ -3228,11 +3360,11 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     {
         const char *f = std::getenv("BNGSIM_SSA_NO_RATE_TABLE");
         const bool off = f && f[0] != '\0' && f[0] != '0';
-        if (!off && !use_psa && !rec_stats && !cont_mode && !prop_jit_active && !ssa_fast_loop) {
+        if (!off && !rec_stats && !cont_mode && !prop_jit_active && !ssa_fast_loop) {
             rate_table.build(model, is_pc);
             use_rate_table = rate_table.size() > 0;
             impl_->rate_table_size = rate_table.size();
-            for (int r = 0; prop_rxn_fn && r < nr && !table_keeps_start; ++r)
+            for (int r = 0; prop_rxn_fn && !use_psa && r < nr && !table_keeps_start; ++r)
                 table_keeps_start = rate_table.holds(r) && rxn_served[r];
             if (prop_rxn_fn) {
                 bool any = false;
@@ -3309,6 +3441,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         bool moved = trigger_params.read_all;
         if (trigger_params.writes != model.parameter_writes()) {
             trigger_params.writes = model.parameter_writes();
+            // PSA's compiled rates read what was set too, as its interpreted
+            // ones do (issue #1949).
+            if (use_psa && prop_rxn_fn)
+                refresh_param_vals();
             for (auto &[k, value] : trigger_params.values) {
                 const double now = model.parameters()[static_cast<std::size_t>(k)].value;
                 if (!(now == value)) {
@@ -3324,6 +3460,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         if (!table_keeps_start)
             reread_rate_table();
         firing_changes.refresh(model);
+        read_leap_volumes();
     };
     ask_stop();
 
@@ -3821,7 +3958,9 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         refresh_jit_propensities();
 
         const auto affected = dep_graph.affected_reactions(selected);
-        if (!direct_rates.empty()) {
+        if (use_psa && (use_rate_table || !direct_rates.empty())) {
+            set_scaled(affected);
+        } else if (!direct_rates.empty()) {
             set_from_library(affected);
         } else if (use_rate_table) {
             set_from_table(affected);
@@ -3829,6 +3968,8 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             for (int r : affected)
                 set_propensity(r);
         }
+        if (psa_totals)
+            settle_leaps(selected);
         reread_held_rates(affected);
     };
 
@@ -5392,7 +5533,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                             break;
                         t = t_event_idle;
                         t_carry = 0.0;
-                        psa_now = t; // GH #15 — keep the PSA dwell clock on t
+                        psa_advance(t, a0); // GH #15 — keep the PSA dwell clock on t
                         sync_state(t);
                         const bool fired = fire_rising_edges(t);
                         if (fired) {
@@ -5425,7 +5566,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                         break;
                     t = t_lim;
                     t_carry = 0.0;
-                    psa_now = t;
+                    psa_advance(t, a0);
                     model.set_current_time(origin + t);
                     continue;
                 }
@@ -5538,7 +5679,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 // at the loop's top.
                 t = t_proposed;
                 t_carry = 0.0;
-                psa_now = t;
+                psa_advance(t, a0);
                 model.set_current_time(origin + t);
                 continue;
             }
@@ -5549,7 +5690,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 // pre-event state and is discarded on the redraw.
                 t = t_event;
                 t_carry = 0.0;
-                psa_now = t; // GH #15 — keep the PSA dwell clock on t
+                psa_advance(t, a0); // GH #15 — keep the PSA dwell clock on t
                 sync_state(t);
                 const bool fired = fire_rising_edges(t);
                 if (fired) {
@@ -5572,7 +5713,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             // 8. Advance time unconditionally so time() stays current
             t = t_proposed;
             t_carry = carry_next;
-            psa_now = t; // GH #15 — keep the PSA dwell clock on t
+            psa_advance(t, a0); // GH #15 — keep the PSA dwell clock on t
             model.set_current_time(origin + t);
             ++total_steps;
 
@@ -5693,9 +5834,13 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
     // the final [psa_last_t[r], t] tail, then publish the run integrals. Left
     // untouched (defaults) on exact SSA so non-PSA results are unchanged.
     if (use_psa) {
+        if (psa_totals)
+            psa_advance(t, sel_total());
         psa_now = t;
         for (int r = 0; r < nr; ++r)
             psa_flush(r);
+        if (psa_totals)
+            psa_exact_int = psa_scaled_int + psa_saved_int;
 
         auto &diag = result.ssa_diagnostics();
         diag.psa_active = true;
