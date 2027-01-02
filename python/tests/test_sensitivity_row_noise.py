@@ -87,6 +87,20 @@ def test_a_species_that_falls_to_nothing_and_grows_back(method):
     assert _off(s[:, 0, 0], n0 * np.exp(p * g) * g) < 1e-3
 
 
+@pytest.mark.parametrize("method", ["staggered", "simultaneous"])
+def test_a_small_parameter_s_column_is_held_to_the_atol_asked_for(method):
+    """a = 1e-6 added to an input of 1, and X at its steady state 1 + a. X never
+    moves, so the column alone sets the step: dX/da = 1 - exp(-t). ``atol/|a|``,
+    which the column was held to, is 1e6 times the atol asked for (the default)."""
+    t = np.linspace(0, 20, 21)
+    m = Model.from_antimony_string(
+        "model steady\n  species X;\n  J1: -> X; k*(1 + a);\n  J2: X -> ; k*X;\n"
+        "  k = 1; a = 1e-6; X = 1 + 1e-6;\nend"
+    )
+    _r, s, _names = _sens(m, ["a"], t, method, rtol=1e-9, atol=1e-8)
+    assert _off(s[:, 0, 0], 1 - np.exp(-t)) < 1e-4
+
+
 BONE = """
 model bone
   species C, B;

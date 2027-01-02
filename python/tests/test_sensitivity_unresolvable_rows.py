@@ -72,15 +72,7 @@ def _smith_model(ros_molecules: float = 15000.0):
     return m
 
 
-@pytest.mark.skipif(not _SMITH.is_file(), reason="Smith2013 benchmark not present")
-@pytest.mark.parametrize("column", SMITH_COLUMNS)
-def test_smith_sensitivity_column_finishes(column):
-    """The reported defect, one column at a time.
-
-    Per column and not all sixteen at once, because the whole-model run says only
-    "the sensitivity error test costs everything" and never which column pays —
-    that distinction is what unstuck both #177 and this.
-    """
+def _smith_column_finishes(column):
     sim = bngsim.Simulator(_smith_model(), method="ode", sensitivity_params=[column])
     r = sim.run(
         t_span=(0.0, 240.0),
@@ -91,6 +83,28 @@ def test_smith_sensitivity_column_finishes(column):
     s = np.asarray(r.sensitivities)
     assert s.shape[0] == 3
     assert np.isfinite(s).all(), f"column {column} produced non-finite sensitivities"
+
+
+@pytest.mark.skipif(not _SMITH.is_file(), reason="Smith2013 benchmark not present")
+@pytest.mark.parametrize("column", SMITH_COLUMNS)
+def test_smith_sensitivity_column_finishes(column):
+    """The reported defect, one column at a time.
+
+    Per column and not all sixteen at once, because the whole-model run says only
+    "the sensitivity error test costs everything" and never which column pays:
+    that distinction is what unstuck both #177 and this.
+    """
+    _smith_column_finishes(column)
+
+
+@pytest.mark.previous_engine
+@pytest.mark.skipif(not _SMITH.is_file(), reason="Smith2013 benchmark not present")
+@pytest.mark.parametrize("column", SMITH_COLUMNS)
+def test_smith_sensitivity_column_finishes_on_the_engine_it_was_reported_on(column):
+    """The same on the engine before the held one. The held engine finishes them at
+    a plain atol too; on this one each is refused there at some tolerances near the
+    default, ``kminus7a`` at the default itself (``BNGSIM_SENS_ATOLS=flat``)."""
+    _smith_column_finishes(column)
 
 
 def test_event_at_a_sample_time_is_not_applied_early():

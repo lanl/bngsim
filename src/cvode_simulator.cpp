@@ -1792,13 +1792,14 @@ int RunErrorWeights::at(N_Vector y, N_Vector ewt) {
 }
 
 // The share of what the run holds y_i to that p·s_i need not be held finer than
-// (issue #2484): atolS[iS][i] is at least this·rtol·|y_i(t)|/|p_iS|, at every step.
+// (issue #2484): atolS[iS][i] is at least this·rtol·|y_i(t)|/|p_iS|, at every step,
+// with |p_iS| read as 1 for a parameter at 0, as CVODES scales it.
 //
 // A sensitivity is computed from the state, so the state's own rounding is in it:
 // ε·|y_i|/|p|, whatever its size. Asked for less than that CVODES cuts its step
 // without end, and what a term is that large from does not show in its value:
 // V' = (a·X − g·V)/C with C = 6.75e-6 had dV/dC held to 1e-12 where V/C rounds to
-// 2.5e-9 (BIOMD0000000232 took 922,144 steps at rtol 1e-9, and takes 575).
+// 2.5e-9 (BIOMD0000000232 took 922,144 steps at rtol 1e-9, and takes 596).
 // Holding p·s_i to a part of y_i's own relative tolerance is over that rounding
 // wherever rtol is, needs nothing read but the state, and loses nothing in a
 // trough, since it falls with the species: y_i(0), which GH #214 had here, does
