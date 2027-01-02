@@ -17,25 +17,6 @@
 
 namespace bngsim {
 
-// The last instant of the plan whose time a column moves; -inf where none does. run()
-// leaves its ladder alone while one lies ahead (see HeldColumns).
-static double last_instant_a_column_moves(const HeldPlan &plan) {
-    const auto moves = [](const std::vector<double> &tau) {
-        return std::any_of(tau.begin(), tau.end(), [](double v) { return v != 0.0; });
-    };
-    double last = -std::numeric_limits<double>::infinity();
-    for (const HeldInstant &in : plan.instants) {
-        const bool moved =
-            std::any_of(in.flips.begin(), in.flips.end(),
-                        [&](const HeldFlip &f) { return f.in_rhs && moves(f.tau); }) ||
-            std::any_of(in.event_stops.begin(), in.event_stops.end(),
-                        [&](const HeldEventStop &e) { return moves(e.tau); });
-        if (moved)
-            last = std::max(last, in.t);
-    }
-    return last;
-}
-
 CvodeSimulator::Impl::HeldRunParts::HeldRunParts(
     Impl &impl, const HeldSolver &solver, const HeldPlan &plan, const SolverOptions &opts,
     double t_start, const std::vector<double> &t_out, WallClockBudget &budget, HeldRows &rows,
@@ -74,9 +55,7 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(
     host_->sync_root_cells(t_start, N_VGetArrayPointer(solver.y));
     std::unique_ptr<HeldColumns> cvodes_columns;
     if (sens != nullptr)
-        cvodes_columns = std::make_unique<HeldColumns>(impl, solver, *sens, plan, t_start,
-                                                       sens_floor_ladder(*sens, t_start, t_out),
-                                                       last_instant_a_column_moves(plan));
+        cvodes_columns = std::make_unique<HeldColumns>(impl, solver, *sens, plan, t_start);
     integ_.emplace(impl, solver, budget, t_start, t_out.back(), roots, &branches_,
                    std::move(cvodes_columns));
     put_roots_in_cvodes();
@@ -556,8 +535,8 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
                          desired_linear_solver);
 
     SensitivityState sens;
-    setup_forward_sensitivities(times, opts, ns, rtol_run, atol_run, atol_v, y, cvode_mem,
-                                user_data, sens);
+    setup_forward_sensitivities(opts, ns, rtol_run, atol_run, atol_v, y, cvode_mem, user_data,
+                                sens);
 
     Result result;
     allocate_run_result(result, opts, n_out, sens.n_p, sens.n_ic);

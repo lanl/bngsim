@@ -1266,7 +1266,7 @@ static const double *pole_watch_tolerances(PoleGuardWatch &w, N_Vector ewt) {
             const double t = w.point[static_cast<std::size_t>(s)];
             const double step = std::isfinite(w.last_t) ? std::fabs(t - w.last_t) : 0.0;
             w.tol[static_cast<std::size_t>(s)] =
-                w.rtol * step + (std::nextafter(std::fabs(t), inf) - std::fabs(t));
+                w.weights.rtol * step + (std::nextafter(std::fabs(t), inf) - std::fabs(t));
             continue;
         }
         const double weight = e[s];
@@ -1756,67 +1756,124 @@ int cvode_tracking_ewt(N_Vector y, N_Vector ewt, void *user_data) {
     return fill_tracking_ewt(static_cast<CvodeUserData *>(user_data)->atol_tracking, y, ewt);
 }
 
-// The run's error weights at y, as CVODE's own rule sets them: cvEwtSetSS and
-// cvEwtSetSV's N_Vector operations, in their order, or the tracking rule's.
-static int pole_watch_weights(PoleGuardWatch &w, N_Vector y, N_Vector ewt) {
-    if (w.tracking != nullptr)
-        return fill_tracking_ewt(*w.tracking, y, ewt);
-    N_VAbs(y, w.scratch);
-    if (w.vabstol == nullptr) {
-        N_VScale(w.rtol, w.scratch, w.scratch);
-        N_VAddConst(w.scratch, w.atol, w.scratch);
-    } else {
-        N_VLinearSum(w.rtol, w.scratch, 1.0, w.vabstol, w.scratch);
+void RunErrorWeights::set(const AtolTracking &tracked, N_Vector y, double rel, double abs,
+                          const std::vector<double> &abs_v) {
+    rtol = rel;
+    atol = abs;
+    tracking = tracked.active() ? &tracked : nullptr;
+    if (scratch == nullptr)
+        scratch = N_VClone(y);
+    if (!abs_v.empty() && vabstol == nullptr) {
+        vabstol = N_VClone(y);
+        if (vabstol != nullptr)
+            std::copy(abs_v.begin(), abs_v.end(), N_VGetArrayPointer(vabstol));
     }
-    if (w.atolmin0 && N_VMin(w.scratch) <= 0.0)
+    if (scratch == nullptr || (!abs_v.empty() && vabstol == nullptr))
+        throw std::runtime_error("N_VClone failed for the run's error weights");
+    atolmin0 = abs_v.empty() ? atol == 0.0 : *std::min_element(abs_v.begin(), abs_v.end()) == 0.0;
+}
+
+// As CVODE's own rule sets them: cvEwtSetSS and cvEwtSetSV's N_Vector operations,
+// in their order, or the tracking rule's.
+int RunErrorWeights::at(N_Vector y, N_Vector ewt) {
+    if (tracking != nullptr)
+        return fill_tracking_ewt(*tracking, y, ewt);
+    N_VAbs(y, scratch);
+    if (vabstol == nullptr) {
+        N_VScale(rtol, scratch, scratch);
+        N_VAddConst(scratch, atol, scratch);
+    } else {
+        N_VLinearSum(rtol, scratch, 1.0, vabstol, scratch);
+    }
+    if (atolmin0 && N_VMin(scratch) <= 0.0)
         return -1;
-    N_VInv(w.scratch, ewt);
+    N_VInv(scratch, ewt);
     return 0;
 }
 
-// CVODE's error-weight function on a watched run (PoleGuardWatch): the run's
-// weights, then the watch, at each step's end. A refusal fails it.
-static int cvode_watched_ewt(N_Vector y, N_Vector ewt, void *user_data) {
+// The share of what the run holds y_i to that p·s_i need not be held finer than
+// (issue #2484): atolS[iS][i] is at least this·rtol·|y_i(t)|/|p_iS|, at every step,
+// with |p_iS| read as 1 for a parameter at 0, as CVODES scales it.
+//
+// A sensitivity is computed from the state, so the state's own rounding is in it:
+// ε·|y_i|/|p|, whatever its size. Asked for less than that CVODES cuts its step
+// without end, and what a term is that large from does not show in its value:
+// V' = (a·X − g·V)/C with C = 6.75e-6 had dV/dC held to 1e-12 where V/C rounds to
+// 2.5e-9 (BIOMD0000000232 took 922,144 steps at rtol 1e-9, and takes about 580).
+// Holding p·s_i to a part of y_i's own relative tolerance is over that rounding
+// wherever rtol is, needs nothing read but the state, and loses nothing in a
+// trough, since it falls with the species: y_i(0), which GH #214 had here, does
+// not.
+//
+// An initial-value column has no ∂f/∂p for that rounding to come in by, and has
+// no such part.
+//
+// Measured on the 17,834 columns of 130 corpus models at rtol 1e-6, 1e-8 and 1e-9:
+// at 0.03, 59 columns are ten times further off at 1e-6 than they were before issue
+// #2484, in seven models, and at 0.01, 31, all but one of them in one model. At 0.003
+// as many models are off as at 0.01, and BIOMD0000000013 takes 1.8 times the steps
+// at 1e-9.
+static constexpr double kSensStateShare = 0.01;
+
+// The sensitivity tolerances for the step from y: each the larger of its floor
+// and its share of y. CVODES sets the columns' weights from them next.
+static int follow_state(LiveSensTolerances &live, N_Vector y) {
+    const sunindextype n = N_VGetLength(y);
+    const double *x = N_VGetArrayPointer(y);
+    for (std::size_t c = 0; c < live.share.size(); ++c) {
+        const int iS = static_cast<int>(c);
+        const double *floor = N_VGetArrayPointer((*live.floors)[iS]);
+        double *out = N_VGetArrayPointer(live.atolS[iS]);
+        const double share = live.share[c];
+        for (sunindextype i = 0; i < n; ++i) {
+            const double a = share * std::abs(x[i]);
+            out[i] = a > floor[i] && std::isfinite(a) ? a : floor[i];
+        }
+    }
+    return CVodeSensSVtolerances(live.cvode_mem, live.weights.rtol, live.atolS.arr) == CV_SUCCESS
+               ? 0
+               : -1;
+}
+
+// CVODE's error-weight function on a run that is watched for a pole
+// (PoleGuardWatch) or whose sensitivity tolerances follow the state
+// (LiveSensTolerances): the run's weights, then either or both, at each step's
+// end. CVODES sets the columns' weights after the state's. A refusal fails it.
+static int cvode_run_ewt(N_Vector y, N_Vector ewt, void *user_data) {
     const auto *data = static_cast<const CvodeUserData *>(user_data);
-    if (data->pole_watch == nullptr)
-        return -1; // no watch, and no rule to set the weights by: fail the call
-    PoleGuardWatch &w = *data->pole_watch;
-    const int flag = pole_watch_weights(w, y, ewt);
-    if (flag != 0)
+    PoleGuardWatch *watch = data->pole_watch;
+    LiveSensTolerances *live = data->live_sens;
+    if (watch == nullptr && live == nullptr)
+        return -1; // no rule to set the weights by: fail the call
+    int flag = (watch != nullptr ? watch->weights : live->weights).at(y, ewt);
+    if (flag == 0 && live != nullptr)
+        flag = follow_state(*live, y);
+    if (flag != 0 || watch == nullptr)
         return flag;
-    return pole_watch_check(w, y, ewt, data->clock) ? 0 : -1;
+    return pole_watch_check(*watch, y, ewt, data->clock) ? 0 : -1;
+}
+
+static void install_run_ewt(void *cvode_mem) {
+    const int flag = CVodeWFtolerances(cvode_mem, cvode_run_ewt);
+    if (flag != CV_SUCCESS)
+        throw std::runtime_error("CVodeWFtolerances for the run's error weights failed: " +
+                                 std::to_string(flag));
 }
 
 // Watch a run on `cvode_mem` (user data `data`, tolerances as
 // apply_cvode_tolerances was given them) for a step across a pole: set the
-// watch up and make it the run's error-weight function.
+// watch up and make it part of the run's error-weight function.
 void pole_watch_install(PoleGuardWatch &w, const PolePlan &plan, CvodeUserData &data,
                         void *cvode_mem, N_Vector y, double rtol, double atol,
                         const std::vector<double> &atol_v) {
     pole_watch_setup(w, *data.model, plan, cvode_mem);
-    w.rtol = rtol;
-    w.atol = atol;
-    w.tracking = data.atol_tracking.active() ? &data.atol_tracking : nullptr;
-    if (w.scratch == nullptr)
-        w.scratch = N_VClone(y);
-    if (!atol_v.empty() && w.vabstol == nullptr) {
-        w.vabstol = N_VClone(y);
-        if (w.vabstol != nullptr) {
-            double *a = N_VGetArrayPointer(w.vabstol);
-            for (std::size_t i = 0; i < atol_v.size(); ++i)
-                a[i] = atol_v[i];
-        }
-    }
-    if (w.scratch == nullptr || (!atol_v.empty() && w.vabstol == nullptr))
-        throw std::runtime_error("N_VClone failed for the pole watch");
-    w.atolmin0 =
-        atol_v.empty() ? atol == 0.0 : *std::min_element(atol_v.begin(), atol_v.end()) == 0.0;
+    w.weights.set(data.atol_tracking, y, rtol, atol, atol_v);
     data.pole_watch = &w;
-    const int flag = CVodeWFtolerances(cvode_mem, cvode_watched_ewt);
-    if (flag != CV_SUCCESS) {
+    try {
+        install_run_ewt(cvode_mem);
+    } catch (...) {
         data.pole_watch = nullptr;
-        throw std::runtime_error("CVodeWFtolerances for the pole watch failed: " +
-                                 std::to_string(flag));
+        throw;
     }
 }
 
@@ -6538,9 +6595,8 @@ void CvodeSimulator::Impl::validate_jacobian_option(const SolverOptions &opts,
 // using its internal finite-difference approximation of the sensitivity RHS.
 // This works for ALL rate law types (Elementary, Functional, MichaelisMenten).
 void CvodeSimulator::Impl::setup_forward_sensitivities(
-    const TimeSpec &times, const SolverOptions &opts, int ns, double rtol, double atol,
-    const std::vector<double> &atol_v, N_Vector y, CvodeMemGuard &cvode_mem,
-    CvodeUserData &user_data, SensitivityState &sens) {
+    const SolverOptions &opts, int ns, double rtol, double atol, const std::vector<double> &atol_v,
+    N_Vector y, CvodeMemGuard &cvode_mem, CvodeUserData &user_data, SensitivityState &sens) {
     sens.n_p = static_cast<int>(opts.sensitivity.param_names.size());
     sens.n_ic = static_cast<int>(opts.sensitivity.ic_species_names.size());
     sens.n_total = sens.n_p + sens.n_ic;
@@ -6709,8 +6765,7 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     // BNGSIM_SENS_PBAR=unit pins every column to 1.0 from the same binary and the
     // same .so, so a corpus A/B for "is bngsim's parameter-magnitude scaling why
     // AMICI integrates a model we do not" is a one-variable experiment rather
-    // than a two-build comparison. Same idiom as BNGSIM_SENS_ERROR_FLOOR=0 for
-    // issue #177. Diagnostic only: unset is the shipped behaviour, and this is
+    // than a two-build comparison. Diagnostic only: unset is the shipped behaviour, and this is
     // read once at setup.
     //
     // It is NOT "AMICI's configuration", and reading it that way is what the
@@ -7060,32 +7115,27 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     // switch sensitivities back off, so this stays true for the rest of the run.
     sens_active = true;
 
-    // ── Scale-aware sensitivity error control (GH #214) ──────────────────
-    // bngsim integrates concentrations (= amount / V_compartment). For the
-    // sub-picoliter compartments of real cell-biology models, 1/V reaches
-    // ~1e11–1e14, inflating both the state and its sensitivities by that
-    // factor (Smith2013: |s|~1e18 vs AMICI's amount-based ~1e10). The default
-    // CVodeSensEEtolerances derives a single scalar absolute floor per column
-    // (atolS[iS] = atol / pbar[iS]); against a 1e18-magnitude sensitivity that
-    // floor is ~30 orders below the variable, so the CVODES error test demands
-    // sub-machine-eps relative accuracy and the step collapses across a large
-    // discontinuity (Smith's t=2880 insulin restimulation → flag -3).
+    // ── The sensitivities' absolute tolerances (GH #214, issue #2484) ────
+    // atolS[iS][i] = atol_i / max(|p_iS|, 1), and over that, at each step,
+    // kSensStateShare·rtol·|y_i(t)|/|p_iS| (follow_state). The run's tolerances
+    // are statements about y_i, and p·∂y_i/∂p is in the same units, so atol/|p|
+    // holds the one as the state is held: CVODES' own rule
+    // (CVodeSensEEtolerances). Under |p| = 1 that is looser than atol itself, by
+    // whatever p is under 1, and a species smaller than the run's atol/|p| was
+    // then not controlled at all: the column is held to atol as it stands, which
+    // is what AMICI does for every column, until the species' size says less will do.
     //
-    // Instead set a per-(state × parameter) absolute floor proportional to each
-    // sensitivity's own natural magnitude scale[i]/pbar[iS], where scale[i] is a
-    // characteristic size of state i (its initial magnitude, floored at 1). This
-    // is the non-dimensionalizing move: error control becomes relative-per-
-    // component regardless of the unit system. For a well-scaled model (every
-    // state ≤ 1 ⇒ scale[i]=1) it reduces EXACTLY to the EE floor atol/pbar[iS],
-    // so well-scaled models stay byte-identical; only large-magnitude states get
-    // a proportionally relaxed (reachable) floor. rtol still governs the
-    // relative accuracy uniformly. (CVODES clones these vectors internally, so
-    // the guard's lifetime is not load-bearing.)
+    // GH #214 put the size of y_i(0), where over 1, on top of it, for models in
+    // units that make every state 1e11 to 1e18 (Smith2013): there atol/|p| is under
+    // what the arithmetic resolves and the step collapses. But that is a factor
+    // looser for the whole run: BIOMD0000000810's T cells start at 5.6e4, fall to
+    // 7e-15 and come back, with nothing holding their sensitivities at the
+    // bottom, and dT/dlambda_Tc1 came back 4.3e-3 off at rtol 1e-9. The size that
+    // matters is the one y_i has now.
     //
     // Issue #196: when the state axis carries a per-species atol, each column's
-    // floor is built from ROW i's tolerance rather than from the one scalar.
-    // The structure is untouched — atol_i·scale[i]/pbar[iS] — so a constant
-    // vector reproduces this atolS entry for entry, and a caller who asked for
+    // floor is built from ROW i's tolerance rather than from the one scalar. A
+    // constant vector reproduces this atolS entry for entry, and a caller who asked for
     // a decade-spanning state tolerance gets sensitivities held to the same
     // per-species statement instead of having it collapsed back onto one
     // number here.
@@ -7094,17 +7144,8 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     // that rule, and this block reads the ceiling — deliberately, not by
     // inheritance. Turning tracking on therefore leaves the sensitivity
     // tolerances exactly where the same vector would have put them without it.
-    // The alternative, re-deriving atolS from the live state at each refresh,
-    // would make this base TIGHTEN mid-run, and that is the hazard the issue
-    // #183 block below had to add a high-water mark to avoid: CVODES then has
-    // to re-pass an error test it already passed, at a step size chosen under
-    // the looser rule. It would also only be reachable on models that armed the
-    // #177 refresh at all, so it would be a mode that silently applied to some
-    // models and not others. The state axis is what tracking moves.
-    std::vector<double> sens_state_scale(static_cast<size_t>(ns));
-    for (int i = 0; i < ns; ++i) {
-        sens_state_scale[i] = std::max(std::abs(y_data[i]), 1.0);
-    }
+    // The state axis is what tracking moves. (The part below that follows the
+    // state is the same under every state rule.)
     const bool per_species_atol = !atol_v.empty();
     sens.abstolS = NVectorArrayGuard(N_VCloneVectorArray(n_sens, y), n_sens);
     if (!sens.abstolS) {
@@ -7116,57 +7157,34 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     // division by zero, rejected as CV_ILL_INPUT before the first step (issue
     // #326). pbar is finite and non-zero by construction above, which removes
     // the way MODEL1703150000 reached that zero, but not the only way: with a
-    // well-scaled state (scale = 1) and a large enough parameter, atol/pbar
-    // underflows past the smallest subnormal from two perfectly finite numbers.
-    // Clamp to the smallest positive normal — numerically inert, since nothing
-    // in a sensitivity lives at 1e-308, and it retires the failure mode rather
-    // than moving it. (The clamp is a backstop, not the working path: it fires
-    // where the tolerance had already collapsed to nothing.)
+    // large enough parameter, atol/pbar underflows past the smallest subnormal from two perfectly
+    // finite numbers. Clamp to the smallest positive normal — numerically inert, since nothing in a
+    // sensitivity lives at 1e-308, and it retires the failure mode rather than moving it. (The
+    // clamp is a backstop, not the working path: it fires where the tolerance had already collapsed
+    // to nothing.)
     const double kMinAtolS = std::numeric_limits<double>::min();
-    // ── Why this shape stays (issue #354, settled by measurement) ────────
-    // The alternative — drop the /pbar divisor, which is what AMICI's flat atol
-    // amounts to — was swept over the full 1323-model corpus x 2 corrector
-    // methods, one variable, both arms from this binary via the hatch below.
-    // It lost on every axis, so nothing here changes:
+    // ── Why |p| stays in it (issue #354, settled by measurement) ─────────
+    // Dropping the divisor for every parameter, AMICI's rule, was swept over the
+    // 1323-model corpus: it rescued 2 rows and broke 8, six of them models on
+    // CVODES' difference quotient, whose probe the same pbar sets (above). For
+    // |p| > 1 the divisor is also what holds the column as the state is held.
     //
-    //   rescued 2 rows, broke 8   (serially re-verified; a third apparent
-    //                              rescue was a worker that died in the arm)
-    //   max_rel_err vs the same AMICI oracle: IDENTICAL on all 1946 rows that
-    //                              passed both ways — it buys no accuracy at all
-    //   steps (452 models, load-independent): median 1.032x, p90 1.407x
-    //
-    // Six of the eight breaks are difference-quotient models, i.e. the pbar
-    // consumer described above rather than this one. And the framing that
-    // motivated the change does not survive either: CVodeSensEEtolerances
-    // divides by pbar itself ("the scaled sensitivity pbar_i*yS_i has the same
-    // error weight vector calculation as the solution vector"), so the /pbar
-    // half IS CVODES' own rule and scale[i] is what bngsim adds; AMICI reaches
-    // the same place by putting parameters on a log scale and applying the
-    // chain-rule factor p itself (amici/src/model.cpp:1005), which the parity
-    // harness has to pin off to make the two tensors commensurable.
-    //
-    // BNGSIM_SENS_ATOLS=flat drops BOTH factors of the shape above and states the
-    // bare atol for every (row, column) — literally AMICI's rule, which builds
-    // one scalar per column and hands it to CVodeSensSStolerances
-    // (amici/src/solver.cpp:652). The pbar hatch alone does not get there: on a
-    // model whose states are large, scale[i] moves the tolerance further than
-    // pbar does and in the opposite direction (BIOMD0000000879 has N(0) = 2e10
-    // against delta = 1e4). Two knobs, because the two factors are separate
-    // claims and attributing a rescue to one of them means being able to turn
-    // them independently. Diagnostic only; unset is the shipped behaviour.
+    // BNGSIM_SENS_ATOLS=flat states the bare atol for every (row, column),
+    // literally AMICI's rule, which builds one scalar per column and hands it to
+    // CVodeSensSStolerances (amici/src/solver.cpp:652), and leaves the difference
+    // quotient's probe alone, which BNGSIM_SENS_PBAR=unit does not. Diagnostic
+    // only; unset is the shipped behaviour.
     const char *atols_env = std::getenv("BNGSIM_SENS_ATOLS");
     const bool atols_flat = atols_env && std::string(atols_env) == "flat";
-    sens.atolS_base.resize(static_cast<size_t>(n_sens) * static_cast<size_t>(ns));
     for (int iS = 0; iS < n_sens; ++iS) {
         double *atolS_col = N_VGetArrayPointer(sens.abstolS[iS]);
         const double pb = pbar[iS];
         for (int i = 0; i < ns; ++i) {
             const double atol_i = per_species_atol ? atol_v[static_cast<size_t>(i)] : atol;
-            double a = atols_flat ? atol_i : (atol_i * sens_state_scale[i] / pb);
+            double a = atols_flat ? atol_i : atol_i / std::max(pb, 1.0);
             if (!(a > 0.0)) { // also catches NaN
                 a = kMinAtolS;
             }
-            sens.atolS_base[static_cast<size_t>(iS) * ns + i] = a;
             atolS_col[i] = a;
         }
     }
@@ -7175,17 +7193,28 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
         throw std::runtime_error("CVodeSensSVtolerances failed: " + std::to_string(flag));
     }
 
-    // ── The floor under that floor (issue #177) ──────────────────────────
-    // Everything above is a statement about the *magnitude* a sensitivity is
-    // expected to have. It says nothing about the accuracy the arithmetic can
-    // deliver, and on a model whose ∂f/∂p is a difference of large fluxes those
-    // are wildly different numbers: the tolerance asks for 1e-8 of a quantity
-    // computed to ±4e2, and CVODES shrinks h forever chasing it. Arm the
-    // refresh that lifts atolS to that roundoff wherever it sits above the
-    // static floor. Never below: this is a max(), so a model whose arithmetic
-    // is clean keeps exactly the tolerances it had.
-    setup_sens_error_floor(opts, ns, rtol, times.t_end - times.t_start, user_data, sens);
-    refresh_sens_error_floor(cvode_mem, times.t_start, y, user_data, sens, ns);
+    // Not under the hatch that asks for AMICI's rule, which has no such part.
+    if (!atols_flat) {
+        LiveSensTolerances &live = sens.live;
+        live.share.assign(static_cast<size_t>(n_sens), 0.0);
+        bool any = false;
+        for (int iS = 0; iS < n_sens_p; ++iS) {
+            const double share = kSensStateShare * rtol / pbar[iS];
+            live.share[static_cast<size_t>(iS)] = std::isfinite(share) ? share : 0.0;
+            any = any || live.share[static_cast<size_t>(iS)] > 0.0;
+        }
+        if (any) {
+            live.cvode_mem = cvode_mem;
+            live.floors = &sens.abstolS;
+            live.atolS = NVectorArrayGuard(N_VCloneVectorArray(n_sens, y), n_sens);
+            if (!live.atolS) {
+                throw std::runtime_error("N_VCloneVectorArray failed for sensitivity tolerances");
+            }
+            live.weights.set(user_data.atol_tracking, y, rtol, atol, atol_v);
+            user_data.live_sens = &live;
+            install_run_ewt(cvode_mem);
+        }
+    }
 
     flag = CVodeSetSensErrCon(cvode_mem, opts.sensitivity.error_control);
 
@@ -7270,359 +7299,6 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
         }
         user_data.sens_param_pinned = sens_pin_mask.data();
         user_data.sens_param_nominal = sens_pin_nominal.data();
-    }
-}
-
-// ─── Sensitivity error floor (issue #177) ────────────────────────────────────
-//
-// An absolute tolerance is a statement about what counts as negligible. The GH
-// #214 floor above states it in units of the *variable*: atolS[iS][i] =
-// atol·scale[i]/pbar[iS], where scale[i] is a characteristic size of state i.
-// That is the right question for a quantity you can compute to full precision.
-//
-// A sensitivity is not always such a quantity. For column iS the variational
-// equation is ṡ = J·s + ∂f/∂p_iS, so row i's derivative is *assembled* by
-// summing terms, and in a model whose species span many orders those terms
-// cancel: ∂f/∂p can be 1e18 − 1e18, reported as ~0 while carrying ~ε·2e18 of
-// roundoff. Nothing in the reported value records that. A row whose own |s_i|
-// has decayed to zero contributes nothing to rtol·|s_i| either, so atolS is the
-// only thing holding the error weight finite — and set below that roundoff, the
-// error test can never pass at any step size. CVODES shrinks h without bound,
-// chasing accuracy float64 does not have. (Issue #177: 183,219 steps for a
-// two-reaction model whose scalar solve takes 210, and a 0.013 s run that does
-// not finish in 300 s once 16 sensitivity columns are on.)
-//
-// So floor atolS at that roundoff — ε · τ · Σ|term|, per row and per column:
-//
-//   Σ|term|_i  the magnitudes summed into row i. The emitted
-//              bngsim_codegen_sens_term_scale reports the ∂f/∂p half (a value
-//              says nothing about what cancelled to produce it, so this has to
-//              come from the emitter, not from re-reading ∂f/∂p); Σ_j|J_ij||s_j|
-//              is the J·s half, formed here from the analytical Jacobian.
-//   τ          a time scale, because Σ|term| has the units of ṡ and a tolerance
-//              has the units of s. It is exactly the smallest step that RHS
-//              noise alone may force: a step of size h admits ~h·(noise in ṡ) of
-//              error in s, so demanding ε·τ·Σ|term| ≥ that is the statement
-//              "noise may not push h below τ". A genuine accuracy requirement
-//              still shrinks h as far as it likes. Set to a small fraction of
-//              the integration horizon (see kSensFloorTauFraction), which is the
-//              only problem time scale available before the first step.
-//
-// Three things this shape gets right that a global static floor did not, each
-// having killed an earlier attempt on the corpus:
-//
-//   * It is PER ROW. A norm over the whole column overstates a small row's
-//     noise by however far the column spans — seven orders on BIOMD0000000072,
-//     which is what turned a 3.0e-7 median FD error into 2.4e-3 there.
-//   * It carries NO 1/pbar. ∂f/∂p is already in the units of s, so the division
-//     that inflated a 3.32e-18-valued parameter's floor to 40% of its own
-//     column's peak has nothing to divide.
-//   * It is a max() against the existing floor, and Σ|term| is ~ε·(a few) for a
-//     well-scaled model. Every model whose arithmetic is clean keeps exactly the
-//     tolerances — and the step sequence — it had.
-// The unit roundoff of the accumulation. One ε, not a safety multiple of it:
-// the floor is deliberately the smallest defensible one, so that anywhere it
-// binds it binds because the arithmetic genuinely cannot do better.
-static constexpr double kSensFloorEps = std::numeric_limits<double>::epsilon();
-
-// τ = this × the integration horizon. Read as: RHS noise alone may not push the
-// step below a thousandth of the horizon. Picked by measurement, not by taste —
-// see dev/issue177 and the issue thread for the table it came from. Larger fixes
-// more and resolves less; smaller is inert.
-static constexpr double kSensFloorTauFraction = 1e-3;
-
-// Hysteresis on the issue #183 relaxation: a row is declared unresolvable at
-// rtol·|s_i| < ε‖s‖∞ and released only once rtol·|s_i| climbs this far ABOVE
-// ε‖s‖∞. Two failures, one on each side, fix the shape:
-//
-//   * Released as soon as the strict test flips, the floor drops eight orders in
-//     one refresh — CVODES then has to re-pass, at a step size chosen under the
-//     looser rule, an error test it already passed. Smith's columns then worked
-//     at one ladder spacing and failed at both a coarser and a finer one, which
-//     is a lucky refresh time rather than a rule.
-//   * Never released at all, the relaxation outlives the condition. On the #55
-//     SIR model that cost the analytic run 1436 steps against the <1000 its
-//     step-count test pins: a row relaxed early stays relaxed while it grows
-//     back into significance, and the error it is then allowed to carry
-//     propagates through J·s into rows that ARE controlled.
-//
-// A wide band, because the two regimes are ten orders apart and the gap is where
-// the hysteresis is free.
-static constexpr double kSensUnresolvableRelease = 1e6;
-
-void CvodeSimulator::Impl::setup_sens_error_floor(const SolverOptions &opts, int ns, double rtol,
-                                                  double horizon, CvodeUserData &user_data,
-                                                  SensitivityState &sens) {
-    sens.floor_active = false;
-    if (!opts.sensitivity.error_control) {
-        return; // nothing to floor: the error test is off
-    }
-    // BNGSIM_SENS_ERROR_FLOOR=0 restores the pre-#177 tolerances from the same
-    // binary and the same .so — which is what makes the corpus A/B for this
-    // change a one-variable experiment rather than a two-build comparison.
-    const char *hatch = std::getenv("BNGSIM_SENS_ERROR_FLOOR");
-    if (hatch && std::string(hatch) == "0") {
-        return;
-    }
-    double frac = kSensFloorTauFraction;
-    if (const char *fenv = std::getenv("BNGSIM_SENS_ERROR_FLOOR_TAU")) {
-        const double v = c_atof(fenv);
-        if (v > 0.0) {
-            frac = v;
-        }
-    }
-    sens.floor_tau = frac * std::abs(horizon);
-    sens.floor_rtol = rtol;
-    if (!(sens.floor_tau > 0.0)) {
-        return; // a zero-length span has no time scale to state a floor in
-    }
-
-    // Which noise sources are in play. One knob per source, because they are
-    // independent statements about the arithmetic and choosing between them is a
-    // measurement rather than a preference: "terms" is the assembly floor (the
-    // emitted Σ|term| for ∂f/∂p plus Σ_j|J_ij||s_j| for J·s), "colnorm" is the
-    // column's representation floor.
-    bool want_terms = true;
-    sens.floor_do_col_norm = true;
-    if (const char *parts = std::getenv("BNGSIM_SENS_FLOOR_PARTS")) {
-        const std::string p(parts);
-        want_terms = p.find("terms") != std::string::npos;
-        sens.floor_do_col_norm = p.find("colnorm") != std::string::npos;
-    }
-
-    // The ∂f/∂p half of the assembly floor needs the emitted companion; the J·s
-    // half needs an analytical Jacobian. Either alone is a usable
-    // (under-)estimate — every term this cannot see only makes the floor
-    // smaller, i.e. closer to the behaviour that shipped.
-    const auto &spat = model.jacobian_sparsity();
-    sens.floor_do_dfdp_terms = want_terms && user_data.codegen_sens_term_scale_fn != nullptr;
-    sens.floor_do_jac_terms =
-        want_terms && model.analytical_jacobian_complete() && !spat.empty() && spat.nnz > 0;
-    if (!sens.floor_do_dfdp_terms && !sens.floor_do_jac_terms && !sens.floor_do_col_norm) {
-        return;
-    }
-    sens.floor_terms.assign(static_cast<size_t>(ns), 0.0);
-    sens.floor_unresolvable.assign(static_cast<size_t>(sens.n_total) * static_cast<size_t>(ns),
-                                   0.0);
-    sens.floor_jac.assign(sens.floor_do_jac_terms ? static_cast<size_t>(spat.nnz) : 0, 0.0);
-    // BNGSIM_SENS_FLOOR_UNRESOLVABLE=0 restores the pre-#183 tolerances from the
-    // same binary, which is what makes this change's corpus A/B a one-variable
-    // experiment rather than a two-build comparison (as BNGSIM_SENS_ERROR_FLOOR=0
-    // is for #177 and BNGSIM_SENS_FLOOR_LADDER=off for the refresh ladder).
-    if (const char *ur = std::getenv("BNGSIM_SENS_FLOOR_UNRESOLVABLE")) {
-        sens.floor_do_unresolvable = std::string(ur) != "0";
-    }
-    if (const char *uc = std::getenv("BNGSIM_SENS_FLOOR_UNRESOLVABLE_CAP")) {
-        const double v = c_atof(uc);
-        if (v > 0.0) {
-            sens.floor_unresolvable_cap = v;
-        }
-    }
-    sens.floor_active = true;
-}
-
-void CvodeSimulator::Impl::refresh_sens_error_floor(void *cvode_mem, double t, N_Vector y,
-                                                    CvodeUserData &user_data,
-                                                    SensitivityState &sens, int ns) {
-    if (!sens.floor_active) {
-        return;
-    }
-    const int n_sens = sens.n_total;
-    double *y_data = N_VGetArrayPointer(y);
-
-    // |J| once per refresh, shared by every column. The compiled mirror when
-    // there is one, so the Jacobian read here is the Jacobian the step is using.
-    const bool want_jac = sens.floor_do_jac_terms;
-    const auto &spat = model.jacobian_sparsity();
-    if (want_jac) {
-        if (user_data.codegen_jac_sparse_fn) {
-            user_data.codegen_jac_sparse_fn(t, y_data, sens.floor_jac.data(),
-                                            &user_data.codegen_so_data);
-        } else {
-            model.fill_sparse_analytical_jacobian(t, y_data, sens.floor_jac.data());
-        }
-    }
-
-    CodegenSensUserDataForSO so_data;
-    so_data.param_values = user_data.codegen_param_values;
-    so_data.plist = user_data.codegen_plist;
-    so_data.n_sens = user_data.codegen_n_sens;
-    const bool want_terms = sens.floor_do_dfdp_terms && so_data.plist != nullptr;
-
-    bool moved = false;
-    for (int iS = 0; iS < n_sens; ++iS) {
-        double *atolS_col = N_VGetArrayPointer(sens.abstolS[iS]);
-        const double *base = sens.atolS_base.data() + static_cast<size_t>(iS) * ns;
-
-        std::fill(sens.floor_terms.begin(), sens.floor_terms.end(), 0.0);
-        const bool comoving_col =
-            sens.comoving.n_active > 0 && sens.comoving.plist[static_cast<size_t>(iS)] >= 0;
-        if (want_terms && comoving_col) {
-            // Issue #545: this column is forced by the comoving ∂f/∂p, whose terms
-            // are the ones that can cancel in it. The plain one's are unbounded past
-            // the onset and would floor the tolerance away exactly where the column
-            // needs it; a .so without the comoving term scale floors none.
-            if (user_data.codegen_sens_term_scale_comoving_fn != nullptr) {
-                CodegenSensUserDataForSO so_comoving = so_data;
-                so_comoving.plist = sens.comoving.plist.data();
-                user_data.codegen_sens_term_scale_comoving_fn(
-                    n_sens, t, y_data, iS, sens.floor_terms.data(), &so_comoving);
-            }
-        } else if (want_terms) {
-            // An IC column's plist entry is the one-past-the-end sentinel, so
-            // this hits the emitted switch's default arm and returns zeros —
-            // correct, an IC column has no ∂f/∂p term at all.
-            user_data.codegen_sens_term_scale_fn(n_sens, t, y_data, iS, sens.floor_terms.data(),
-                                                 &so_data);
-        }
-        const double *s = N_VGetArrayPointer(sens.yS[iS]);
-        if (want_jac) {
-            // Σ_j |J_ij|·|s_j| over the CSC pattern: one O(nnz) pass, no
-            // cancellation, which is the whole point — the signed J·s is
-            // already what CVODES computes.
-            for (int j = 0; j < ns; ++j) {
-                const double sj = std::abs(s[j]);
-                if (!(sj > 0.0)) {
-                    continue;
-                }
-                for (int64_t k = spat.col_ptrs[static_cast<size_t>(j)];
-                     k < spat.col_ptrs[static_cast<size_t>(j) + 1]; ++k) {
-                    sens.floor_terms[static_cast<size_t>(
-                        spat.row_indices[static_cast<size_t>(k)])] +=
-                        std::abs(sens.floor_jac[static_cast<size_t>(k)]) * sj;
-                }
-            }
-        }
-
-        // The column's own representation floor. Everything above is about the
-        // arithmetic that *forms* ṡ; this is about the arithmetic that carries
-        // s. Each BDF step solves (I − γJ)Δ = r for the whole column at once, so
-        // every entry of the result is assembled from quantities of size
-        // ‖s‖∞ and inherits ~ε‖s‖∞ of absolute error whatever its own size. A
-        // row asked for accuracy below that is being asked for digits the column
-        // does not carry. Unlike the term scale this is in the units of s
-        // already, so it takes no τ — and it is zero at t=0, where the term
-        // scale is what covers the run.
-        double col_norm = 0.0;
-        if (sens.floor_do_col_norm) {
-            for (int i = 0; i < ns; ++i) {
-                col_norm = std::max(col_norm, std::abs(s[i]));
-            }
-        }
-        const double col_floor = kSensFloorEps * col_norm;
-
-        for (int i = 0; i < ns; ++i) {
-            double noise =
-                std::max(kSensFloorEps * sens.floor_tau * sens.floor_terms[i], col_floor);
-            // ── Rows the column cannot resolve to rtol (issue #183) ──────────
-            //
-            // col_floor = ε‖s‖∞ is the absolute noise every entry of the column
-            // carries. A row asked for rtol·|s_i| tighter than that is being
-            // asked for digits the column does not have, and no step size
-            // supplies them: rtol·|s_i| < ε‖s‖∞ says exactly "row i's relative
-            // band is finer than the column's own noise". #177 floored atolS at
-            // the roundoff of the sum that FORMS ṡ; this is the roundoff of the
-            // column that CARRIES s, and neither implies the other.
-            //
-            // The floor to state there is |s_i| itself — the row is not error-
-            // controlled beyond its own size, which is the honest reading of a
-            // value that is noise. Measured, not chosen: Smith's k7 needed
-            // atolS ≈ 1.6·|s_i| on the binding row and k8 ≈ 0.73·|s_i|, from
-            // columns whose norms differ by seven orders.
-            //
-            // The test separates the two cases by ten orders of magnitude, so it
-            // is nothing like a knife edge: at Smith's t≈19.3 the binding row
-            // sits 36 ulps of ‖s‖∞ above zero, while sens_scale_cancellation's
-            // one live row sits 4.5e15 of them — the whole of float64. A row
-            // that carries its column is never touched, which is what keeps
-            // #177's accuracy test green.
-            //
-            // Self-correcting, too: Akt_P2's sensitivity climbs 13 orders out of
-            // this regime between t=19 and t=24, and the next refresh finds it
-            // resolvable again and stops relaxing it.
-            //
-            // Held as a high-water mark, per (row, column). A floor that TIGHTENS
-            // mid-run is a step-controller hazard in its own right — CVODES has
-            // to re-pass an error test it already passed, at a step size chosen
-            // under the looser rule — and this rule is not naturally monotone:
-            // Akt_P2 leaves the unresolvable regime by growing 13 orders, which
-            // without the mark drops its floor eight orders in one refresh. That
-            // showed up as the fix working at one ladder spacing and failing at
-            // both a coarser and a finer one, which is the signature of a lucky
-            // refresh time rather than a rule.
-            const double s_i = std::abs(s[i]);
-            if (sens.floor_do_unresolvable) {
-                double &mark = sens.floor_unresolvable[static_cast<size_t>(iS) * ns + i];
-                const double band = sens.floor_rtol * s_i;
-                if (band < col_floor) {
-                    // Capped at kSensUnresolvableCap ulps of the column. Without
-                    // the cap the rule reads "fewer than 1/rtol digits" and hands
-                    // every such row a 100% relative tolerance — an eight-order
-                    // window, so a row still carrying six good digits is released
-                    // from error control entirely. The rows this is for are far
-                    // deeper than that: Smith's binding row sits 36 ulps of ‖s‖∞
-                    // above zero, so the cap does not bind where it matters and
-                    // does bind everywhere it should.
-                    mark = std::max(mark, std::min(s_i, sens.floor_unresolvable_cap * col_floor));
-                } else if (band > kSensUnresolvableRelease * col_floor) {
-                    mark = 0.0; // resolvable again, by a margin
-                }
-                noise = std::max(noise, mark);
-            }
-            // A non-finite state makes a non-finite term scale; keep the static
-            // floor there rather than handing CVODES a NaN tolerance, which it
-            // would silently propagate into every error weight.
-            const double want = (std::isfinite(noise) && noise > base[i]) ? noise : base[i];
-            moved = moved || (want != atolS_col[i]);
-            if (base[i] > 0.0) {
-                sens.floor_max_relax = std::max(sens.floor_max_relax, want / base[i]);
-            }
-            atolS_col[i] = want;
-        }
-    }
-
-    ++sens.floor_refreshes;
-    // BNGSIM_SENS_FLOOR_DEBUG traces the floor against the step size, which is
-    // the pair that says whether a refresh arrived in time: raising a tolerance
-    // after CVODES has crawled to h~1e-13 does not recover the step controller.
-    // ``lo`` is over rows with a nonzero s — a row whose sensitivity is exactly
-    // zero contributes exactly zero to the WRMS norm however small its tolerance
-    // is, so the unrestricted minimum is a decoy (it cost real time to learn).
-    if (std::getenv("BNGSIM_SENS_FLOOR_DEBUG")) {
-        long nst = 0, netf = 0, ncfn = 0, snetf = 0, sncfn = 0;
-        double h = 0.0;
-        CVodeGetNumSteps(cvode_mem, &nst);
-        CVodeGetLastStep(cvode_mem, &h);
-        CVodeGetNumErrTestFails(cvode_mem, &netf);
-        CVodeGetNumNonlinSolvConvFails(cvode_mem, &ncfn);
-        CVodeGetSensNumErrTestFails(cvode_mem, &snetf);
-        CVodeGetSensNumNonlinSolvConvFails(cvode_mem, &sncfn);
-        double lo = std::numeric_limits<double>::infinity(), hi = 0.0;
-        for (int iS = 0; iS < n_sens; ++iS) {
-            const double *c = N_VGetArrayPointer(sens.abstolS[iS]);
-            const double *sv = N_VGetArrayPointer(sens.yS[iS]);
-            for (int i = 0; i < ns; ++i) {
-                if (sv[i] != 0.0) {
-                    lo = std::min(lo, c[i]);
-                }
-                hi = std::max(hi, c[i]);
-            }
-        }
-        std::fprintf(stderr,
-                     "[sens-floor] #%d t=%g nst=%ld h=%.3e tau=%.3e live atolS in [%.3e, %.3e] "
-                     "max relax=%.3e moved=%d etf=%ld/%ld cf=%ld/%ld\n",
-                     sens.floor_refreshes, t, nst, h, sens.floor_tau, lo, hi, sens.floor_max_relax,
-                     static_cast<int>(moved), snetf, netf, sncfn, ncfn);
-    }
-    if (!moved) {
-        return; // the tolerances CVODES already holds are these tolerances
-    }
-    const int flag = CVodeSensSVtolerances(cvode_mem, sens.floor_rtol, sens.abstolS.arr);
-    if (flag != CV_SUCCESS) {
-        // A refresh is an optimization, not a correctness requirement: the
-        // tolerances already installed remain in force. Disarm rather than
-        // abort a run that is otherwise proceeding.
-        sens.floor_active = false;
     }
 }
 
@@ -17877,51 +17553,6 @@ template <class Failure>
     throw Failure(on_the_runs_clock(e.what(), origin));
 }
 
-// The refresh times of a run's sensitivity error floor (issue #177): a
-// geometric ladder of early times, decades below the horizon, which run()
-// takes as single steps of CVODES (see there). Empty where the floor is off,
-// or BNGSIM_SENS_FLOOR_LADDER=off.
-std::vector<double> sens_floor_ladder(const SensitivityState &sens, double t_start,
-                                      const std::vector<double> &t_out) {
-    std::vector<double> floor_times;
-    const char *ladder_env = std::getenv("BNGSIM_SENS_FLOOR_LADDER");
-    const std::string ladder_mode(ladder_env ? ladder_env : "");
-    const bool ladder_off = ladder_mode == "off";
-    double ladder_first = 1e-6;
-    if (const char *lf = std::getenv("BNGSIM_SENS_FLOOR_LADDER_FIRST")) {
-        const double v = c_atof(lf);
-        if (v > 0.0 && v < 1.0) {
-            ladder_first = v;
-        }
-    }
-    // Rungs per decade, not one per decade. A decade-spaced ladder leaves
-    // Smith's k8 a gap from t=2.4 to t=24 with the transition at t≈20 inside it,
-    // and the run dies in the gap. Halving is where the ladder stops being the
-    // variable: 14/16 columns at ratio 10, 16/16 at 3.16, 2 and 1.5 alike. That
-    // monotonicity is the point — a rule that needs a particular spacing is
-    // fitted to it, and this one only needed the mark below to become one.
-    // Free in wall clock (measured at ±0.5 ms across the corpus): the rungs are
-    // single steps CVODES was taking anyway, and a refresh that changes nothing
-    // never calls CVodeSensSVtolerances.
-    double ladder_ratio = 2.0;
-    if (const char *lr = std::getenv("BNGSIM_SENS_FLOOR_LADDER_RATIO")) {
-        const double v = c_atof(lr);
-        if (v > 1.0) {
-            ladder_ratio = v;
-        }
-    }
-    if (sens.floor_active && !ladder_off) {
-        const double span = t_out.empty() ? 0.0 : (t_out.back() - t_start);
-        for (double f = ladder_first; f < 1.0; f *= ladder_ratio) {
-            const double tf = t_start + f * span;
-            if (tf > t_start) {
-                floor_times.push_back(tf);
-            }
-        }
-    }
-    return floor_times;
-}
-
 void CvodeSimulator::Impl::begin_run_records(const double *y_start, int ns) {
     event_fires.clear();
     state_crossings.clear();
@@ -18504,8 +18135,7 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // codegen sensitivity RHS hold raw pointers into, so it is declared here,
     // alongside the other guards, and lives for the whole integration.
     SensitivityState sens;
-    impl_->setup_forward_sensitivities(times, opts, ns, rtol, atol, atol_v, y, cvode_mem, user_data,
-                                       sens);
+    impl_->setup_forward_sensitivities(opts, ns, rtol, atol, atol_v, y, cvode_mem, user_data, sens);
 
     // Aliases for the names the recording blocks and the integration loop
     // below already use. The jump handlers take `sens` itself, so the method /
@@ -21347,32 +20977,6 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
         }
     }
 
-    // ─── Early refresh points for the sensitivity error floor (issue #177) ───
-    //
-    // The floor set at t=0 is right for every row whose ∂f/∂p already has terms
-    // there, but a row whose species starts empty has none yet — its terms
-    // appear as the trajectory fills it in, and by the first *output* point
-    // CVODES may already have crawled to h~1e-13, where raising a tolerance no
-    // longer recovers the step controller (that is exactly how the "relax on a
-    // demonstrated stall" attempt on this issue died). So refresh on a geometric
-    // ladder of early times as well, decades below the horizon, while h is still
-    // near where the solver started.
-    //
-    // These rungs are NOT extra CVode() output targets. They were, and that was
-    // not free: CVODES sizes its first step from the distance to the first tout
-    // (cvHin's hub = 0.1·tdist), so an early target rewrites h0 and with it the
-    // whole step sequence — measured on 309 corpus models as moving nearly every
-    // one of them, which is why the ladder shipped gated on the floor binding at
-    // t=0 and so never ran for the models issue #183 is about. Single-stepping to
-    // the SAME tout is free by construction: CV_ONE_STEP takes exactly the steps
-    // CV_NORMAL would and simply hands each one back. Re-measured that way, the
-    // only models that move are the ones whose floor genuinely binds (9 of 309),
-    // because a refresh that finds no row above its static floor never calls
-    // CVodeSensSVtolerances at all.
-    const std::vector<double> floor_times = sens_floor_ladder(sens, times.t_start, t_out);
-    size_t next_floor_time = 0;
-    int floor_single_steps = 0;
-
     // ─── Watching the state switches of a run with sensitivities ─────────────
     // (issues #926, #952)
     //
@@ -22367,49 +21971,6 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                     target_is_event = true;
                 }
             }
-            // …and the next issue #177 floor-refresh time. NOT as an extra
-            // output target: CVODES sizes its first step from the distance to
-            // the first tout (cvHin's hub = 0.1·tdist), so an early stop
-            // rewrites h0 and with it the entire step sequence — measured on the
-            // corpus, an extra early target moves nearly every model, which is
-            // why this ladder shipped disarmed for everything that did not
-            // already need it at t=0 (and therefore for 15 of Smith's 16
-            // columns, issue #183). Single-stepping instead is free by
-            // construction: CV_ONE_STEP takes exactly the steps CV_NORMAL would,
-            // to exactly the same tout, and simply hands each one back.
-            while (next_floor_time < floor_times.size() &&
-                   floor_times[next_floor_time] <= static_cast<double>(t_now) + 1e-15) {
-                ++next_floor_time;
-            }
-            // CV_ONE_STEP does not stop short for tout — it takes the step it
-            // was going to take and hands it back — so single-stepping may never
-            // be allowed to cross t_target. Crossing it reorders the run against
-            // anything that lives exactly there: on BIOMD0000000104, whose event
-            // triggers on `time > 1`, a step that ran past t=1 found that root
-            // and applied the assignment BEFORE the t=1 sample was recorded, so
-            // the output carried the post-event state that `time > 1` is
-            // strictly false for. It reads as a 60% state difference at an
-            // identical step count — the signature of a discrete jump landing on
-            // the wrong side of a sample, which no tolerance change produces.
-            //
-            // Against CVODES' INTERNAL time, not t_now. The two are not the same
-            // number: CV_NORMAL integrates past its tout and interpolates back,
-            // so after an output point t_now is the interpolated t_out[i] while
-            // tn already sits beyond it. Ask with t_now and this single-steps in
-            // exactly the case where CV_NORMAL would have returned t_out[i+1] by
-            // interpolation without stepping at all — one extra step, on a model
-            // whose floor never binds. cv_next_h is the step about to be
-            // attempted and a step only ever shrinks from there (error-test
-            // failures), so tn + next_h bounds where it can end. Before the first
-            // step next_h is 0, which is safe for its own reason: cvHin caps h0
-            // at 0.1·|tout − t0|, so the opening step cannot reach t_target.
-            sunrealtype tn_now = 0.0;
-            double next_h = 0.0;
-            CVodeGetCurrentTime(cvode_mem, &tn_now);
-            CVodeGetCurrentStep(cvode_mem, &next_h);
-            const bool step_for_floor =
-                next_floor_time < floor_times.size() && !target_is_event &&
-                static_cast<double>(tn_now) + std::abs(next_h) < t_target - 1e-15;
             const double t_before_step = static_cast<double>(t_now);
 
             // ─── Stop cleanly at the next switch time (issue #48) ────────────
@@ -22712,32 +22273,10 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                 }
             }
 
-            // …and never while the issue #48 switch stop time is armed. That
-            // machinery wants an undisturbed approach to t*: CVodeSetStopTime
-            // clamps the final step to land exactly on the crossing so the whole
-            // approach stays on the before-branch and the kink never enters an
-            // error test, and a refresh landing inside that approach moves the
-            // tolerances the approach is being taken under. Measured as
-            // test_switch_time_sensitivity's wide-spread cases failing outright
-            // (CV_ERR_FAILURE at t=29) — the switch tests are delicate about the
-            // last step before t* for exactly the reasons issue #82 documents.
-            // NOT suppressed by an issue #305 crossing stop, though, and the
-            // difference matters: the #48 stop is armed only as the run closes
-            // on t*, while a crossing stop is armed from wherever the run is to
-            // wherever the next crossing is — on Smith_BMCSystBiol2013 that is
-            // the whole 240-unit horizon. Suppressing the ladder for its
-            // duration turns the #177 floor off for the entire run, and the
-            // #183 columns it exists for then collapse the step at t≈23 and
-            // spend the wall-clock budget. There is nothing to protect anyway:
-            // a crossing stop carries no jump whose accuracy depends on the
-            // tolerances the approach was taken under, and CVODE honours tstop
-            // in CV_ONE_STEP just as it does in CV_NORMAL, so the step still
-            // lands exactly on the crossing.
-            const bool one_step = step_for_floor && !stop_at_switch;
             // Issue #998: a stretch not yet seen is watched step by step, so
             // that a step can be looked inside before it is taken. CV_ONE_STEP
             // takes the step CV_NORMAL would, to the same tout, and hands it back;
-            // but it does not stop short for tout, so (issue #177's rule) a
+            // but it does not stop short for tout, so a
             // step that could cross t_target is taken in CV_NORMAL, which reads
             // the row out of it and searches for roots only up to it. Before
             // the first step of a stretch its size is cvHin's, within a tenth
@@ -22751,8 +22290,8 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
             // Nor while a state switch's residual is held off the root search
             // (issue #908), which is searched at every return, or a column is
             // in a comoving frame: there the calls are main's.
-            if (looks_inside && look_open && !one_step && state_switch_hold.n_held == 0 &&
-                no_comoving_frame() && !look_left_to_max_step(static_cast<double>(look_tn))) {
+            if (looks_inside && look_open && state_switch_hold.n_held == 0 && no_comoving_frame() &&
+                !look_left_to_max_step(static_cast<double>(look_tn))) {
                 const double tn = static_cast<double>(look_tn);
                 const double window = kLookWindow * ((next_crossing < crossing_stops.size()
                                                           ? crossing_stops[next_crossing].t_star
@@ -22839,8 +22378,8 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                     CVodeSetMaxNumSteps(cvode_mem, 1);
                 }
                 refuse_a_restart_too_far(cvode_mem, model, y, look_tout, rtol, atol, atol_v);
-                flag = CVode(cvode_mem, look_tout, y, &t_ret,
-                             (one_step || first_alone) ? CV_ONE_STEP : CV_NORMAL);
+                flag =
+                    CVode(cvode_mem, look_tout, y, &t_ret, first_alone ? CV_ONE_STEP : CV_NORMAL);
                 if (flag >= 0)
                     refuse_a_clock_past_the_doubles(cvode_mem); // issue #1838
                 if (one_normal_step) {
@@ -23360,22 +22899,6 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                 }
             }
 
-            // Issue #177: a single step taken only so the sensitivity error
-            // floor can be re-derived from the live state. Nothing is recorded
-            // here — this is not an output point — and the loop simply goes
-            // round again, in CV_NORMAL once the ladder is spent.
-            //
-            // Only on a plain CV_SUCCESS. A root or a switch stop time can end
-            // the step instead, and those returns belong to the handlers below;
-            // taking this branch would skip the event fire or the issue #48
-            // switch jump entirely. next_floor_time is left alone in that case,
-            // so the refresh simply happens on a later step.
-            //
-            // The step may also overshoot t_target, since CV_ONE_STEP does not
-            // stop short for it. That is why nothing is recorded from this
-            // branch: the next pass sees t_now ≥ t_target, drops back to
-            // CV_NORMAL, and CVODES interpolates y(t_target) out of the step
-            // just taken — the same value, from the same step.
             if (first_alone || one_normal_step || look_tout < t_target) {
                 ++look_watched;
             }
@@ -23383,8 +22906,7 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                 // A step alone, or a few, of a stretch not yet looked at (issue
                 // #998): short of t_target, so nothing is recorded, and the
                 // next pass looks before it steps on. Such a call ends no
-                // batch, so the watch counts its steps, as a step the error
-                // floor takes alone does. And a step that moved the time not
+                // batch, so the watch counts its steps. And a step that moved the time not
                 // at all leaves the stretch to CVODE's batches, whose ends are
                 // where the watch can tell a stall from a step (issue #1283's
                 // t + h == t: after a step alone CVODE's next is already grown
@@ -23405,41 +22927,6 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                 }
                 continue;
             }
-            if (one_step && flag == CV_SUCCESS) {
-                // A step that advanced t not at all is the collapsed step size
-                // of issue #54, and single-stepping hides it: CV_ONE_STEP never
-                // returns CV_TOO_MUCH_WORK, so retry_while_advancing — the thing
-                // that turns that stall into a diagnosable error naming t and h
-                // — is never consulted, and the run burns its whole wall-clock
-                // budget instead. Abandon the rest of the ladder the moment a
-                // step buys nothing, and likewise once single-stepping has cost
-                // a full max_steps batch, so the fallback is always CV_NORMAL's
-                // existing handling rather than an unbounded crawl.
-                if (static_cast<double>(t_ret) <= t_before_step ||
-                    ++floor_single_steps >= impl_->max_steps) {
-                    next_floor_time = floor_times.size();
-                    continue;
-                }
-                // A step at a time ends no batch, so the watch counts its own:
-                // a state that starts empty keeps the ladder going for most of
-                // a run.
-                if (watch) {
-                    watch_after(watch_batch, static_cast<double>(t_ret), t_before_step);
-                }
-                bool crossed = false;
-                while (next_floor_time < floor_times.size() &&
-                       floor_times[next_floor_time] <= static_cast<double>(t_ret) + 1e-15) {
-                    ++next_floor_time;
-                    crossed = true;
-                }
-                sunrealtype t_tmp;
-                if (crossed && CVodeGetSens(cvode_mem, &t_tmp, yS_guard.arr) == CV_SUCCESS) {
-                    impl_->refresh_sens_error_floor(cvode_mem, static_cast<double>(t_ret), y,
-                                                    user_data, sens, ns);
-                }
-                continue;
-            }
-
             // An output point: asked where a few steps have gone by, and at
             // the run's last one where any has, so that a run of fewer steps
             // than a batch is asked before it returns.
@@ -25015,15 +24502,6 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
                 record_observable_output_sensitivities(i, sens_ptrs.data());
                 record_expression_output_sensitivities(i, static_cast<double>(t_ret),
                                                        sens_ptrs.data());
-                // Issue #177: the magnitudes being summed move with the state,
-                // so re-derive the roundoff floor here — where the run holds
-                // control and yS_guard already carries s(t_ret) from the
-                // CVodeGetSens above. The floor set at t=0 covers the models
-                // whose ∂f/∂p is large from the start (it depends on y, not on
-                // s, so unlike the J·s half it is not zero there); this covers a
-                // model that starts small and grows into the same problem.
-                impl_->refresh_sens_error_floor(cvode_mem, static_cast<double>(t_ret), y, user_data,
-                                                sens, ns);
             }
         }
         // The largest the species have been, and the state at a time a

@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 from pathlib import Path
 
 import bngsim
@@ -492,39 +493,44 @@ def test_a_series_a_floor_holds_is_named_and_judged_on_its_column(
         assert by["sensitivity_fd"]["status"] == "pass", by["sensitivity_fd"]
 
 
-@pytest.mark.parametrize("rtol", [2e-8, 8e-8, 9.9e-8, 1e-7, 2e-7, 2.759e-7])
-def test_a_series_converging_slowly_is_not_read_as_held_by_a_floor(rtol):
-    # Issue #1962: at these rtols BIOMD0000000810's gamma_C series err by 0.4%
-    # to 3.5% of their peaks against a run at rtol 1e-12, and their error
-    # often barely moves at rtol/10 and drops at rtol/100. The tier read their
-    # second move, as large as the first or larger, as a floor's and passed
-    # every one of these runs. T_H1's moves are 1e8 to 1e9 of its floor, and
-    # IL2's, whose peak is 1.9e5 floors, at least 190: never a floor's.
+@pytest.mark.parametrize(
+    ("rtol", "atol"),
+    [(2e-8, 1e-8), (8e-8, 1e-8), (9.9e-8, 1e-8), (1e-7, 1e-8), (2.759e-7, 1e-8)]
+    + [(2e-7, 1e-6), (6e-7, 1e-5)],
+)
+def test_a_series_converging_slowly_is_not_read_as_held_by_a_floor(rtol, atol):
+    # Issue #1962: BIOMD0000000810's gamma_C series err by up to a few percent
+    # of their peaks against a run at rtol 1e-12, and their error often barely
+    # moves at rtol/10 and drops at rtol/100. The tier read their second move,
+    # as large as the first or larger, as a floor's and passed the runs at the
+    # first five of these. Their moves are never a floor's.
     path = Path(__file__).resolve().parents[2] / "tests" / "data" / "BIOMD0000000810.xml"
     params = ["gamma_C", "delta_Treg", "myu_TcS", "k6", "tck"]
     r = Simulator(Model.load(path), method="ode", sensitivity_params=params).run(
-        t_span=(0, 500), n_points=21, rtol=rtol
+        t_span=(0, 500), n_points=21, rtol=rtol, atol=atol
     )
     ctx = _check._Context(r, r.record, None)
     v = _check_sensitivity.check_sensitivity(ctx)
     held = set(_check_sensitivity._named(_check_sensitivity._context(ctx), ctx.sens_drift[3]))
     assert not held & {"dType_I_T_helper_Cell_T_H1/dgamma_C", "dCytokine_IL2/dgamma_C"}, held
-    # The verdict too, where the move is well past the bound (at 2e-8 to
-    # 9.9e-8 it is 1.5 to 3 times it, and a different step sequence moves it).
-    if rtol >= 1e-7:
+    # The verdict too, where the move is well past the bound whatever the step
+    # sequence: 1.9% to 6.1% off in the last two, and 3 to 14 times the bound.
+    # At an atol of 1e-8 the run is closer than that since issue #2484.
+    if atol > 1e-8:
         assert v["status"] == "diff", v
 
 
-@pytest.mark.parametrize("rtol", [5.151e-9, 1.314e-8])
+@pytest.mark.parametrize("rtol", [6e-7, 6.006e-7])
 def test_a_series_whose_error_is_flat_over_the_first_decade_is_found_at_the_second(rtol):
-    # Issue #1967: at these rtols BIOMD0000000810's IL2 and T_H1 gamma_C
-    # series are 0.8% to 0.9% off against a run at rtol 1e-12, but move only
-    # 5e-4 to 8e-4 of their peaks at rtol/10: their error is about the same
-    # there. To rtol/100 they move 7e-3 to 9e-3, seven to nine times the bound.
+    # Issue #1967: here BIOMD0000000810's gamma_C series are 2% off against a
+    # run at rtol 1e-12, but can move as little as 9e-5 of their peaks at
+    # rtol/10: their error is about the same there. To rtol/100 they move
+    # 4.6e-3 to 6.4e-3, five times the bound. (At the rtols the issue names the
+    # run is no longer that far off: issue #2484.)
     path = Path(__file__).resolve().parents[2] / "tests" / "data" / "BIOMD0000000810.xml"
     params = ["gamma_C", "delta_Treg", "myu_TcS", "k6", "tck"]
     r = Simulator(Model.load(path), method="ode", sensitivity_params=params).run(
-        t_span=(0, 500), n_points=21, rtol=rtol
+        t_span=(0, 500), n_points=21, rtol=rtol, atol=1e-6
     )
     # The two moves themselves swing with the step sequence (a 1e-6 change of
     # rtol moves value_10 fivefold); the verdict holds, and the synthetic case
@@ -697,13 +703,55 @@ def test_a_quotient_run_past_the_run_s_own_timeout_leaves_that_column_unjudged(m
 
 
 def test_the_floor_is_the_atol_the_solver_held_each_series_to():
-    # atolS_ij = atol_i·max(|x_i(0)|, 1)/|p_j|: the k column's floor is
-    # 1e-8·100/0.5, the A0 column's 1e-8·100/100, the initial amount's 1e-8·100.
+    # atolS_ij = atol_i/max(|p_j|, 1): the k column's floor is 1e-8 (k = 0.5),
+    # the A0 column's 1e-8/100, the initial amount's 1e-8.
     r = _decay()
     ctx = _check._Context(r, r.record, None)
     cols = _check_sensitivity._Columns(ctx)
     assert cols.names == ["k", "A0", "A()"]
-    assert cols.atol[0] == pytest.approx([1e-8 * 100 / 0.5, 1e-8, 1e-6])
+    assert cols.atol[0] == pytest.approx([1e-8, 1e-10, 1e-8])
+
+
+def test_the_share_of_the_species_is_the_solver_s():
+    src = Path(__file__).resolve().parents[2] / "src" / "cvode_simulator.cpp"
+    if not src.exists():
+        pytest.skip("src/cvode_simulator.cpp is not in this checkout")
+    found = re.search(r"kSensStateShare = ([0-9.e+-]+);", src.read_text(encoding="utf-8"))
+    assert found and float(found[1]) == _check_sensitivity.STATE_SHARE
+
+
+def _weak(feeds: float, **run):
+    """X = 1e6 is held to rtol, and a change of q moves it by *feeds*·1e-6 of
+    itself: q makes W, which feeds X beside the 1e6 k1 makes."""
+    ant = f"""
+    model weak
+      J1: -> X; k1
+      J2: X -> ; X
+      J3: -> W; q - W
+      J4: -> X; {feeds!r}*W
+      k1 = 1e6; q = 1
+      X = 1e6; W = 0
+    end
+    """
+    sim = Simulator(Model.from_antimony_string(ant), method="ode", sensitivity_params=["q"])
+    r = sim.run(t_span=(0, 10), n_points=21, **run)
+    return r, _check_sensitivity._Columns(_check._Context(r, r.record, None))
+
+
+def test_a_response_under_what_the_species_is_held_to_is_not_resolved():
+    """At rtol 1e-6, X is held to 1, and dX/dq is of that order or a thousandth
+    of it. It is the first the run resolves; the other is named as near zero and
+    not judged on its peak (issue #2484)."""
+    for feeds, below in ((10.0, False), (1e-2, True)):
+        r, cols = _weak(feeds, rtol=1e-6, atol=1e-9)
+        i = cols.species.index("X")
+        assert bool(cols.below_state[i, 0]) is below, feeds
+        # It widens no allowance: the floor of both is that of the atol.
+        assert cols.atol[i, 0] == pytest.approx(1e-9)
+        assert r.check(["sensitivity"])["ok"] is True
+    # At an rtol that holds X to less than the response, it is resolved.
+    _, cols = _weak(1e-2, rtol=1e-10, atol=1e-9)
+    assert not cols.below_state.any()
 
 
 # ─── The difference quotient ─────────────────────────────────────────────────
@@ -1115,7 +1163,7 @@ def test_a_value_every_solve_gives_as_nan_fails_the_tolerance_tier(monkeypatch):
 
 def test_a_quotient_diff_on_unconverged_series_says_to_tighten():
     r = Simulator(examples.load("chain"), method="ode", sensitivity_params=["k1", "k2"]).run(
-        t_span=(0, 20), n_points=21, rtol=3e-2, atol=1e-4
+        t_span=(0, 20), n_points=21, rtol=1e-1, atol=1e-3
     )
     rep = r.check(["sensitivity_fd"])
     v = rep["checks"][0]
@@ -1185,7 +1233,7 @@ end
 
 @pytest.mark.parametrize(("share", "status"), [(0.5, "pass"), (1.05, "diff")])
 def test_a_series_at_zero_is_judged_on_its_column_s_peak(monkeypatch, share, status):
-    # dC/dk is 0 throughout and its atolS 1e-8/0.5: the tighter run reading it
+    # dC/dk is 0 throughout and its atolS 1e-8: the tighter run reading it
     # at a share of a thousandth of its column's peak (dA/dk's) past 100 atolS
     # is within the bound on that scale, and past it at a little more.
     r = Simulator(Model.from_antimony_string(NR), method="ode", sensitivity_params=["k"]).run(
@@ -1200,7 +1248,7 @@ def test_a_series_at_zero_is_judged_on_its_column_s_peak(monkeypatch, share, sta
             return out
         out = copy.copy(out)
         s = np.asarray(out._sensitivities, dtype=float).copy()
-        s[5, 1, 0] = share * 1e-3 * col_peak + 100 * 2e-8
+        s[5, 1, 0] = share * 1e-3 * col_peak + 100 * 1e-8
         out._sensitivities = s
         return out
 
@@ -1219,8 +1267,8 @@ def test_the_quotient_names_a_series_it_does_not_resolve():
 
 
 def test_a_column_s_roundoff_is_a_floor_under_its_small_entries():
-    # B starts at 0 (atolS 1e-8·1/0.5) and is made from A = 1e12: dB/dk is of
-    # order 1e12, and every entry of that column carries eps of it.
+    # B starts at 0 and is made from A = 1e12: dB/dk is of order 1e12, and
+    # every entry of that column carries eps of it, past their atolS of 1e-8.
     ant = """
     model big
       J1: A -> B; k*A
@@ -1234,9 +1282,8 @@ def test_a_column_s_roundoff_is_a_floor_under_its_small_entries():
     ctx = _check._Context(r, r.record, None)
     cols = _check_sensitivity._Columns(ctx)
     colmax = np.abs(np.asarray(r._sensitivities)[:, :, 0]).max()
-    assert cols.atol[1, 0] == pytest.approx(np.finfo(float).eps * colmax)
-    assert cols.atol[1, 0] > 1e-8 / 0.5
-    assert cols.atol[0, 0] == pytest.approx(1e-8 * 1e12 / 0.5)
+    assert cols.atol[:, 0] == pytest.approx(np.finfo(float).eps * colmax)
+    assert cols.atol[1, 0] > 1e-8
 
 
 def test_a_budget_that_runs_out_telling_a_floor_from_the_tolerance_is_a_timeout(monkeypatch):

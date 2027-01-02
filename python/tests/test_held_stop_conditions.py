@@ -207,8 +207,7 @@ def test_a_condition_never_met_gives_the_run_without_it(model, kind, n_points, c
 @pytest.mark.parametrize("span", [1e3, 1e5])
 def test_asking_changes_no_step_of_a_long_stretch(model, span, columns):
     """Between a switch and a row far away the engine steps on its own, and asked for a condition
-    it takes the same steps. With columns it also raises their error floors as it goes, one step
-    at a time."""
+    it takes the same steps, with columns too."""
     run = {"t_span": (0.0, span), "n_points": 5}
     for kind in ("plain", "time", "state"):
         plain = _sim(model(kind), columns=columns).run(**run)

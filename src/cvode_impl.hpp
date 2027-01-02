@@ -433,10 +433,10 @@ struct StateSwitchHold {
 // run's start, and each restart, whose state and parameters an event may have
 // moved.
 //
-// The watch is the run's error-weight function (cvode_watched_ewt), which CVODE
+// The watch is the run's error-weight function (cvode_run_ewt), which CVODE
 // calls with the state at the end of each step it accepts, before it takes the
 // next, and at its start. It sets the weights as CVODE's own rule does, by the
-// same N_Vector operations in the same order (pole_watch_weights), so a run
+// same N_Vector operations in the same order (RunErrorWeights::at), so a run
 // that crosses no pole takes the steps it took unwatched, to the bit; and it
 // costs nothing at an output time, which a root, read there too, did: a root
 // that never fired made a compiled run with 1,001 rows a fifth slower. The
@@ -483,18 +483,38 @@ struct PolePlan {
     bool reads_time = false;
 };
 
-struct PoleGuardWatch {
-    const NetworkModel *model = nullptr;
-    void *cvode_mem = nullptr;
-    // The run's error-weight rule, as CVODE's own would apply it: rtol·|y| plus
-    // `atol`, or the vector `vabstol` where there is one, with `atolmin0` where
-    // an atol is 0; or the tracking rule (issue #213) where `tracking` is set.
+// A run's error-weight rule, as CVODE's own would apply it: rtol·|y| plus
+// `atol`, or the vector `vabstol` where there is one, with `atolmin0` where an
+// atol is 0; or the tracking rule (issue #213) where `tracking` is set. For a run
+// whose error-weight function is bngsim's (cvode_run_ewt).
+struct RunErrorWeights {
     double rtol = 0.0;
     double atol = 0.0;
     N_Vector vabstol = nullptr;
     bool atolmin0 = false;
     const AtolTracking *tracking = nullptr;
     N_Vector scratch = nullptr;
+
+    RunErrorWeights() = default;
+    RunErrorWeights(const RunErrorWeights &) = delete;
+    RunErrorWeights &operator=(const RunErrorWeights &) = delete;
+    ~RunErrorWeights() {
+        if (vabstol != nullptr)
+            N_VDestroy(vabstol);
+        if (scratch != nullptr)
+            N_VDestroy(scratch);
+    }
+    // The tolerances, as apply_cvode_tolerances was given them, of a run on states like `y`.
+    void set(const AtolTracking &tracked, N_Vector y, double rel, double abs,
+             const std::vector<double> &abs_v);
+    // The weights at y into ewt. 0, or what CVODE takes for a failure.
+    int at(N_Vector y, N_Vector ewt);
+};
+
+struct PoleGuardWatch {
+    const NetworkModel *model = nullptr;
+    void *cvode_mem = nullptr;
+    RunErrorWeights weights;
     // What it reads of the model's guards (PolePlan).
     const PolePlan *plan = nullptr;
     // nonneg_clamp_mask_of(model): the slots rounding alone takes below 0.
@@ -560,12 +580,18 @@ struct PoleGuardWatch {
     PoleGuardWatch() = default;
     PoleGuardWatch(const PoleGuardWatch &) = delete;
     PoleGuardWatch &operator=(const PoleGuardWatch &) = delete;
-    ~PoleGuardWatch() {
-        if (vabstol != nullptr)
-            N_VDestroy(vabstol);
-        if (scratch != nullptr)
-            N_VDestroy(scratch);
-    }
+};
+
+// The part of a sensitivity run's absolute tolerances that follows the state, step
+// by step (issue #2484; see kSensStateShare).
+struct LiveSensTolerances {
+    void *cvode_mem = nullptr;
+    RunErrorWeights weights; // the state's, which the same function sets
+    // Per column, what |y_i| is multiplied by: kSensStateShare·rtol/|p|, with |p| read as 1 for
+    // a parameter at 0, or 0 for an initial value's column, which follows nothing.
+    std::vector<double> share;
+    NVectorArrayGuard *floors = nullptr; // SensitivityState::abstolS, which it never goes under
+    NVectorArrayGuard atolS;             // what CVODES is given
 };
 
 struct CvodeUserData {
@@ -603,10 +629,10 @@ struct CvodeUserData {
     // which we build on the stack in the callback wrapper.
     using CodegenSensRhsFn = bngsim::CodegenSensRhsFn;
     CodegenSensRhsFn codegen_sens_fn = nullptr;
-    // Companion to the above: Σ|term| per row of the ∂f/∂p column, for the
-    // issue #177 sensitivity roundoff floor. Emitted by the same generator, so
+    // Companion to the above: Σ|term| per row of the ∂f/∂p column, which says
+    // what a non-finite row was formed from. Emitted by the same generator, so
     // non-null exactly when codegen_sens_fn is — except against a .so built
-    // before emitter v28, where it is null and the floor stays as it was.
+    // before emitter v28, where it is null.
     using CodegenSensTermScaleFn = bngsim::CodegenSensTermScaleFn;
     CodegenSensTermScaleFn codegen_sens_term_scale_fn = nullptr;
     // plist for sensitivity codegen (maps iS → param index)
@@ -979,8 +1005,10 @@ struct CvodeUserData {
     std::vector<double> *stop_stack = nullptr;
     int n_model_roots = 0;
     // Issue #1339: the watch on the model's pole guards, which
-    // cvode_watched_ewt reads. Null where the run has none.
+    // cvode_run_ewt reads. Null where the run has none.
     PoleGuardWatch *pole_watch = nullptr;
+    // Set on a sensitivity run whose tolerances follow the state (issue #2484).
+    LiveSensTolerances *live_sens = nullptr;
     // Issue #2055: one-sided surface limit at a held restart (PR #2302),
     // and compiled rooted surfaces for cvode_held_root_fn. Both null outside
     // a rooted held run.
@@ -1154,8 +1182,8 @@ template <class Body> static int guard_cvode_callback(void *user_data, Body &&bo
 // Issue #545: which parameter columns integrate V = S + c·f instead of S (see
 // codegen_abi.hpp), and what converting them back needs. A column enters its frame
 // at a crossing whose ∂t*/∂p matches one of its parameter's emitted cases, and
-// leaves it at the next restart of any kind; outputs, the error floor's term scale
-// and the carry-over seed read S from V in between.
+// leaves it at the next restart of any kind; outputs and the
+// carry-over seed read S from V in between.
 struct ComovingFrames {
     bool enabled = false; // the .so has the cases and the run has no event
     // The .so has the cases and the run has an event, so every column is plain
@@ -1206,31 +1234,17 @@ struct SensitivityState {
     // sensitivity vectors with the same method CVodeSensInit1 was given.
     int method = CV_STAGGERED;
 
-    // ── Sensitivity error floor (issue #177) ─────────────────────────────
-    // The per-(state × column) absolute tolerance handed to
-    // CVodeSensSVtolerances, kept alive past setup so it can be refreshed
-    // mid-run, plus the GH #214 static floor it is a max() against.
+    // The per-(state × column) absolute tolerance, and what follows the state over it
+    // (issue #2484).
     NVectorArrayGuard abstolS;
-    std::vector<double> atolS_base; // n_sens*ns, column-major by column
-    // Per (row, column): the largest |s_i| at which row i was found unresolvable
-    // against its column's own noise (issue #183). A high-water mark, so the
-    // relaxation is never withdrawn — see refresh_sens_error_floor.
-    std::vector<double> floor_unresolvable; // n_sens*ns
-    std::vector<double> floor_terms;        // ns scratch: Σ|term| of one column's row
-    std::vector<double> floor_jac;          // nnz scratch: the analytical Jacobian
-    double floor_tau = 0.0;                 // time scale ε·Σ|term| is multiplied by
-    double floor_rtol = 0.0;                // reltolS, needed to re-tell CVODES
-    bool floor_active = false;
-    // Which noise sources this run floors. Requested through
-    // BNGSIM_SENS_FLOOR_PARTS, then narrowed by what the model can actually
-    // supply — an emitted term scale, an analytical Jacobian, or neither.
-    bool floor_do_dfdp_terms = true;     // Σ|term| of ∂f/∂p, from the emitter
-    bool floor_do_jac_terms = true;      // Σ_j|J_ij||s_j|, from the analytical Jacobian
-    bool floor_do_col_norm = true;       // ε‖s‖∞, the column's representation floor
-    bool floor_do_unresolvable = true;   // relax rows whose rtol band is under ε‖s‖∞ (#183)
-    double floor_unresolvable_cap = 1e3; // ulps of ‖s‖∞ the relaxation may reach
-    int floor_refreshes = 0;
-    double floor_max_relax = 1.0; // largest floor/base ratio applied, for diagnostics
+    LiveSensTolerances live;
+    // The absolute tolerance row i of column iS is held to where y_i is `x`.
+    double atol_at(int iS, std::size_t i, double x) const {
+        const double floor = N_VGetArrayPointer(abstolS[iS])[i];
+        const double of_x =
+            live.share.empty() ? 0.0 : live.share[static_cast<std::size_t>(iS)] * std::abs(x);
+        return of_x > floor && std::isfinite(of_x) ? of_x : floor;
+    }
 
     ComovingFrames comoving; // issue #545
 };
@@ -1502,8 +1516,6 @@ double stop_root_value(const StopRoot &root, double t, const double *x, const Ne
 void validate_stop_roots(const SolverOptions &opts, int n_state, int n_obs);
 std::vector<std::pair<int, int>> build_assignment_rule_copyback(const NetworkModel &model);
 std::vector<ObsSensTerm> build_observable_sens_terms(const NetworkModel &model);
-std::vector<double> sens_floor_ladder(const SensitivityState &sens, double t_start,
-                                      const std::vector<double> &t_out);
 #if defined(__GNUC__)
 #pragma GCC visibility pop
 #endif
@@ -1995,22 +2007,10 @@ struct CvodeSimulator::Impl {
     // Resolve the requested sensitivity columns, seed s(0), and hand CVODES its
     // sensitivity problem. Fills `sens`, whose arrays back raw pointers in
     // user_data and in CVODES for the rest of the run.
-    // ``times`` is read only for the integration horizon, which sets the time
-    // scale of the issue #177 sensitivity error floor.
-    void setup_forward_sensitivities(const TimeSpec &times, const SolverOptions &opts, int ns,
-                                     double rtol, double atol, const std::vector<double> &atol_v,
-                                     N_Vector y, CvodeMemGuard &cvode_mem, CvodeUserData &user_data,
+    void setup_forward_sensitivities(const SolverOptions &opts, int ns, double rtol, double atol,
+                                     const std::vector<double> &atol_v, N_Vector y,
+                                     CvodeMemGuard &cvode_mem, CvodeUserData &user_data,
                                      SensitivityState &sens);
-
-    // ── Sensitivity error floor (issue #177) ─────────────────────────────
-    // Decide whether the floor is armed for this run and size its scratch.
-    void setup_sens_error_floor(const SolverOptions &opts, int ns, double rtol, double horizon,
-                                CvodeUserData &user_data, SensitivityState &sens);
-
-    // Re-derive atolS from the magnitudes actually being summed at (t, y, s)
-    // and hand the result back to CVODES. No-op unless the floor is armed.
-    void refresh_sens_error_floor(void *cvode_mem, double t, N_Vector y, CvodeUserData &user_data,
-                                  SensitivityState &sens, int ns);
 
     // Attach cvode_event_root_fn as CVODE's root function, and silence the
     // benign tiny-step warning a discontinuity root provokes.

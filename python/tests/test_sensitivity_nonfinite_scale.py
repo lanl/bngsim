@@ -2,7 +2,7 @@
 
 ``setup_forward_sensitivities`` non-dimensionalizes each sensitivity column by
 ``pbar[iS]``, the parameter's own magnitude, and states that column's absolute
-tolerance as ``atolS[iS][i] = atol·scale[i]/pbar[iS]`` (GH #214). Both are
+tolerance as ``atolS[iS][i] = atol_i/max(pbar[iS], 1)``. Both are
 statements about the *size* of a parameter, so both need a size to be there.
 
 ``pbar[i] = |p| unless p == 0`` was the whole guard, and ``±inf`` walks straight
@@ -13,7 +13,7 @@ selects them as sensitivity targets like any other. The consequence is not a
 wrong derivative but a refusal to start:
 
     pbar   = inf
-    atolS  = atol·scale/inf = 0            for every row of that column
+    atolS  = atol/inf = 0                  for every row of that column
     yS(0)  = 0                             a fresh parameter column seeds to zero
     ewtS   = 1/(rtol·0 + 0)                → CVODES: "Initial ewtS has
                                              component(s) equal to zero (illegal)"
@@ -131,7 +131,7 @@ def test_a_finite_parameter_is_untouched():
     """The control. A parameter with a magnitude keeps ``pbar = |p|``.
 
     Without this, "fall back to 1.0" could quietly become "always 1.0" and every
-    test above would still pass while GH #214's scaling was gone.
+    test above would still pass while the scaling was gone.
     """
     t, dk, dbound = _columns(_run(2.5))
     np.testing.assert_allclose(dk, -S0 * t * np.exp(-K * t), rtol=1e-6, atol=1e-9)

@@ -6,7 +6,7 @@
   STRICTLY false at t = 1, so the sample recorded at t = 1 must hold the
   pre-event state; the assignment belongs to every later sample.
 
-  That ordering is what single-stepping the #183 refresh ladder can disturb.
+  That ordering is what stepping one step at a time can disturb.
   CV_ONE_STEP does not stop short for tout, so a step permitted to run past t = 1
   finds the root sitting there and fires the event before the t = 1 sample is
   recorded — the sample then carries a state the trigger is false for. On

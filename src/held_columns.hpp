@@ -173,12 +173,8 @@ class HeldColumnStart {
 // keeps it (comoving_read_plain). A time `u` is on the solver's clock (SolverClock).
 class CvodeSimulator::Impl::HeldColumns {
   public:
-    // `rungs`: the times the error floor is refreshed at (issue #177). run() takes none
-    // while a switch time a column moves lies ahead, at `last_moving_instant` or before:
-    // its approach is left to CVODES, under the tolerances it started on (see run(), on
-    // the issue #48 stop).
     HeldColumns(Impl &impl, const HeldSolver &solver, SensitivityState &sens, const HeldPlan &plan,
-                double t0, std::vector<double> rungs, double last_moving_instant);
+                double t0);
 
     int count() const { return nc_; }
     SensitivityState &sens() const { return sens_; }
@@ -219,20 +215,6 @@ class CvodeSimulator::Impl::HeldColumns {
                double *fs);
     std::vector<char> in_frames(double t) const;
 
-    // The rungs of the error floor's ladder. Whether they are taken from `t` on:
-    bool ladder_open(double t) const { return !(t < last_moving_instant_); }
-    void skip_rungs_to(double t) {
-        while (rung_ < rungs_.size() && rungs_[rung_] <= t + 1e-15)
-            ++rung_;
-    }
-    // Whether a rung is left, and a step from here falls short of `u`.
-    bool rung_before(double u) const;
-    // The floor is refreshed where a rung was passed on the way to `t`.
-    void climb_to(double t);
-    // A single step on the way to a rung has gone from `u_before` to `u`. As run(): a step
-    // that bought nothing, or a max_steps batch of single steps, ends the ladder.
-    void took_single_step(double u_before, double u);
-
   private:
     void f_at(double t, const double *x, std::vector<double> &f);
     void to_cvodes();
@@ -250,10 +232,6 @@ class CvodeSimulator::Impl::HeldColumns {
     // The time cols_ was last read from CVODES at, on its clock.
     double read_at_ = std::numeric_limits<double>::quiet_NaN();
     std::vector<double> f_scratch_;
-    std::vector<double> rungs_;
-    std::size_t rung_ = 0;
-    int single_steps_ = 0;
-    double last_moving_instant_;
 };
 
 } // namespace bngsim

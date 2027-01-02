@@ -1,26 +1,25 @@
 """Issue #326 — the two escape hatches that make the tolerance SHAPE one variable.
 
 bngsim states a sensitivity's absolute tolerance as ``atolS[iS][i] =
-atol·scale[i]/pbar[iS]``: ``scale[i] = max(|y_i(0)|, 1)`` non-dimensionalizes the
-state axis (GH #214) and ``pbar[iS] = |p_iS|`` the parameter axis. AMICI states a
-flat ``atol`` for every (row, column) and hands CVODES a ``NULL`` pbar
-(``amici/src/solver.cpp`` 652 and 243). So on any model whose states or
-parameters are not O(1), the two engines are not asking their sensitivity error
-tests the same question — and #326 is a queue of models AMICI integrates and
-bngsim does not.
+atol_i/max(pbar[iS], 1)`` with ``pbar[iS] = |p_iS|``, so that ``p·dy/dp`` is held
+as ``y`` is, and no finer than a hundredth of ``rtol·|y_i(t)|/|p_iS|``, which
+follows the species. AMICI states a flat ``atol`` for every (row, column) and hands CVODES
+a ``NULL`` pbar (``amici/src/solver.cpp`` 652 and 243). So on a model with a
+parameter over 1, the two engines are not asking their sensitivity error tests
+the same question — and #326 is a queue of models AMICI integrates and bngsim
+does not.
 
 Two hatches, read once at setup, both unset in shipped behaviour:
 
     BNGSIM_SENS_PBAR=unit     pbar -> 1.0          (AMICI's pbar)
     BNGSIM_SENS_ATOLS=flat    atolS -> atol        (AMICI's rule outright)
 
-**Two, not one**, because the two factors move in opposite directions and a
-single knob cannot attribute a rescue to either. ``BIOMD0000000879`` is the case
-that forced it: ``N(0) = 2e10`` against ``delta = 1e4``, so dropping ``pbar``
-loosens that column by 1e4 while dropping ``scale`` tightens it by 2e10. The
-model is rescued by ``pbar=unit`` and *not* by ``atolS=flat`` (which needs the
-issue #177 floor off as well), which is only a statement anyone can make because
-the factors turn separately.
+**Two, not one**, because ``pbar`` has a second consumer, the probe of CVODES'
+difference quotient (below): ``atolS=flat`` changes the tolerance and leaves the
+probe alone, ``pbar=unit`` changes both, with 1 for ``|p|`` everywhere. Until
+issue #2484 the tolerance also had a factor ``max(|y_i(0)|, 1)`` (GH #214), and was
+``atol/|p|`` for ``|p| < 1`` too; both were looser than the ``atol`` the caller asked
+for.
 
 These change tolerances, never mathematics, so every test below checks the
 closed form on both sides of the hatch as well as the step count. The model is
@@ -73,9 +72,10 @@ def _steps(res) -> int:
 # ── BNGSIM_SENS_PBAR=unit ───────────────────────────────────────────────────
 #
 # Direction is forced, not observed-and-pinned: the hatch removes a division by
-# |p|, so it loosens the column when |p| > 1 and tightens it when |p| < 1, and a
-# looser error test takes no more steps. Testing both signs is what separates
-# "the hatch does what it says" from "the hatch changed something".
+# |p|, so it loosens the column when |p| > 1, and a looser error test takes no more
+# steps. Under 1 the atol is the bare one already, and the run is as long with the
+# hatch as without. Testing both is what separates "the hatch does what it says"
+# from "the hatch changed something".
 
 
 def test_pbar_unit_loosens_a_large_parameter(monkeypatch):
@@ -87,11 +87,17 @@ def test_pbar_unit_loosens_a_large_parameter(monkeypatch):
     _check_closed_form(hatched, k)
 
 
-def test_pbar_unit_tightens_a_small_parameter(monkeypatch):
+@pytest.mark.parametrize(
+    "hatch", [{"BNGSIM_SENS_PBAR": "unit"}, {"BNGSIM_SENS_ATOLS": "flat"}], ids=["pbar", "atols"]
+)
+def test_a_small_parameter_does_not_loosen_the_atol(monkeypatch, hatch):
+    """atol/|p| would be 1e6 times looser than what the caller asked for, and the
+    hatch then tighten it (issue #2484). The part of the tolerance that follows S
+    is under ``rtol·|dS/dk|`` all along here."""
     k = 1e-6
     shipped = _run(monkeypatch, k)
-    hatched = _run(monkeypatch, k, BNGSIM_SENS_PBAR="unit")
-    assert _steps(hatched) > _steps(shipped)
+    hatched = _run(monkeypatch, k, **hatch)
+    assert _steps(hatched) == pytest.approx(_steps(shipped), rel=0.1)
     _check_closed_form(shipped, k)
     _check_closed_form(hatched, k)
 
@@ -99,20 +105,26 @@ def test_pbar_unit_tightens_a_small_parameter(monkeypatch):
 # ── BNGSIM_SENS_ATOLS=flat ──────────────────────────────────────────────────
 
 
-def test_atols_flat_drops_the_state_scale_too(monkeypatch):
-    """The factor ``pbar=unit`` leaves behind.
+def test_atols_flat_loosens_a_large_parameter(monkeypatch):
+    k = 1e6
+    shipped = _run(monkeypatch, k)
+    hatched = _run(monkeypatch, k, BNGSIM_SENS_ATOLS="flat")
+    assert _steps(hatched) < _steps(shipped)
+    _check_closed_form(shipped, k)
+    _check_closed_form(hatched, k)
 
-    With ``k = 1`` the pbar factor is inert, so anything this hatch changes is
-    the ``scale[i]`` half. ``S(0) = 1e6`` makes the shipped tolerance 1e6x looser
-    than the flat one, so flattening tightens it — the opposite direction from
-    the large-parameter case above, on the same model shape.
-    """
+
+def test_pbar_unit_is_inert_at_unit_scale_whatever_the_state_s_size(monkeypatch):
+    """At ``k = 1`` the scale is 1 already, in the atol and in the part that
+    follows S."""
     k, s0 = 1.0, 1e6
     shipped = _run(monkeypatch, k, s0=s0)
-    hatched = _run(monkeypatch, k, s0=s0, BNGSIM_SENS_ATOLS="flat")
-    assert _steps(hatched) > _steps(shipped)
+    hatched = _run(monkeypatch, k, s0=s0, BNGSIM_SENS_PBAR="unit")
+    assert _steps(hatched) == _steps(shipped)
+    np.testing.assert_array_equal(
+        np.asarray(hatched.sensitivities), np.asarray(shipped.sensitivities)
+    )
     _check_closed_form(shipped, k, s0)
-    _check_closed_form(hatched, k, s0)
 
 
 # ── pbar's SECOND consumer (issue #354) ─────────────────────────────────────

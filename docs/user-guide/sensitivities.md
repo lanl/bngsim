@@ -57,6 +57,16 @@ What to watch out for:
 - **A refusal is an answer.** Where BNGsim cannot compute a column correctly,
   it raises `bngsim.SensitivityUnsupportedError` rather than return a wrong
   number. The error names the construct.
+- **Tolerances.** A column is held to the run's `rtol`, and to an absolute
+  tolerance of `atol / max(|p|, 1)`, with the species' own `atol` where each has
+  one. Where a parameter hardly moves a species, `p·∂y/∂p` is held no finer than a
+  hundredth of the species' own `rtol·|y|`: a response smaller than `rtol·|y|` is
+  not resolved. For one that small, pass a smaller `rtol`. (For a parameter at 0,
+  read `|p|` as 1.)
+- **Troughs.** A species that falls far below its `atol` and grows back, as in the
+  troughs of an oscillation, is not controlled at the bottom, and its
+  sensitivities are less so than its values: pass a smaller `atol`, and see
+  whether `result.check(["sensitivity"])` passes.
 - **Check the path.** `sim.has_analytic_sens_rhs` says whether the run uses
   the compiled analytic derivatives, and `sim.sens_rhs_decline_reason` says why
   not, in words. See [The fallback](#the-fallback-difference-quotient).

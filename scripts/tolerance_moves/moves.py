@@ -143,9 +143,7 @@ VALUES: dict[str, list] = {
     "kOrdersKept": [0, 1, 16, 256, 4096, 1e5, 1e7],
     "kHiddenJumpRelTol": [0, 1e-12, 1e-10, 1e-9, 3e-9, 3e-8, 1e-7, 1e-6, 1e-4, 1e-2, 1],
     "kReadsTime": [-2, -100, 0],
-    "kSensFloorEps": [0, EPS / 16, EPS / 4, EPS / 2, 2 * EPS, 4 * EPS, 16 * EPS, 1e-12, 1e-8],
-    "kSensFloorTauFraction": [0, 1e-6, 1e-5, 1e-4, 5e-4, 2e-3, 1e-2, 0.1, 1],
-    "kSensUnresolvableRelease": [0, 1, 1e2, 1e4, 1e5, 1e7, 1e8, 1e10, 1e15],
+    "kSensStateShare": [0, 1e-6, 1e-4, 1e-3, 3e-3, 3e-2, 0.1, 1, 100],
     "kTransversalityRelFloor": [0, 1e-12, 1e-10, 1e-9, 4e-9, 6e-9, 2e-8, 1e-7, 1e-6, 1e-4, 1e-2],
     "kRestartMoveReach": [0, 1, 10, 14, 15, 15.5, 20, 32, 100, 1000, 1400, 1600, 1e4, 1.6e4, 1e6],
     "kStateSwitchNudgeStart": [0, 1, 8, 16, 32, 48, 64, 128, 512, 1024, 4096, 1e5],
@@ -232,10 +230,7 @@ VALUES: dict[str, list] = {
     "kStartHoldUlps": [0, 1, 100, 1e3, 3e3, 3e4, 1e5, 5e5, 7e5, 1e6, 1e8],
     "kEven": [1, 2, 3, 4, 8, 32, 64],
     "kGolden_2": [0, 0.25, 0.5, 0.55, 0.7, 0.9, 0.99, 1],
-    "floor_unresolvable_cap": [0, 1, 10, 50, 100, 200, 1e4, 1e6, 1e10],
     "kMinAtolS": [0, 5e-324, 1e-300, 1e-100, 1e-20],
-    "ladder_first": [1e-12, 1e-9, 1e-8, 1e-7, 1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1],
-    "ladder_ratio": [1.05, 1.1, 1.5, 3, 3.16, 5, 10, 100],
     "kClampNoiseAtols": [0, 1, 1e2, 1e4, 1e5, 1e7, 1e8, 5e8, 2e9, 1e12, 1e300],
 }
 

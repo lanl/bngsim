@@ -530,9 +530,11 @@ def test_an_exponent_above_two_is_not_entered_ahead(tmp_path):
     whether its approach is singular is asked at the run's own values. A column
     in its frame reads back as V − c·f, to the tolerance of c·f: beside a
     background flux of 100 a cut that entered ahead here was 1.2e-3 off at
-    rtol 1e-6, where the plain column is right to 4e-6."""
+    rtol 1e-6, where the plain column was right to 4e-6. It is right to 1e-4 since
+    issue #2484: D moves X by 2e-3 of itself at the most, and p·dX/dp is held no
+    finer than a hundredth of ``rtol·|X|``."""
     got = _column(_beside_a_background(tmp_path, 3.0, 100.0), "D", rtol=1e-6, atol=1e-8)
-    assert _worst(got, _exact("closing", 3.0, "D")) < 5e-5
+    assert _worst(got, _exact("closing", 3.0, "D")) < 2e-4
 
 
 @pytest.mark.parametrize(("first", "second"), [(3.0, 1.1), (1.1, 3.0)])

@@ -65,7 +65,7 @@ def test_output_sensitivity_at_a_zero_base_is_finite(tmp_path):
     # through kr, whose partials at E = 0 (n = 2) are both zero.
     m = _load(tmp_path, 2, rate="kb")
     r = bngsim.Simulator(m, method="ode", sensitivity_params=["n", "E", "kb"]).run(
-        t_span=(0.0, 4.0), n_points=3
+        t_span=(0.0, 4.0), n_points=3, rtol=1e-10, atol=1e-12
     )
     out = np.asarray(r.output_sensitivities(["g"]))[:, 0, :]
     assert np.isfinite(out).all()

@@ -1,28 +1,23 @@
-"""Issue #177 — a sensitivity error floor below the arithmetic's own noise.
+"""Issue #177: a sensitivity held to less than its arithmetic can give.
 
-**The bug is open.** This module pins the mechanism with a closed-form model, so
-that whoever fixes it has a failing test to turn green and a statement of what
-must NOT change while doing it.
-
-``setup_forward_sensitivities`` hands CVODES a per-(state × column) absolute
-tolerance ``atolS[iS][i] = atol·scale[i]/pbar[iS]``, where ``scale[i]`` is a
-characteristic size of state *i* (GH #214). For column ``iS`` the variational
-equation is ``ṡ = J·s + ∂f/∂p``, so row *i*'s value is assembled by summing over
-row *i*, and its roundoff is not zero but ``ε·(the terms summed)``. A row whose
-own ``|s_i|`` has decayed to ~0 contributes nothing to ``rtol·|s_i|``, leaving
-``atolS_i`` as the only thing holding the error weight finite — and set below
-that roundoff, the test can never pass at any step size. CVODES shrinks ``h``
-chasing accuracy the arithmetic does not have.
+For column ``iS`` the variational equation is ``ṡ = J·s + ∂f/∂p``, so row *i*'s value
+is assembled by summing over row *i*, and its roundoff is not zero but ``ε·(the terms
+summed)``. A row whose own ``|s_i|`` has decayed to ~0 contributes nothing to
+``rtol·|s_i|``, leaving the absolute tolerance ``atolS_i`` as the only thing holding
+the error weight finite, and set below that roundoff the test can never pass at any
+step size. CVODES shrinks ``h`` chasing accuracy the arithmetic does not have.
 
 The state solve has no equivalent: a species sitting at zero has a zero RHS, not
 a difference of huge fluxes, and a species at 1e18 is covered many times over by
-``rtol·|x|``. ``test_scalar_solve_is_fast_and_exact`` pins that asymmetry, which
-is what makes this a sensitivity-only defect.
+``rtol·|x|``. ``test_scalar_solve_is_fast_and_exact`` pins that asymmetry.
 
-**What the fix may not do.** The sensitivities that *are* resolvable are correct
-today — ``test_sensitivities_are_accurate_where_resolvable`` holds on the
-unfixed engine — so the 183,219 steps are pure waste, not the price of the
-answer. Any fix has to keep that column right while removing the steps.
+The terms are those of the species' own rate, over p, so what covers the species covers
+them: ``p·∂y_i/∂p`` is held no finer than a hundredth of ``rtol·|y_i|`` (issue #2484).
+An estimate of the roundoff itself, from Σ|term| of the sum, stood here before that.
+
+**What the fix may not do.** The sensitivities that *are* resolvable were correct on
+the unfixed engine, so its 183,219 steps were pure waste, not the price of the
+answer. ``test_sensitivities_are_accurate_where_resolvable`` keeps them right.
 
 ``sens_scale_cancellation.net`` is the mechanism in two reactions and one
 parameter; see its header. It has a closed form, so this module needs no FD
@@ -107,11 +102,9 @@ def test_sensitivity_solve_does_not_micro_step(sens_run):
     model is small enough that the run still returns — it just spent ~900x the
     steps of its own scalar solve to do it.
 
-    Fixed by flooring ``atolS`` at the roundoff of the sum that produces ``ṡ``:
-    515 steps, from 183,219. The magnitude that decides it comes from the
-    emitter — ``bngsim_dfdp_term_scale`` reports Σ|term| per row alongside the
-    signed sum — because ``∂f/∂p`` here is ``c1·S − c2·X``, two 2e18-scale terms
-    whose difference says nothing about what cancelled to produce it.
+    It takes 300 steps now, from 183,219. ``∂f/∂p`` here is ``c1·S − c2·X``, two
+    2e18-scale terms whose difference says nothing about what cancelled to produce
+    it, and both are of the size of X, which the run holds to ``rtol·X``.
     """
     n_steps = sens_run.solver_stats["n_steps"]
     assert n_steps < STEP_BUDGET, (
@@ -142,25 +135,31 @@ def test_sensitivities_are_accurate_where_resolvable(sens_run):
     """The steps are waste, not the price of the answer.
 
     Over the decade where ``dX/dp`` is above 1e-8 of its own peak the column
-    already matches the closed form to ~5e-6 — so a fix that removes the steps
+    matched the closed form to ~5e-6 with them — so a fix that removes the steps
     must leave this untouched, and one that "fixes" the run by giving up
     accuracy here has not fixed it.
+
+    The last of those points is the exception since issue #2484: at t = 20 a
+    change of p moves X = 2e18 by 4e-8 of itself per unit, and the run holds X to
+    rtol 1e-8. ``p·dX/dp`` is held no finer than a hundredth of that, and is 2e-3 of
+    itself off there, 2e-10 of its peak.
     """
     t = np.asarray(sens_run.time)
     s = np.asarray(sens_run.sensitivities)[:, 1, 0]
     exact = _exact_sens(t)
     live = np.abs(exact) > 1e-8 * np.abs(exact).max()
     assert live.sum() >= 3
-    rel = np.abs(s[live] - exact[live]) / np.abs(exact[live])
-    assert rel.max() < 1e-4, f"analytic dX/dp off the closed form by {rel.max():.2e}"
+    off = np.abs(s[live] - exact[live])
+    of_x = 0.01 * 1e-8 * _exact_state(t[live]) / P0
+    over = off / np.maximum(1e-4 * np.abs(exact[live]), 2 * of_x)
+    assert over.max() < 1, f"analytic dX/dp off the closed form, {over.max():.2e} of the bound"
 
 
 def test_state_is_unaffected_by_requesting_sensitivities(sens_run, scalar_run):
     """Whatever the fix does to the sensitivity tolerances, x(t) must not move.
 
-    Pinned here rather than assumed: both static floors that were tried for #177
-    touched only ``atolS``, and a later fix that reaches the state tolerances
-    would change every trajectory in the corpus.
+    Pinned here rather than assumed: the fix touches only ``atolS``, and one that
+    reaches the state tolerances would change every trajectory in the corpus.
     """
     xs = np.asarray(sens_run.species)[:, 1]
     xr = np.asarray(scalar_run.species)[:, 1]

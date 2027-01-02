@@ -2,8 +2,7 @@
 
 Every ``constexpr ... kName = v;`` of the solver's files (``CPP_RELS``), the three
 event guards of a run (``CHATTER_LIMIT``, ``REARM_TOL_FACTOR``,
-``CASCADE_LIMIT``), the sensitivity floor's cap and ladder, ``kMinAtolS`` and
-``kClampNoiseAtols`` becomes a value read once, at its first use, from the
+``CASCADE_LIMIT``), ``kMinAtolS`` and ``kClampNoiseAtols`` becomes a value read once, at its first use, from the
 environment variable ``BNGSIM_TUNE_<key>``, with the shipped value as its
 default. Every read of one in code also bumps a counter of its own
 (``bngsim_tune_hits[id]``), which ``tunehits.py`` reads after each test, so a
@@ -110,14 +109,11 @@ GUARD = re.compile(
 )
 # Runtime defaults with rows of their own: (exact line, key, default).
 DEFAULTS = (
-    ("    double floor_unresolvable_cap = 1e3;", "floor_unresolvable_cap", "1e3"),
     (
         "    const double kMinAtolS = std::numeric_limits<double>::min();",
         "kMinAtolS",
         "std::numeric_limits<double>::min()",
     ),
-    ("    double ladder_first = 1e-6;", "ladder_first", "1e-6"),
-    ("    double ladder_ratio = 2.0;", "ladder_ratio", "2.0"),
 )
 PY_COPIES = (
     ("_INSTANT_ULPS", "kSwitchInstantUlps", "64.0"),
@@ -596,7 +592,12 @@ def main(argv: list[str]) -> None:
     n_clamp = ids["kClampNoiseAtols"]
     new_hdr = rewrite_header(hdr.read_text(), n_clamp)
     new_py = rewrite_py(py.read_text(), ids)
+    first = next(iter(texts))
     for rel, text in texts.items():
+        # The first file holds what reads a knob, and src/held_hypot_corner.cpp
+        # does not include it.
+        if rel.suffix == ".cpp" and "bngsim_tune_" in text:
+            text = f'#include "{first.name}"\n' + text
         (root / rel).write_text(text)
     hdr.write_text(new_hdr)
     py.write_text(new_py)

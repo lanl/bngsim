@@ -163,7 +163,9 @@ def test_a_state_that_comes_to_rest_short_of_the_surface_is_not_refused_as_pinne
 
     It is refused by name for resting there, though (issue #1548). 1024 ulp is
     2.3e-13, inside the 8.5e-10 the run's tolerances leave the residual: the run
-    cannot say which side of thr A rests on, and the switch it gates jumps."""
+    cannot say which side of thr A rests on, and the switch it gates jumps. Where
+    the last bits of a step take A over thr it is refused at that crossing instead,
+    whose time has no derivative: about every other tolerance does."""
     thr = 1.5
     Ainf = float(thr - 1024 * np.spacing(thr))
     model = _model(tmp_path, 1.0, thr=thr, fA="eps*(Ainf-Aobs)", Ainf=Ainf)
@@ -171,7 +173,8 @@ def test_a_state_that_comes_to_rest_short_of_the_surface_is_not_refused_as_pinne
     sim = bngsim.Simulator(model, method="ode", sensitivity_params=["eps", "thr"])
     with pytest.raises(
         bngsim.SimulationError,
-        match="come to rest on the surface.*set by rounding, not by the model",
+        match="come to rest on the surface.*set by rounding, not by the model"
+        "|the time a switch crosses there has no derivative",
     ) as info:
         sim.run(t_span=(0.0, 100.0), n_points=2, rtol=1e-10, atol=1e-12, timeout=20, **extra)
     assert "pinned" not in str(info.value)

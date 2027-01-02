@@ -143,11 +143,9 @@ def test_the_simultaneous_run_needs_no_second_attempt():
 
 
 def test_the_simultaneous_run_takes_about_the_staggered_runs_steps():
-    """It took 4.9 times the plain run's steps, on the GH #176 retry's
-    difference quotient; 0.86 times the staggered run's now (8,006 and 9,317),
-    against 4.4 times on the quotient. The staggered run reads the same
-    corrector matrix, J with its slope kept in a slot read at 0, which the plain
-    run no longer does (issue #1466): it takes 1,191 steps, for 9,258 before."""
+    """It failed on the closed-form Jacobian at t = 22, and the GH #176 retry
+    took it again on the difference quotient, at 4.4 times the staggered run's
+    steps. It takes 0.98 times them now (8,347 and 8,504)."""
     steps = _sens("simultaneous").solver_stats["n_steps"]
     assert steps <= 1.5 * _sens("staggered").solver_stats["n_steps"]
 

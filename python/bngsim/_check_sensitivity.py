@@ -9,15 +9,19 @@ time) on its own scale, as :mod:`bngsim._check` judges each species: a raw
 columns share no scale, and a small series beside a large one is judged as
 carefully as the large one.
 
-A series' absolute floor is the base one the solver gave it (the issue #177
-floor can raise it during the run). CVODES holds a
+A series' absolute floor is the base one the solver gave it. CVODES holds a
 sensitivity to ``rtol·|s| + atolS``, and bngsim sets
-``atolS_ij = atol_i·max(|x_i(0)|, 1)/pbar_j`` (``src/cvode_simulator.cpp``,
-issues #196 and #214), with ``atol_i`` the species' own atol as applied and
-``pbar_j`` the parameter's magnitude (1 for an initial amount, or for a
-parameter at 0). A step solves a whole column at once, so every entry of it
-also carries about ``eps·max|s_j|`` (issue #177): the floor is the larger of
-the two.
+``atolS_ij = atol_i/max(pbar_j, 1)`` (``src/cvode_simulator.cpp``, issues #196
+and #2484), with ``atol_i`` the species' own atol as applied and ``pbar_j`` the
+parameter's magnitude (1 for an initial amount, or for a parameter at 0). A step
+solves a whole column at once, so an entry of it can also carry as much as
+``eps·max|s_j|`` (issue #177): the floor is the larger of the two.
+
+Where that is larger still, it holds the series at each step to
+``STATE_SHARE·rtol·|x_i(t)|/pbar_j`` for a parameter p_j, a part of
+what it holds the species itself to (issue #2484). That is no allowance for a
+series that is off: it says which series the run does not resolve, those nowhere
+over :data:`bngsim._check.TRACE_ATOLS` times it.
 
 - ``"sensitivity"``: the sensitivities of the tolerance check's runs, at a
   tenth and a hundredth of the ``rtol`` and atol, against the run's. A
@@ -41,10 +45,7 @@ the two.
   in such a series that is a few of its floors therefore passes both checks,
   whatever its cause (a series between 100 and 1e5 floors high can be held
   with an error the tolerance would shrink); the name is the only sign of it.
-  No model is known whose series a floor holds: the tests make one. The floor
-  the solver raises a series to during the run, where its right-hand side's
-  terms cancel (issue #177), is not known here, so a series held by one more
-  than 100 of its base floors up is judged on its own peak.
+  No model is known whose series a floor holds: the tests make one.
 - ``"sensitivity_fd"``: a central difference quotient. Each ``θ`` is moved by
   :data:`FD_STEP` of its value, and by twice that, both ways (an initial
   amount through the start state, a parameter through
@@ -147,6 +148,10 @@ FD_CLEAR = 0.01
 #: whose move is within :data:`bngsim._check.TRACE_ATOLS` of its floor, is held
 #: by a floor, not the tolerance (:func:`_floor_held`).
 FLOOR_SHARE = 0.5
+#: What part of the tolerance a run holds a species to its sensitivities,
+#: scaled by the parameter, are held no finer than (issue #2484):
+#: ``kSensStateShare`` in ``src/cvode_simulator.cpp``.
+STATE_SHARE = 0.01
 #: How many times its error over its step a quotient may be off by: each of
 #: its runs errs by about the run's own drift (or spread) scaled to the
 #: quotient's tolerance, and by no less than that tolerance's rtol·peak plus
@@ -216,18 +221,13 @@ class _Columns:
             state_names = self.species[: len(state)]
         self.state_index = {n: i for i, n in enumerate(state_names)}
         self.state = state
-        x0 = np.asarray(
-            [state[self.state_index[s]] if s in self.state_index else 0.0 for s in self.species],
-            dtype=float,
-        )
         for ic in self.ics:
             v = state[self.state_index[ic]] if ic in self.state_index else None
             self.theta.append(v)
             pbar.append(1.0)
         self.pbar = np.asarray(pbar, dtype=float)
-        scale = np.maximum(np.where(np.isfinite(x0), np.abs(x0), 0.0), 1.0)
-        # atolS_ij = atol_i·max(|x_i(0)|, 1)/pbar_j, as the solver set it.
-        self.atol = (ctx.atols * scale)[:, None] / self.pbar[None, :]
+        # atolS_ij = atol_i/max(pbar_j, 1), as the solver set it.
+        self.atol = ctx.atols[:, None] / np.maximum(self.pbar, 1.0)[None, :]
         # A row the run reports as not finite throughout is refused by design.
         refused = set(getattr(result, "_ar_sens_refused", ()) or ())
         finite_any = np.isfinite(self.S).any(axis=0) if self.S.size else np.zeros(self.atol.shape)
@@ -243,6 +243,21 @@ class _Columns:
             colmax = np.zeros(len(self.names))
         eps = float(np.finfo(float).eps)
         self.atol = np.maximum(self.atol, eps * colmax[None, :])
+        # Which series are nowhere over TRACE_ATOLS times the part that follows
+        # the species, and the floor that says a series is near zero: that part
+        # at its largest for them, and for the others the floor above.
+        self.near_zero = self.atol
+        self.below_state = np.zeros(self.atol.shape, dtype=bool)
+        x = np.abs(np.asarray(result._species, dtype=float))
+        if self.S.size and x.shape == self.S.shape[:2]:
+            scale = np.full(len(self.names), np.inf)
+            scale[: len(self.params)] = self.pbar[: len(self.params)]
+            with np.errstate(invalid="ignore", over="ignore"):
+                live = STATE_SHARE * float(self.rtol or 0.0) * x[:, :, None] / scale
+                above = np.abs(self.S) > TRACE_ATOLS * live
+            most = np.where(np.isfinite(live), live, 0.0).max(axis=0)
+            self.below_state = ~above.any(axis=0) & finite_any & (most > 0.0)
+            self.near_zero = np.where(self.below_state, np.maximum(self.atol, most), self.atol)
 
     def label(self, i: int, j: int) -> str:
         theta = self.names[j] if j < len(self.params) else f"{self.names[j]}(0)"
@@ -287,9 +302,10 @@ def _moves(
     d, peak = differences(cols.flat(x), cols.flat(cols.S))
     atol = cols.atol.reshape(-1)
     keep = resolved(peak, atol, 0.0 if cols.rtol is None else cols.rtol)
+    keep &= ~cols.below_state.reshape(-1)
     col_peak = np.where(cols.refused, 0.0, peak.reshape(n_sp, n_cols)).max(axis=0)
     scale = np.maximum(np.repeat(col_peak[None, :], n_sp, axis=0).reshape(-1), peak)
-    over = np.maximum(d - TRACE_ATOLS * atol, 0.0)
+    over = np.maximum(d - TRACE_ATOLS * cols.near_zero.reshape(-1), 0.0)
     with np.errstate(divide="ignore", invalid="ignore"):
         trace = np.where(
             scale > 0, over / np.where(scale > 0, scale, 1.0), np.where(over > 0, np.inf, 0.0)
@@ -463,7 +479,7 @@ def _tier1(
         ctx.sens_fine_out = True
     if local is not None:
         top = local.max(axis=0)
-        larger = near & (top > TRACE_ATOLS * atol)
+        larger = near & (top > TRACE_ATOLS * cols.near_zero.reshape(-1))
         keep = keep | larger
         past = past | larger
         move10 = np.where(past, beside(_block(ctx.tight), local), move10)
@@ -683,10 +699,8 @@ def _floor_held(
     slowly, or not at first and then fast (issue #1962): BIOMD0000000810's
     ``dType_I_T_helper_Cell_T_H1/dgamma_C`` at rtol 1e-7 moves 1.7 times as
     far at rtol/100 as at rtol/10, and is 2.6% off; its move is 4e9 times its
-    floor. A floor the solver raises during the run past that many of the
-    floor it set (issue #177's) is therefore not told from the tolerance, and
-    its move is judged on the series' own peak. Where the hundredfold run
-    raised, no floor is told apart, and the move stands."""
+    floor. Where the hundredfold run raised, no floor is told apart, and the
+    move stands."""
     out = np.zeros(move10.shape, dtype=bool)
     over = candidates & np.isfinite(move10) & (move10 > TOLERANCE_MOVE)
     if over.any():

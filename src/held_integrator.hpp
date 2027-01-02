@@ -229,7 +229,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
 
     // With roots.
     AdvanceResult step_to_rooted();
-    Step take_step(bool ladder, int &standing_still);
+    Step take_step(int &standing_still);
     std::optional<Root> root_on(const Step &step);
     std::optional<Root> root_on_the_rest(double root_tol);
     void screened_to_the_end();

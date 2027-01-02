@@ -111,10 +111,9 @@ void CvodeSimulator::Impl::HeldColumnsHost::refuse_columns_off_corners(double t,
         const double *column = s + j * n;
         // What adds up to a tolerance of the column at the most is in the solver's error: a column
         // that ran out with u, as that of its rate of decay does.
-        const sunrealtype *atol_s = N_VGetArrayPointer(sens_.abstolS.arr[c]);
         std::vector<double> error(n);
         for (std::size_t i = 0; i < n; ++i)
-            error[i] = (solver_.tol.rtol * std::fabs(column[i]) + atol_s[i]) / ran;
+            error[i] = (solver_.tol.rtol * std::fabs(column[i]) + sens_.atol_at(c, i, x[i])) / ran;
         columns.push_back({column, c < sens_.n_p ? sens_.param_indices[j] : -1, std::move(error)});
     }
     const HypotCorners::Found found = corners_.of_a_run(t, x, columns, solver_.tol.rtol);
@@ -388,12 +387,12 @@ bool CvodeSimulator::Impl::HeldColumnsHost::is_the_same(int j, const std::vector
                                                         const std::vector<double> &x_after,
                                                         const double *s,
                                                         const std::vector<double> &s_after) const {
-    const sunrealtype *atol_s = N_VGetArrayPointer(sens_.abstolS.arr[j]);
     const double band = held::kHeldRestBand * std::sqrt(static_cast<double>(x.size()));
     const auto larger = [](double a, double b) { return std::max(std::fabs(a), std::fabs(b)); };
     for (std::size_t i = 0; i < x.size(); ++i) {
-        const double of_x = solver_.tol.at(i, larger(x[i], x_after[i]));
-        const double of_s = solver_.tol.rtol * larger(s[i], s_after[i]) + atol_s[i];
+        const double at = larger(x[i], x_after[i]);
+        const double of_x = solver_.tol.at(i, at);
+        const double of_s = solver_.tol.rtol * larger(s[i], s_after[i]) + sens_.atol_at(j, i, at);
         if (!(std::fabs(x_after[i] - x[i]) <= band * of_x) ||
             !(std::fabs(s_after[i] - s[i]) <= band * of_s))
             return false;
@@ -403,12 +402,12 @@ bool CvodeSimulator::Impl::HeldColumnsHost::is_the_same(int j, const std::vector
 
 void CvodeSimulator::Impl::HeldColumnsHost::move_by_error(int j, std::vector<double> &x,
                                                           double *s) const {
-    const sunrealtype *atol_s = N_VGetArrayPointer(sens_.abstolS.arr[j]);
     const double band = held::kHeldRestBand * std::sqrt(static_cast<double>(x.size()));
     for (std::size_t i = 0; i < x.size(); ++i) {
         const double part = band * held::part_of_its_own(i);
+        const double of_s = solver_.tol.rtol * std::fabs(s[i]) + sens_.atol_at(j, i, x[i]);
         x[i] += part * solver_.tol.at(i, x[i]);
-        s[i] += part * (solver_.tol.rtol * std::fabs(s[i]) + atol_s[i]);
+        s[i] += part * of_s;
     }
 }
 
