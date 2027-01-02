@@ -10125,9 +10125,10 @@ def _clamp_not_known_ordered(expr) -> str | None:
 # The budget does not bound this: unbounded, it gave BIOMD0000000385 14.5 million
 # characters for one law, in two functions, and a compile that ran out its 600 s.
 # A law's derivatives are not split between compile units, so the limit is on a
-# law and not on a model, whose many short ones are. A 12.6 MB source with a law of
-# twice this took 20 s and 3.3 GB to compile without optimization. The longest law
-# of 262 other models has 119,040.
+# law and not on a model, whose many short ones are. GCC 15 took one to two minutes
+# and 4 to 8 GB over half this much of that law, and had not finished twice this in
+# 170 s, at 10 GB. The longest law of a BioModels model that derives within the
+# default budget is BIOMD0000000373's, at 510,706.
 # A count of characters, so a model gets one answer on every machine, and the
 # budget does not move it.
 _DFDP_TEXT_LIMIT = 1_000_000
@@ -12126,6 +12127,7 @@ def _functional_dfdp_terms(
     from bngsim._jacobian import (
         TimeTables,
         _DerivationBudgetExceeded,
+        _short,
         has_condition_construct,
         rateof_rate_laws,
     )
@@ -12302,7 +12304,9 @@ def _functional_dfdp_terms(
         terms, why = hit
         if terms is None:
             wrapped = (
-                f"the Functional rate law for {label} ({rate_expr!r}) could not be "
+                # Shortened: a saved decline keeps its first 4,000 characters, which
+                # a long law filled before the reason was reached (issue #2552).
+                f"the Functional rate law for {label} ({_short(rate_expr)}) could not be "
                 f"differentiated — {why or 'unknown reason'}"
             )
             # Adding the reaction's name must not lose *which kind* of reason this

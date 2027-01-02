@@ -165,6 +165,14 @@ def test_an_unbounded_budget_gives_a_simulator_and_right_sensitivities(
     said = "\n".join(r.getMessage() for r in caplog.records)
     assert "longer than 1,000,000 characters of C" in said
     assert "difference quotient" in said
+    # The law is longer than a saved decline may be, and the reason is still in it, on
+    # this build and on one that finds the library in the cache.
+    assert len(_long_law()) > 2 * cg._SENS_DECLINE_MAX_CHARS
+    again = bngsim.Simulator(
+        _model(_long_law(), tmp_path), method="ode", sensitivity_params=["k0", "k10"]
+    )
+    for one in (sim, again):
+        assert "longer than 1,000,000 characters of C" in one.sens_rhs_decline_reason
 
     def species(name: str, value: float) -> np.ndarray:
         m = _model(_long_law(), tmp_path)
