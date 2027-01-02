@@ -937,37 +937,31 @@ def _extended_adjudicate(
     The requested horizon was vacuous — every (t>0, species) cell fell below the
     low-count z-gate floor, so nothing was comparable. Grow the window ×10 up to
     ``EXTENDED_MAX_MULTIPLE`` and return the :func:`_compare` result at the first
-    horizon that yields a CONFIDENT comparison — above-floor signal
-    (``n_compared > 0``) AND the ensembles agree (``status == "pass"``) — plus a
-    ``timing`` block and the ``horizon`` used; the caller stamps it ``extended``.
-    Returns ``None`` when no horizon within the cap gives a confident comparison:
-    a count-limited model (0/1-copy switch species, static system) never crosses
-    the floor at any horizon; a model that turns into an event-count bomb at a
-    larger horizon trips ``rep_timeout``; and a model whose extended window
-    *diverges* is rejected too (the extended regime is beyond the requested
-    dynamics and prone to explosive/heavy-tailed behavior where the mean-z is
-    unreliable — not a confident verdict). All of those stay a gray vacuous gap.
-    ``rr_ssa`` stands in for :func:`_rr_common.rr_ssa` (a reference archive, issue
-    #805). ``horizons`` are the ones a replay's record holds: the ladder stops where
-    they do (issue #1603). The model is then as quiet as the recorded run left it,
-    unless the ensembles disagree over the last of them. That run agreed there, or
-    went on, so the record cannot settle the row: ``ArchiveMiss``. An error bngsim
-    raises over one of them is raised again, since it ran that horizon when it was
-    recorded; on a live run the model just stays quiet."""
+    horizon with above-floor signal (``n_compared > 0``), plus a ``timing`` block and
+    the ``horizon`` used; the caller stamps it ``extended``. That holds whether the
+    ensembles agree or not: it is the only comparison the model gets, so a
+    disagreement there is reported as one, and a longer horizon where they agree
+    again does not take it back. The row stays provisional, since a model whose counts
+    explode past the requested horizon can have a mean z that neither engine is at
+    fault for.
+
+    Returns ``None`` when no horizon within the cap has anything to compare: a
+    count-limited model (0/1-copy switch species, static system) never crosses the
+    floor at any horizon, and a model that turns into an event-count bomb at a larger
+    horizon trips ``rep_timeout``. Both stay a gray vacuous gap. ``rr_ssa`` stands in
+    for :func:`_rr_common.rr_ssa` (a reference archive, issue #805). ``horizons`` are
+    the ones a replay's record holds: the ladder stops where they do, and the model is
+    then as quiet as the recorded run left it (issue #1603). An error bngsim raises
+    over one of them is raised again, since it ran that horizon when it was recorded;
+    on a live run the model just stays quiet."""
     import bngsim  # for SimulationTimeout in the ×10-ladder loop below
 
     rr_ssa = rr_ssa or rc.rr_ssa
     h = float(t_end)
     cap = float(t_end) * EXTENDED_MAX_MULTIPLE
-    disagreed_h = None  # the last horizon, where its ensembles disagreed
     while h < cap:
         h *= 10.0
         if horizons is not None and h not in horizons:
-            if disagreed_h is not None:
-                raise ArchiveMiss(
-                    f"the ensembles disagree over t=0→{disagreed_h:g}, the longest horizon "
-                    "the recorded run reached, and a live run would try a longer one"
-                )
             return None
         try:
             bn_times, bn_arr, bn_names, _diag, bn_timing = rc.bn_ssa_replicates(
@@ -1004,20 +998,10 @@ def _extended_adjudicate(
             species_volumes=species_volumes,
             min_mean_count=min_mean_count,
         )
-        if int(res.get("n_compared", 0) or 0) > 0 and res.get("status") == "pass":
-            # Only a CONFIDENT extended comparison (the ensembles AGREE) counts as a
-            # recovery. A divergence at an extended horizon is NOT reliable signal:
-            # growing the window past the requested dynamics pushes these slow models
-            # into explosive / heavy-tailed regimes where the 30-replicate ensemble
-            # mean (and hence the mean-z) is dominated by a few rare large
-            # trajectories — a z of 1e11 there is a statistic breaking down, not a
-            # bngsim defect. So we do not surface it; keep expanding (a larger window
-            # may clear more species and agree), and if none within the cap agree the
-            # model stays an honest vacuous gray gap.
+        if int(res.get("n_compared", 0) or 0) > 0:
             res["timing"] = {"bngsim": bn_timing, "roadrunner": rr_timing}
             res["horizon"] = h
             return res
-        disagreed_h = h if int(res.get("n_compared", 0) or 0) > 0 else None
     return None
 
 
@@ -1280,9 +1264,8 @@ def _revalidate_time_events(cases: list, specs: list, args) -> None:
 # base) is stale (``archive_stale``). A replay takes its horizons from the record
 # rather than from how fast bngsim runs (issue #1603). One that still needs a
 # RoadRunner result the recorded run never produced is ``archive_unreplayable``:
-# bngsim now runs a model it refused when that was recorded, or no longer agrees
-# with RoadRunner over the extended horizon it was recorded to agree on. Neither is
-# compared: both are REFERENCE_FAILED rows, and re-recording clears them.
+# bngsim now runs a model it refused when that was recorded. It is not compared: it
+# is a REFERENCE_FAILED row, as a stale one is, and re-recording clears either.
 # 2: the file name carries a hash of the key, so two keys that sanitize alike
 # no longer share a file.
 ARCHIVE_FORMAT = 2
@@ -1752,7 +1735,9 @@ def _worker(
             entry.update(part)
             entry["timing"].update(ptiming)
             entry["partial_horizon"] = round(h, 6)
-            entry["status"] = "partial"
+            # A comparison that could not be made (no species in common) is the error
+            # it is over the full horizon, not a disagreement over this one.
+            entry["status"] = "error" if part.get("status") == "error" else "partial"
             # The search starts at t_end. Where every replicate finishes there, the
             # full-horizon ensemble did after all: the timeout above was one slow
             # replicate against REP_WALL_CAP, which a slow runner can cost a model
@@ -2216,14 +2201,15 @@ def _print_progress(finished: int, total: int, res: dict) -> None:
         "diff_not_bngsim": "DIFF~",
         "diff_ode_level": "DIFFo",
         "partial": "PART ",
+        "extended": "EXT ",
         "attribution_incomplete": "ATTR?",
         "nonfinite_rate": "NaN ",
     }.get(st, st)
     extra = ""
-    if st == "partial":
-        extra = (
-            f" partial t=0→{res.get('partial_horizon', '?')} max_z={res.get('max_mean_z', 0):.2f}"
-        )
+    if st in ("partial", "extended"):
+        extra = f" {st} t=0→{res.get(f'{st}_horizon', '?')} max_z={res.get('max_mean_z', 0):.2f}"
+        if not res.get(f"{st}_pass"):
+            extra += " DIVERGED"
     elif st in ("pass", "fail", "diff_not_bngsim", "diff_ode_level", "attribution_incomplete"):
         extra = (
             f" max_z={res.get('max_mean_z', 0):.2f} zf={res.get('n_z_failures', 0)}"

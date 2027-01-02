@@ -73,6 +73,8 @@ STATUS_TO_OUTCOME: dict[str, Outcome] = {
     # below the low-count floor), so the comparison was run over a LARGER horizon
     # where a slow/delayed-onset model accumulates above-floor signal (symmetric
     # to ``partial``); greened (provisional) via its subclass.
+    # Either one keeps a subclass of its own where the ensembles disagree over that
+    # window (``DIVERGED_SUFFIX``): still provisional, and the nightly alerts on it.
     "extended": Outcome.DIFF,
     "attribution_incomplete": Outcome.DIFF,
     "too_slow": Outcome.TIMEOUT,
@@ -95,7 +97,8 @@ STATUS_TO_OUTCOME: dict[str, Outcome] = {
 }
 
 # Screen status -> machine-readable DIFF subclass. ``pass`` / ``too_slow`` /
-# ``error`` / ``skip`` carry none (their Outcome already says it all).
+# ``error`` / ``skip`` carry none (their Outcome already says it all). A ``partial``
+# or ``extended`` row whose ensembles disagree takes ``DIVERGED_SUFFIX`` after it.
 STATUS_TO_SUBCLASS: dict[str, str] = {
     "fail": "bngsim_suspect",
     "diff_ode_level": "ode_level",
@@ -109,6 +112,11 @@ STATUS_TO_SUBCLASS: dict[str, str] = {
     "reference_too_slow": "reference_too_slow",
 }
 
+# ``partial_horizon`` and ``extended_horizon`` are the rows whose ensembles agreed over
+# the horizon they were judged on. One whose ensembles disagree there has a subclass of
+# its own, since the subclass is what the nightly compares from one night to the next.
+DIVERGED_SUFFIX = "_diverged"
+
 # Subclasses that make a DIFF EXPECTED (attributed away from bngsim by the oracle /
 # a filed RR issue, or a provisional partial-window / unattributed-fault verdict
 # we deliberately do not score against bngsim). Their counterpart — a real, scoring
@@ -121,6 +129,10 @@ GREEN_DIFF_SUBCLASSES = frozenset(
         "rr_time_event_unverified",
         "partial_horizon",
         "extended_horizon",
+        # The ensembles disagree, and no oracle says which engine is at fault. The
+        # nightly alerts on a row that becomes one of these (verdicts.DISAGREEMENTS).
+        "partial_horizon_diverged",
+        "extended_horizon_diverged",
         "attribution_incomplete",
     }
 )
@@ -184,9 +196,22 @@ def _wall_sec(case: dict):
     return round(float(bn or 0.0) + float(rr or 0.0), 3)
 
 
-def _comment(case: dict, status: str) -> str:
+def _diverged(case: dict, status: str) -> bool:
+    """Whether a ``partial`` / ``extended`` case's ensembles disagree over its horizon."""
+    return status in ("partial", "extended") and not case.get(f"{status}_pass")
+
+
+def _comment(case: dict, status: str, mean_z_tol: float) -> str:
     """Human-readable attribution / coverage note for a case (may be empty)."""
     parts: list[str] = []
+    agreed = "agreed"
+    if _diverged(case, status):
+        agreed = "diverged"
+        z = case.get("max_mean_z")
+        if z is not None:
+            # The share of non-finite replicates is held to a lower tolerance.
+            over = f", tolerance {mean_z_tol:.3g}" if z > mean_z_tol else ""
+            agreed += f" (max mean z {z:.3g}{over})"
     if status == "rr_known":
         info = case.get("known_rr_issue") or {}
         issue = info.get("issue", "")
@@ -198,7 +223,6 @@ def _comment(case: dict, status: str) -> str:
             parts.append(reason)
     elif status == "partial":
         h = case.get("partial_horizon")
-        agreed = "agreed" if case.get("partial_pass") else "diverged"
         parts.append(
             f"partial-horizon adjudication over t=0→{h:g}: ensembles {agreed} "
             "(exact SSA intractable beyond this window — no full-horizon verdict)"
@@ -207,7 +231,6 @@ def _comment(case: dict, status: str) -> str:
         )
     elif status == "extended":
         h = case.get("extended_horizon")
-        agreed = "agreed" if case.get("extended_pass") else "diverged"
         parts.append(
             f"extended-horizon adjudication over t=0→{h:g}: ensembles {agreed} "
             "(requested horizon too quiet — every cell below the low-count floor; "
@@ -376,6 +399,8 @@ def case_to_job_result(
         and int(case.get("n_skipped_lowcount", 0) or 0) > 0
     ):
         subclass = "vacuous_lowcount"
+    if _diverged(case, status):
+        subclass = f"{subclass}{DIVERGED_SUFFIX}"
     reference_refusal = None
     if status in ("archive_stale", "archive_unreplayable", "reference_too_slow"):
         reference_refusal = status
@@ -398,7 +423,7 @@ def case_to_job_result(
         wall_sec=_wall_sec(case),
         timestamp=timestamp,
         versions=_row_versions(case, versions),
-        comment=_comment(case, status),
+        comment=_comment(case, status, mean_z_tol),
         reference_refusal=reference_refusal,
         subclass=subclass,
         # Per-engine SSA timing (#135), measurement-only — passed straight through

@@ -47,8 +47,10 @@ collapses into `PASS` — and records the attribution in `JobResult.subclass`:
 | `diff_ode_level` | `DIFF` | `ode_level` | **red** |
 | `diff_not_bngsim` | `DIFF` | `diff_not_bngsim` | green |
 | `rr_known` | `DIFF` | `rr_known` | green |
-| `partial` | `DIFF` | `partial_horizon` | green (provisional) |
-| `extended` | `DIFF` | `extended_horizon` | green (provisional) |
+| `partial`, ensembles agree | `DIFF` | `partial_horizon` | green (provisional) |
+| `partial`, ensembles disagree | `DIFF` | `partial_horizon_diverged` | green (provisional), and the nightly alerts on a row that becomes one |
+| `extended`, ensembles agree | `DIFF` | `extended_horizon` | green (provisional) |
+| `extended`, ensembles disagree | `DIFF` | `extended_horizon_diverged` | green (provisional), and the nightly alerts on a row that becomes one |
 | `attribution_incomplete` | `DIFF` | `attribution_incomplete` | green (provisional) |
 | `rr_time_event` | `DIFF` | `rr_time_event` | green (RR capability gap) |
 | `rr_time_event_unverified` | `DIFF` | `rr_time_event_unverified` | green (RR capability gap) |
@@ -110,11 +112,10 @@ so it reaches the same verdicts on a fast machine and a slow one unless bngsim's
 own behaviour changed (issue #1603). It gives no replicate a wall cap; only the
 per-model `--timeout` bounds it, and a model that runs past that is `too_slow`.
 So a replay of a `partial` row does not try the full horizon, and a bngsim error
-past the recorded one shows on a live run only. Two rows can still need a
-gillespie result the record does not hold, and are `archive_unreplayable`: a
+past the recorded one shows on a live run only. One kind of row can still need a
+gillespie result the record does not hold, and is `archive_unreplayable`: a
 model whose NaN or infinite propensity bngsim refused when it was recorded, and
-now runs; and an `extended` one whose ensembles no longer agree over the longest
-horizon recorded. A fail whose
+now runs. A fail whose
 RoadRunner ODE the record does not hold stays a red `fail` ("unattributed"),
 and a NaN refusal whose RoadRunner rates it does not hold stays a red `error`,
 so a regression is never hidden. The z-gate knobs
@@ -208,16 +209,26 @@ horizon the recorded run settled on.)
   explosion — MODEL1909300003's seed 2007 explodes while every other seed fires
   62 events). `_partial_adjudicate` shrinks the horizon ×1/10 past each blowup to
   the largest `[0,H]` at which **all** replicates of both engines finish, and
-  compares there → `partial_horizon` (yellow), labeled `t=0→H`. bngsim is bounded
+  compares there → `partial_horizon` (yellow), labeled `t=0→H`, or
+  `partial_horizon_diverged` where the ensembles disagree. bngsim is bounded
   and runs first; RoadRunner only once bngsim succeeds at `H` (so it is fast too).
+- **Extended-horizon verdict** — every species stays at or under the low-count floor
+  over the full horizon, so nothing was compared. `_extended_adjudicate` grows the
+  horizon ×10 at a time, up to ×1000, and compares over the first one where a species
+  clears the floor → `extended_horizon` (yellow), or `extended_horizon_diverged` where
+  the ensembles disagree there. It is the only comparison the model gets, so it is
+  reported either way. A model that never clears the floor stays a `PASS` with
+  nothing compared (`vacuous_lowcount`, gray).
 - **Coverage gap** — even a 1 %-of-horizon window has a replicate that never
   finishes → a genuine gray `TIMEOUT`, with its measured activity shown.
 
 This replaced the old all-or-nothing `too_slow`: 109 gray timeouts became 63 gray
 (genuinely intractable) + 52 yellow partial-horizon verdicts + recovered full
-verdicts. `partial_horizon` / `attribution_incomplete` are scored **triaged**
-(provisional, never a red bngsim defect), so they never regress; `ssa_baseline.json`
-was re-based to the adjudicated outcomes.
+verdicts. All of these provisional subclasses are scored **triaged** (never a red
+bngsim defect), so `diff_ssa_baseline.py` never counts one as a regression. The
+nightly does alert when a row starts to disagree
+([`nightly/README.md`](../nightly/README.md#why-a-baseline-not-the-exit-code)).
+`ssa_baseline.json` was re-based to the adjudicated outcomes.
 
 The instrumentation never touches a verdict or metric — the regression diff
 (`diff_ssa_baseline.py`) is byte-identical with or without it. RoadRunner is one

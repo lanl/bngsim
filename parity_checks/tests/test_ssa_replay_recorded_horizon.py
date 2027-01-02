@@ -21,6 +21,8 @@ import numpy as np
 import pytest
 import ssa_attribution as SA
 import ssa_screen as SS
+import verdicts as V
+from _core import write_report
 
 bngsim = pytest.importorskip("bngsim")
 
@@ -90,22 +92,27 @@ class _Queue:
 @pytest.fixture
 def screen(tmp_path, monkeypatch):
     """``screen(xml, full_sec, record_to=... | replay=...)`` -> (the worker's row, the
-    horizons it ran bngsim's ensemble over). bngsim raises over ``fails_over``."""
+    horizons it ran bngsim's ensemble over). bngsim raises over ``fails_over``, and a
+    live RoadRunner's counts are ``rr_plus[horizon]`` too high."""
     real = SS.rc.bn_ssa_replicates
     monkeypatch.setattr(SS, "PROBE_DIR", tmp_path / "_probe")
     monkeypatch.setattr(SS.rc, "measure_ssa_warmup", lambda **k: {})
     monkeypatch.setattr(SS.rc, "set_rr_quiet", lambda: None)
     monkeypatch.setattr(SS.versions, "roadrunner_version", lambda: "9.9.9-test")
 
+    plus: dict[float, float] = {}
+
     def rr_ssa(xml, t_start, t_end, n_points, n, seed_base):
         times, arr, names, _diag, timing = real(xml, t_start, t_end, n_points, n, seed_base + 777)
-        return times, arr, names, timing
+        return times, arr + plus.get(float(t_end), 0.0), names, timing
 
     def no_roadrunner(*args, **kwargs):
         raise AssertionError("RoadRunner was run during a replay")
 
-    def run(xml, full_sec, *, record_to=None, replay=None, fails_over=None):
+    def run(xml, full_sec, *, record_to=None, replay=None, fails_over=None, rr_plus=None):
         horizons: list[float] = []
+        plus.clear()
+        plus.update(rr_plus or {})
 
         def on_this_runner(xml_, t_start, t_end, *args, rep_timeout=None):
             horizons.append(float(t_end))
@@ -216,18 +223,114 @@ def test_a_recorded_partial_horizon_still_catches_a_divergence(tmp_path, screen)
     assert row["z_failures"]
 
 
-def test_ensembles_that_disagree_where_the_record_ends_are_not_called_quiet(tmp_path, screen):
-    """A live run goes on to the next horizon when the two engines disagree over an
-    extended one. The record ends at the horizon where they agreed, so a bngsim
-    that no longer agrees there cannot be judged, and the row must not read as a
-    pass with nothing compared."""
+@pytest.mark.parametrize("replay", [False, True], ids=["live", "replay"])
+def test_ensembles_that_disagree_over_a_longer_horizon_say_so(tmp_path, screen, replay):
+    """The requested horizon compares nothing, so this is the only comparison the
+    model gets. A live run that dropped it read as a pass with nothing compared."""
+    xml, arch = _quiet(tmp_path), tmp_path / "arch"
+    if replay:
+        screen(xml, 0.001, record_to=arch)
+        _change_recorded(arch, "quiet", T_END * 10, lambda arr: arr + 20.0)
+        row, horizons = screen(xml, 0.001, replay=arch)
+    else:
+        row, horizons = screen(xml, 0.001, rr_plus={T_END * 10: 20.0})
+    assert (row["status"], row["extended_pass"]) == ("extended", False), row.get("error")
+    assert row["extended_horizon"] == T_END * 10
+    assert row["z_failures"] and row["max_mean_z"] > SS.DEFAULT_MEAN_Z_TOL
+    # It is settled at the first horizon with anything to compare: a longer one
+    # where the engines agree again does not take the disagreement back.
+    assert horizons == [T_END, T_END * 10]
+
+
+def test_a_live_run_s_longer_horizon_disagreement_replays_as_one(tmp_path, screen):
+    xml, arch = _quiet(tmp_path), tmp_path / "arch"
+    live, _ = screen(xml, 0.001, record_to=arch, rr_plus={T_END * 10: 20.0})
+    assert live["extended_pass"] is False
+    row, horizons = screen(xml, 12.0, replay=arch)
+    assert _verdict(row) == _verdict(live) and row["extended_pass"] is False
+    assert horizons == [T_END, T_END * 10]
+
+
+def test_a_bngsim_that_makes_molecules_where_the_record_has_none_disagrees(tmp_path, screen):
+    """The recorded RoadRunner stayed under the low-count floor over the requested
+    horizon and every longer one, and bngsim now does not."""
     xml, arch = _quiet(tmp_path), tmp_path / "arch"
     screen(xml, 0.001, record_to=arch)
-    _change_recorded(arch, "quiet", T_END * 10, lambda arr: arr + 20.0)
-    row, horizons = screen(xml, 0.001, replay=arch)
-    assert row["status"] == "archive_unreplayable"
-    assert "t=0→200" in row["error"]
-    assert horizons == [T_END, T_END * 10]
+    _change_recorded(arch, "quiet", T_END * 10, lambda arr: arr * 0.0)
+    row, _ = screen(xml, 0.001, replay=arch)
+    assert (row["status"], row["extended_pass"]) == ("extended", False)
+
+
+def _extracted(tmp_path, name: str, row: dict, source: str) -> dict:
+    """The screen's row as the nightly reads it: the report, then ``extract``."""
+    path = tmp_path / f"{name}.json"
+    payload = {"cases": {row["name"]: row}, "config": {"reference_source": source}}
+    meta, results = SA.payload_to_report(payload)
+    write_report(path, results, meta=meta)
+    return V.extract("core", path, "rr_ssa")
+
+
+@pytest.mark.parametrize("tonight_is", ["replay", "live"])
+@pytest.mark.parametrize("kind", ["partial", "extended"])
+def test_the_nightly_alerts_when_a_horizon_row_stops_agreeing(tmp_path, screen, kind, tonight_is):
+    """From the screen's row through the report to the nightly's two comparisons."""
+    xml, full_sec, horizon = {
+        "partial": (_active(tmp_path), 1.2, T_END / 10),
+        "extended": (_quiet(tmp_path), 0.001, T_END * 10),
+    }[kind]
+    name, arch = Path(xml).stem, tmp_path / "arch"
+    live, replayed = "roadrunner (live)", f"archive:{arch}"
+    screen(xml, full_sec, record_to=arch)
+    row, _ = screen(xml, full_sec, replay=arch)
+    committed = _extracted(tmp_path, "committed", row, replayed)
+    assert committed["cases"][f"{name}|ssa"]["subclass"] == f"{kind}_horizon"
+
+    def compared(before, after):
+        against_baseline = V.diff(committed, after)
+        between_nights = V.diff(
+            before,
+            after,
+            timeout_flips_info=True,
+            phases_may_differ=True,
+            baseline_now=committed,
+        )
+        return against_baseline, between_nights
+
+    # Every row agrees, on a replay and on a live night: no alert.
+    agreed_live, _ = screen(xml, full_sec)
+    last_live = _extracted(tmp_path, "live", agreed_live, live)
+    for before, after in ((committed, committed), (last_live, committed), (committed, last_live)):
+        assert [r["n_alerts"] for r in compared(before, after)] == [0, 0]
+
+    if tonight_is == "replay":
+        _change_recorded(arch, name, horizon, lambda arr: arr + 20.0)
+        row, _ = screen(xml, full_sec, replay=arch)
+        tonight = _extracted(tmp_path, "tonight", row, replayed)
+    else:
+        row, _ = screen(xml, full_sec, rr_plus={horizon: 20.0})
+        tonight = _extracted(tmp_path, "tonight", row, live)
+    for before in (committed, last_live):
+        for r in compared(before, tonight):
+            assert [x["case"] for x in r["new_disagreement"]] == [f"{name}|ssa"]
+            assert r["n_alerts"] == 1
+            assert "ensembles diverged (max mean z" in r["new_disagreement"][0]["note"]
+
+
+def test_a_shorter_horizon_with_no_species_in_common_is_an_error(tmp_path, screen, monkeypatch):
+    """Nothing was compared, so it is not a disagreement over that horizon: the
+    full-horizon run gives the same failure the same row."""
+    xml = _active(tmp_path)
+    real = SS._compare
+
+    def renamed(times, arr, names, *rest, **kwargs):
+        return real(times, arr, [f"{n}_x" for n in names], *rest, **kwargs)
+
+    monkeypatch.setattr(SS, "_compare", renamed)
+    for full_sec in (0.06, 1.2):  # over the full horizon, and over a tenth of it
+        row, _ = screen(xml, full_sec)
+        assert row["status"] == "error"
+        assert row["error"].startswith("no common species")
+        assert SA.case_to_job_result(row).outcome == "EXCEPTION"
 
 
 def test_a_bngsim_that_fails_over_a_recorded_longer_horizon_is_an_error(tmp_path, screen):

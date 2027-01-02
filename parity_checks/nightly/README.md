@@ -49,6 +49,15 @@ A night alerts on:
   compared is how a regression hides.
 - **new crash**: a failing case now crashes (EXCEPTION / load_fail / sim_fail /
   harness_error / error).
+- **new disagreement**: a failing case is now one where the engines disagree and
+  nothing attributes that away from bngsim (`DISAGREEMENTS` in `verdicts.py`), and was
+  not one before. The SSA screen judges some models over a shorter or longer horizon
+  than the one asked for, and such a row is a provisional DIFF even where the two
+  engines agree, so it never counts as good. This rule is the one that catches it
+  when it stops agreeing: `partial_horizon` becomes `partial_horizon_diverged`, and
+  `extended_horizon` becomes `extended_horizon_diverged`. It also catches such a row,
+  or one that was not compared before, that is now judged over the full horizon and
+  disagrees there.
 - **efficiency**: on a case good both times, bngsim's solver work (steps, RHS
   evaluations, Jacobian evaluations, from `Result.solver_stats`) grew past x1.25
   (with an absolute floor), or a counter's corpus total grew past x1.05, or bngsim's
@@ -77,8 +86,8 @@ A night alerts on:
   (#872).
 - **incomplete**: the run compared fewer than 90 % of the baseline's cases.
 
-Improvements, new cases and churn between two failing states are listed in the
-run summary but never alert.
+Improvements, new cases and any other change between two failing states are listed in
+the run summary but never alert.
 
 Each suite is compared twice: against the committed baseline, and against the
 previous nightly's verdicts (the last scheduled or manual run on `main`). The second
@@ -106,7 +115,9 @@ not alerted, when the previous night ran live and the committed baseline records
 row as the same verdict: the weekly live run is the previous night for the replay
 after it, and the archive cannot stand in for every row a live run judges (#1599).
 The same goes for an rr_ssa row the replay judged over the partial or extended
-horizon the archive holds. Each night's `verdicts.json` says which side it ran
+horizon the archive holds. It covers only the verdict the committed baseline records,
+so a row the baseline holds as agreeing over that horizon still alerts when it
+disagrees there. Each night's `verdicts.json` says which side it ran
 (`reference_source`). The row stays in the report, with its reason; either kind
 still alerts between two replays.
 A row whose per-model cap fell inside a live run of the reference engine (rr_ssa's
@@ -121,7 +132,8 @@ from the archive, so a weekday verdict does not depend on the runner (#1603). On
 the weekly live night, a model whose slowest replicate runs near `REP_WALL_CAP`
 (0.6 s, in `ssa_screen.py`) can still read PASS on a fast runner and DIFF
 (`partial_horizon`) on a slow one, and alert. Its `rep_max_sec` in `report.json`
-shows how near it is.
+shows how near it is. A row that moves between `partial_horizon`, `extended_horizon`,
+TIMEOUT and REFERENCE_FAILED is listed and does not alert.
 
 `flaky.json` lists cases whose verdict or solver work measurably changes on
 identical code (with the runs that show it); their changes are reported and never
