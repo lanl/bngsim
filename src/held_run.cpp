@@ -540,7 +540,7 @@ Result CvodeSimulator::Impl::run_held_columns(const TimeSpec &times, const Solve
 
     Result result;
     allocate_run_result(result, opts, n_out, sens.n_p, sens.n_ic);
-    OutputSensitivities outputs(model, result, user_data, sens, n_out);
+    OutputSensitivities outputs(model, result, user_data, sens, opts, n_out);
 
     user_data.event_dormant = nullptr;
     begin_held_columns_records(y_start.data(), ns);

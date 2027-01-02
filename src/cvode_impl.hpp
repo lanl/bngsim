@@ -3061,11 +3061,12 @@ inline constexpr double kComovingStateSwitchRelTol = 1e-5;
 class OutputSensitivities {
   public:
     OutputSensitivities(const NetworkModel &model, Result &result, CvodeUserData &user_data,
-                        const SensitivityState &sens, int n_out)
+                        const SensitivityState &sens, const SolverOptions &opts, int n_out)
         : result_(result), user_data_(user_data), plist_(sens.plist), n_obs_(model.n_observables()),
           n_func_(model.n_functions()), n_p_(sens.n_p), n_ic_(sens.n_ic), n_sens_(sens.n_total) {
-        obs_p_ = n_p_ > 0 && n_obs_ > 0;
-        obs_ic_ = n_ic_ > 0 && n_obs_ > 0;
+        const bool observables = opts.output_sens_observables && n_obs_ > 0;
+        obs_p_ = n_p_ > 0 && observables;
+        obs_ic_ = n_ic_ > 0 && observables;
         if (obs_p_ || obs_ic_) {
             terms_ = build_observable_sens_terms(model);
             for (const auto &term : terms_) {
@@ -3093,7 +3094,8 @@ class OutputSensitivities {
                 obs_ic_ptrs_[k] = obs_ic_buf_.data() + static_cast<size_t>(k) * n_obs_;
             }
         }
-        expr_ = user_data_.codegen_output_sens_fn != nullptr && n_func_ > 0 && n_sens_ > 0;
+        expr_ = opts.output_sens_functions && user_data_.codegen_output_sens_fn != nullptr &&
+                n_func_ > 0 && n_sens_ > 0;
         expr_p_ = expr_ && n_p_ > 0;
         expr_ic_ = expr_ && n_ic_ > 0;
         if (expr_p_) {

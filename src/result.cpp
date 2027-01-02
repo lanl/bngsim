@@ -18,6 +18,10 @@ namespace bngsim {
 
 Result::Result() = default;
 Result::~Result() = default;
+Result::Result(const Result &) = default;
+Result &Result::operator=(const Result &) = default;
+Result::Result(Result &&) noexcept = default;
+Result &Result::operator=(Result &&) noexcept = default;
 
 namespace {
 
@@ -163,7 +167,10 @@ void Result::set_sens_param_names(const std::vector<std::string> &names) {
     sens_param_names_ = names;
 }
 
-const std::vector<double> &Result::sensitivity_data() const { return sensitivities_; }
+const std::vector<double> &Result::sensitivity_data() const {
+    refuse_taken(SensitivityBlock::Species);
+    return sensitivities_;
+}
 int Result::n_sens_params() const { return n_sens_params_; }
 const std::vector<std::string> &Result::sens_param_names() const { return sens_param_names_; }
 
@@ -205,7 +212,10 @@ void Result::set_sens_ic_species_names(const std::vector<std::string> &names) {
     sens_ic_species_names_ = names;
 }
 
-const std::vector<double> &Result::sensitivity_ic_data() const { return sensitivities_ic_; }
+const std::vector<double> &Result::sensitivity_ic_data() const {
+    refuse_taken(SensitivityBlock::SpeciesIc);
+    return sensitivities_ic_;
+}
 int Result::n_sens_ic_species() const { return n_sens_ic_species_; }
 const std::vector<std::string> &Result::sens_ic_species_names() const {
     return sens_ic_species_names_;
@@ -237,6 +247,7 @@ void Result::record_observable_sensitivities(int time_index, const double *const
 }
 
 const std::vector<double> &Result::observable_sensitivity_data() const {
+    refuse_taken(SensitivityBlock::Observable);
     return observable_sensitivities_;
 }
 
@@ -260,6 +271,7 @@ void Result::record_expression_sensitivities(int time_index, const double *const
 }
 
 const std::vector<double> &Result::expression_sensitivity_data() const {
+    refuse_taken(SensitivityBlock::Expression);
     return expression_sensitivities_;
 }
 
@@ -283,6 +295,7 @@ void Result::record_observable_sensitivities_ic(int time_index, const double *co
 }
 
 const std::vector<double> &Result::observable_sensitivity_ic_data() const {
+    refuse_taken(SensitivityBlock::ObservableIc);
     return observable_sensitivities_ic_;
 }
 
@@ -306,7 +319,104 @@ void Result::record_expression_sensitivities_ic(int time_index, const double *co
 }
 
 const std::vector<double> &Result::expression_sensitivity_ic_data() const {
+    refuse_taken(SensitivityBlock::ExpressionIc);
     return expression_sensitivities_ic_;
+}
+
+// ─── Handing a sensitivity block over (issue #2553) ──────────────────────────
+
+void Result::refuse_taken(SensitivityBlock which) const {
+    if (taken_ & (1u << static_cast<unsigned>(which))) {
+        throw std::logic_error("This run's sensitivities were handed to its bngsim.Result, which "
+                               "holds the only copy; read them there");
+    }
+}
+
+void Result::refuse_any_taken(const char *what) const {
+    if (taken_ != 0) {
+        throw std::logic_error(std::string(what) +
+                               ": this run's sensitivities were handed to its bngsim.Result, and "
+                               "its rows can no longer change");
+    }
+}
+
+std::vector<double> Result::take_sensitivities(SensitivityBlock which,
+                                               const std::vector<size_t> &keep) {
+    refuse_taken(which);
+    std::vector<double> *block = nullptr;
+    int depth = 0;
+    switch (which) {
+    case SensitivityBlock::Species:
+        block = &sensitivities_;
+        depth = n_sens_params_;
+        break;
+    case SensitivityBlock::SpeciesIc:
+        block = &sensitivities_ic_;
+        depth = n_sens_ic_species_;
+        break;
+    case SensitivityBlock::Observable:
+        block = &observable_sensitivities_;
+        depth = n_sens_params_;
+        break;
+    case SensitivityBlock::ObservableIc:
+        block = &observable_sensitivities_ic_;
+        depth = n_sens_ic_species_;
+        break;
+    case SensitivityBlock::Expression:
+        block = &expression_sensitivities_;
+        depth = n_sens_params_;
+        break;
+    case SensitivityBlock::ExpressionIc:
+        block = &expression_sensitivities_ic_;
+        depth = n_sens_ic_species_;
+        break;
+    }
+    if (block == nullptr || block->empty() || n_times_ <= 0 || depth <= 0) {
+        return {};
+    }
+    const auto row = static_cast<size_t>(depth);
+    const auto n_t = static_cast<size_t>(n_times_);
+    const size_t n_rows = block->size() / (n_t * row);
+    for (size_t i = 0; i < keep.size(); ++i) {
+        if (keep[i] >= n_rows || (i > 0 && keep[i] <= keep[i - 1])) {
+            throw std::out_of_range("Result::take_sensitivities: row " + std::to_string(keep[i]) +
+                                    " of " + std::to_string(n_rows) +
+                                    " is out of range or out of order");
+        }
+    }
+    const size_t n_kept = n_t * keep.size() * row;
+    std::vector<double> out;
+    if (keep.size() == n_rows) {
+        out = std::move(*block);
+    } else if (keep.size() * 2 <= n_rows) {
+        // Few rows kept: a block of their own, and the large one freed.
+        out.resize(n_kept);
+        double *dst = out.data();
+        for (size_t t = 0; t < n_t; ++t) {
+            for (size_t k : keep) {
+                const double *src = block->data() + (t * n_rows + k) * row;
+                dst = std::copy(src, src + row, dst);
+            }
+        }
+    } else {
+        // Most rows kept: moved up within the block. Each goes to its own place
+        // or an earlier one, and the rows after it are not yet written.
+        double *dst = block->data();
+        for (size_t t = 0; t < n_t; ++t) {
+            for (size_t k : keep) {
+                const double *src = block->data() + (t * n_rows + k) * row;
+                if (src != dst) {
+                    std::copy(src, src + row, dst);
+                }
+                dst += row;
+            }
+        }
+        block->resize(n_kept);
+        out = std::move(*block);
+    }
+    std::vector<double>().swap(*block);
+    taken_ |= 1u << static_cast<unsigned>(which);
+    return out;
 }
 
 void Result::drop_outputs() {
@@ -320,6 +430,11 @@ void Result::drop_outputs() {
     }
     observable_names_.clear();
     expression_names_.clear();
+    // Handed over or not, this result has none of them now (issue #2553).
+    for (auto which : {SensitivityBlock::Observable, SensitivityBlock::ObservableIc,
+                       SensitivityBlock::Expression, SensitivityBlock::ExpressionIc}) {
+        taken_ &= ~(1u << static_cast<unsigned>(which));
+    }
 }
 
 // ─── Truncate (steady-state early-stop) ──────────────────────────────────────
@@ -332,6 +447,7 @@ void Result::truncate(int new_n_times) {
     if (new_n_times == n_times_) {
         return;
     }
+    refuse_any_taken("Result::truncate");
 
     time_.resize(new_n_times);
     if (n_species_ > 0) {
@@ -379,6 +495,7 @@ void Result::keep_rows(int begin, int end) {
                                 std::to_string(n_times_) + "]");
     }
     if (begin > 0) {
+        refuse_any_taken("Result::keep_rows");
         // Every per-time buffer is row-major with time leading, so the first
         // `begin` rows are its first begin * (size / n_times_) values. A block
         // the run did not record is empty and stays so.
