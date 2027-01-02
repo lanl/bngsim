@@ -993,6 +993,20 @@ bool NetworkModel::copy_param_pins_from(const NetworkModel &src) {
     return true;
 }
 
+bool NetworkModel::holds_the_params_of(const NetworkModel &src) const {
+    const auto &from = src.impl_->parameters;
+    const auto &own = impl_->parameters;
+    return from.size() <= own.size() &&
+           std::equal(from.begin(), from.end(), own.begin(),
+                      [](const Parameter &s, const Parameter &d) {
+                          if (d.is_expression != s.is_expression ||
+                              (d.evaluator_id >= 0) != (s.evaluator_id >= 0))
+                              return false;
+                          return s.is_internal || d.value == s.value ||
+                                 (std::isnan(d.value) && std::isnan(s.value));
+                      });
+}
+
 double NetworkModel::get_param(const std::string &name) const {
     auto it = impl_->shared->param_name_to_idx.find(name);
     if (it == impl_->shared->param_name_to_idx.end()) {

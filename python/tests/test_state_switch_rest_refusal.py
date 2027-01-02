@@ -156,6 +156,27 @@ def test_a_continuous_switch_resting_on_its_surface_runs(tmp_path, a0, n_points)
     assert _w(result) == pytest.approx(want, rel=1e-6, abs=1e-6)
 
 
+def _seen(tmp_path: Path, law: str, a0: float, threshold: str) -> bngsim.Result:
+    """A run of RELAX with a function no rate law reads, switched at `threshold`."""
+    text = RELAX.format(a0=a0, thr=2.0, law=law)
+    seen = f"    3 seen() if(Aobs<{threshold},1,0)\nend functions\n"
+    path = tmp_path / "seen.net"
+    path.write_text(text.replace("end functions\n", seen))
+    sim = bngsim.Simulator(bngsim.Model.from_net(path), method="ode")
+    return sim.run(t_span=(0.0, 60.0), n_points=121, rtol=1e-8, atol=1e-8)
+
+
+@pytest.mark.parametrize("a0", [10.0, 0.0], ids=["from-above", "from-below"])
+def test_a_rest_on_a_threshold_only_an_output_reads_runs(tmp_path, a0):
+    """The flows on the two sides of it are one, so W = kb*T whichever side A
+    is left on. A rate law that jumps there is refused as ever, whether the
+    output reads the same threshold or one of its own."""
+    assert _w(_seen(tmp_path, "kb*1", a0, "thr")) == pytest.approx(180.0, rel=1e-9)
+    for threshold in ("thr", "2*thr"):
+        with pytest.raises(bngsim.SimulationError, match=REFUSED):
+            _seen(tmp_path, JUMP, a0, threshold)
+
+
 PUSH = "if(Aobs<thr,0,c)"  # a push up, above thr only
 
 

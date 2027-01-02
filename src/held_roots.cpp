@@ -1036,8 +1036,18 @@ void held_check_rest(const HeldSolver &solver, const HeldRootRuntime *roots,
     const std::size_t nr = roots->plan->roots.size();
     if (rest_arrived.size() != nr)
         rest_arrived.assign(nr, 0);
+    // Where no rate reads a slot of a surface, nor a slot that turns with another, the flows on its
+    // two sides are one, and no rate jumps there. Every row asks this, so such a surface is not
+    // read.
+    const auto in_rhs = [](const auto &one) { return one.in_rhs; };
+    const auto &turn_with_another = roots->plan->dependents;
+    const bool any_turns_a_rate =
+        std::any_of(turn_with_another.begin(), turn_with_another.end(), in_rhs);
     RestOnSurface rest(solver, roots, branches, t, t_prev, t_end, x);
     for (std::size_t r = 0; r < nr; ++r) {
+        const std::vector<HeldRootSlot> &slots = roots->plan->roots[r].slots;
+        if (!any_turns_a_rate && std::none_of(slots.begin(), slots.end(), in_rhs))
+            continue;
         const auto hit = std::find_if(hits.begin(), hits.end(), [r](const RootHit &h) {
             return h.surface == static_cast<int>(r);
         });
