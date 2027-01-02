@@ -9,10 +9,10 @@
     "local_origin_remote": "https://github.com/richardposner/RuleMonkey.git",
     "local_upstream_remote": null,
     "fork_remote": null,
-    "branch_or_ref": "v3.16.0",
-    "commit": "940a32a4bf6d02f8a878eac75d327e18e27b0500"
+    "branch_or_ref": "v3.17.0",
+    "commit": "3404ea36f74c6be2eca3e806a88396158d771627"
   },
-  "imported_at_utc": "2026-12-29T11:39:48+00:00",
+  "imported_at_utc": "2027-01-01T22:56:12+00:00",
   "pruning": {
     "included_paths": [
       "CMakeLists.txt",
@@ -30,11 +30,12 @@
   },
   "exprtk_sync": {
     "rulemonkey_vendor_note": "third_party/bngsim_expr/VENDOR",
-    "pinned_bngsim_commit": "006ce230b57e58e3c670f9a8e473748232d52a52",
+    "pinned_bngsim_commit": "af65a60a9f33eb7acae6d321c6bbba133b4accb8",
     "verified_against_bngsim_paths": [
       "bngsim/third_party/exprtk/exprtk.hpp",
       "bngsim/include/bngsim/expression.hpp",
       "bngsim/include/bngsim/expr_compat.hpp",
+      "bngsim/include/bngsim/exprtk_as_written.hpp",
       "bngsim/include/bngsim/dual.hpp",
       "bngsim/include/bngsim/c_locale_numbers.hpp",
       "bngsim/src/exprtk_dual_pre.hpp",

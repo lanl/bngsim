@@ -1747,12 +1747,14 @@ The run restarts all the same:
   ends, or the flow at the surface is a one-sided limit (D8);
 - in a run with sensitivity columns, which take a jump of their own at every crossing;
 - at the next crossing of a root that was crossed more than 5 times on one step.
-  Where only the outputs read a switch, nothing else would keep the steps from
-  growing past any number of crossings.
+  Where the rates read a switch by next to nothing, nothing else would keep the steps
+  from growing past any number of crossings.
 
-A switch that only the outputs read now leaves the run as it is (G1): the species come
-out the same to the bit as with a threshold that is never reached, unless one step has
-more than 5 of its crossings.
+A switch that only the outputs read leaves the run as it is (G1): the species come
+out the same to the bit as with a threshold that is never reached. A plain run of a model
+with no event, and no rate that jumps at a state switch, does not look for its crossings
+at all, and each row reads it by its condition at the row's state (D17, #2551). In any other run that holds unless one step
+has more than 5 of its crossings.
 
 `test_held_crossings_without_a_restart.py` holds (a). Its jumps, from 1e-15 to 1e-3
 of a flow, are each compared with the exact answer.

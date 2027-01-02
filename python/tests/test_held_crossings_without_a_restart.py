@@ -297,17 +297,25 @@ def test_every_row_is_on_its_branch_where_the_steps_are_long(tmp_path, size, ben
     np.testing.assert_array_equal(side[sure], np.where(np.sin(c) > 0, 1, -1)[sure])
 
 
+def _watches(model) -> None:
+    """A run of ``model`` looks for the crossings of its one condition."""
+    plan = _sim(model)._held.plan(0.0, 1.0, model._core.get_state())
+    assert len(plan.roots) == 1 and not plan.at_rows
+
+
 def _wrong_rows(tmp_path, condition, value, t_end, rtol) -> int:
     """The rows on the wrong side of `condition` > 0, a function of C, where C = 1 + t to within
-    1e-7 of itself. (With a constant rate the crossings would be on the plan.)"""
+    1e-7 of itself. (With a constant rate the crossings would be on the plan.) P's rate, which is
+    0, reads the condition: a run watches for none that only outputs read (issue #2551)."""
     model = _net(
         tmp_path,
-        parameters=["e 1e-7"],
-        functions=["dc() 1-e*Co", f"sg() if({condition}>0,1,-1)"],
-        species=["C() 1"],
-        reactions=["0 1 dc"],
+        parameters=["e 1e-7", "z 0"],
+        functions=["dc() 1-e*Co", f"sg() if({condition}>0,1,-1)", "p() z*sg()"],
+        species=["C() 1", "P() 0"],
+        reactions=["0 1 dc", "0 2 p"],
         groups=["Co 1"],
     )
+    _watches(model)
     got = _run(model, t_end, 20001, rtol=rtol, atol=rtol / 100)
     s = value(np.asarray(got.observables["Co"]))
     sure = np.abs(s) > 1e-3
@@ -392,19 +400,23 @@ def test_pin_kHeldPointsPerCrossing(tmp_path, a, w, phase, threshold, rtol):
     )
 
 
-@pytest.mark.parametrize("rtol", [1e-3, 1e-4, 1e-6])
-@pytest.mark.parametrize("w", [10.0, 100.0])
+# Not 100 at 1e-3: a run is refused at the 1,000th crossing so close together of a condition a
+# rate reads.
+@pytest.mark.parametrize(
+    ("w", "rtol"), [(10.0, 1e-3), (10.0, 1e-4), (10.0, 1e-6), (100.0, 1e-4), (100.0, 1e-6)]
+)
 def test_crossings_that_come_ever_closer_together_are_all_found(tmp_path, rtol, w):
     """C grows as exp(t), so that the crossings of sin(w·C) = 0 are closer over one step than they
     were before it."""
     model = _net(
         tmp_path,
-        parameters=["a 1", f"w {w!r}"],
-        functions=["dc() a*Co", "sg() if(sin(w*Co)>0,1,-1)"],
-        species=["C() 1"],
-        reactions=["0 1 dc"],
+        parameters=["a 1", f"w {w!r}", "z 0"],
+        functions=["dc() a*Co", "sg() if(sin(w*Co)>0,1,-1)", "p() z*sg()"],
+        species=["C() 1", "P() 0"],
+        reactions=["0 1 dc", "0 2 p"],
         groups=["Co 1"],
     )
+    _watches(model)
     got = _run(model, 4.0, 40001, rtol=rtol, atol=1e-12)
     s = np.sin(w * np.asarray(got.observables["Co"]))
     sure = np.abs(s) > 1e-6

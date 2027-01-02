@@ -21,9 +21,10 @@ the changelog, for at least one minor release. When it is removed, it is listed
 under "Removed", and the old name raises an error that names the call to use.
 No public call has been removed so far.
 
-An option that a bundled engine deprecates, such as RuleMonkey's
-`block_same_complex_binding=False`, is listed under "Deprecated" too, but the
-warning is the engine's own: RuleMonkey prints one line to standard error.
+An option that a bundled engine deprecates is listed under "Deprecated" too, and
+under "Removed" once BNGsim takes the release of the engine that drops it. BNGsim
+then raises an error that says what to use. That has happened once: RuleMonkey
+3.17.0 dropped `block_same_complex_binding=False`, which `method="nf"` still takes.
 
 ## Error and notice codes
 

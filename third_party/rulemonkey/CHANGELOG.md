@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.17.0] — 2027-01-01
+
+### Removed
+
+- **`set_block_same_complex_binding` and the `-no-bscb` flag** (issue #139),
+  deprecated since 3.13.0. The warning they printed said 4.0; they go now
+  instead. RuleMonkey now always applies BNGL's `+`: the reactants of a rule
+  come from different complexes, and its products end in different complexes.
+  That was the default, so runs that did not turn it off give the same output
+  as before. A program that calls the method no longer compiles: delete a call
+  with `true`. `false` and `-no-bscb` ran NFsim's loose mode, without complex
+  bookkeeping, which BNGL does not define; to reproduce such a run, run NFsim.
+  `rm_driver` and `rm_scan` refuse `-no-bscb` with an error that says so, and
+  still accept `-bscb`, which has no effect.
+
+### Changed
+
+- **Faster events** (issues #131, #133 and #173). An observable of molecules
+  joined by bonds, such as `A(b!1).B(a!1,s~P)`, is now recounted after an
+  event only where the event can have changed it, as observables of one
+  molecule already were. Matching such patterns, and carrying the molecules an
+  event touched from one step to the next, no longer allocate memory each time.
+  Over the 17 models we time, a run takes less CPU time by a factor of 1.1
+  (`tlbr`) to 4.3 (`r10`), with a median of 1.5. Results do not change.
+- **`rm_driver` and `rm_scan` start 0.2 s sooner on macOS.** They exported
+  every ExprTk symbol linked into them, and the macOS loader looked each one
+  up by name before the program ran. They now export none. Linux builds and
+  programs that embed the library are not affected.
+- **The phase timers run only when they are printed.** The engine read the
+  clock five times an event for the report `RM_PRINT_TIMING=1` prints, whether
+  or not it was asked for. That was 5 to 7% of a run with cheap events.
+- **A standalone build computes arithmetic in the order it is written** (issue
+  #279). ExprTk regroups it when it parses, so `(a/3)/7` was computed as `a/21`.
+  The two can differ in the last bit, and by more at the ends of the range:
+  `(a/1e-10)/1e10` with `a` = 1e300 gave 1e300, where the text as written
+  overflows. A rate law or function that chains multiplications and divisions,
+  or additions and subtractions, can change so, and a run that reads one can
+  then take another path from the same seed. None of our test models changes.
+  The change comes with the vendored BNGsim expression layer, which moves from
+  lanl/bngsim `006ce23` to `af65a60` (lanl/bngsim#2554) and gains a header,
+  `exprtk_as_written.hpp`. ExprTk itself does not change. Inside a BNGsim build
+  RuleMonkey links BNGsim's own layer, so the change reaches it from there.
+
+### Fixed
+
+- **`set_param("x", 0)` makes a zero written `0.0` false** (issue #275).
+  BNG2.pl counts such a zero as true where another parameter tests it, so with
+  `x 0.0` and `c 5` it gives `p if(x,c,7)` the value 5, and `setParameter("x",0)`
+  makes it 7. In 3.16.0 the override moved nothing, because `x` was loaded as 0,
+  and `p` stayed at 5, with no error. `set_params`, `parameter_scan` and
+  `bifurcate` did the same: the point `x` = 0 of a scan ran at 5. A model with no
+  parameter that tests a zero written so is not affected, and neither is a run
+  without overrides.
+
 ## [3.16.0] — 2026-12-29
 
 ### Added
@@ -5308,7 +5362,8 @@ The legacy implementation, RuleMonkey 2.0.25, was introduced in:
 > RG. *RuleMonkey: software for stochastic simulation of rule-based
 > models.* BMC Bioinformatics 11:404 (2010). PMID: 20673321.
 
-[Unreleased]: https://github.com/richardposner/RuleMonkey/compare/v3.16.0...HEAD
+[Unreleased]: https://github.com/richardposner/RuleMonkey/compare/v3.17.0...HEAD
+[3.17.0]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.17.0
 [3.16.0]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.16.0
 [3.15.1]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.15.1
 [3.15.0]: https://github.com/richardposner/RuleMonkey/releases/tag/v3.15.0

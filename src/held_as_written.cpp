@@ -141,6 +141,8 @@ void AsWritten::hold_bends(bool is_set, double t, const double *x) {
 void AsWritten::row(int i, double t) {
     const double *x = integ_.state();
     const bool is_set = set(t, x);
+    if (host_.read_at_row(t, x))
+        integ_.parameters_changed();
     host_.row(i, t, x, integ_.sensitivities());
     if (is_set)
         set_back();

@@ -24,7 +24,7 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(
     : solver_(solver), plan_(plan), branches_(plan.branches) {
     HeldRootRuntime *roots = nullptr;
     if (!plan.roots.empty() || !plan.event_roots.empty() || !plan.dependents.empty() ||
-        !plan.refusals.empty()) {
+        !plan.at_rows.empty() || !plan.refusals.empty()) {
         roots = &roots_.emplace(impl.compile_held_roots(plan));
         roots->branches = &branches_;
         roots->comparisons =

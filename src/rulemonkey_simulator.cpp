@@ -559,10 +559,6 @@ void RuleMonkeySimulator::set_reads_clock(bool enabled) { impl_->reads_clock = e
 
 void RuleMonkeySimulator::set_molecule_limit(int limit) { impl_->sim->set_molecule_limit(limit); }
 
-void RuleMonkeySimulator::set_block_same_complex_binding(bool enabled) {
-    impl_->sim->set_block_same_complex_binding(enabled);
-}
-
 std::vector<std::string> RuleMonkeySimulator::unsupported_warnings() const {
     std::vector<std::string> warnings;
     for (const auto &feature : impl_->sim->unsupported_features()) {

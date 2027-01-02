@@ -131,8 +131,7 @@ in BioNetGen, which generates no reaction for it (issue #105). Two shapes:
   patterns"** — `A(s~0).B(t~0) -> A(s~1) + B(t~1)` on an A bonded to a B.
   The `+` says they come apart, but the rule deletes nothing that could
   part them. Write the bond and delete it (`A(s~0,b!1).B(t~0,a!1) ->
-  A(s~1,b) + B(t~1,a)`), or a `.`. With the deprecated `-no-bscb` the `+`
-  between product patterns is not tested, and this rule fires.
+  A(s~1,b) + B(t~1,a)`), or a `.`.
 
 This is a warning, unlike the n-ary refusal above. There RM would silently
 do something BioNetGen does not; here it does exactly what BioNetGen does,
@@ -367,8 +366,7 @@ NFsim puts the first table's value in place of both.
 ### Differs from NFsim by a small but reproducible amount
 
 RuleMonkey applies **strict BNGL semantics**: the `+` holds on both sides
-of a rule, as in BioNetGen's network (`block_same_complex_binding =
-true`).  NFsim differs on each side.
+of a rule, as in BioNetGen's network.  NFsim differs on each side.
 
 - **Reactant side.** NFsim blocks same-complex binding only when run with
   `-cb` or `-bscb`.  BioNetGen's `simulate_nf` passes `-cb` by default
@@ -386,10 +384,8 @@ true`).  NFsim differs on each side.
   against BioNetGen on such rules.
 
 To reproduce an NFsim run made with neither flag, run NFsim itself.
-RuleMonkey's `-no-bscb`
-(`set_block_same_complex_binding(false)` on the in-process API) copies
-the mode, but it is deprecated, prints a warning saying so, and will be
-removed in 4.0 (issue #139).
+RuleMonkey's own copy of that mode, `-no-bscb`, was removed in 3.17.0
+(issue #139).
 
 See `model_semantics.md` § "Strict BNGL semantics" for the precise
 LHS-`+` and RHS-`+` rules RM enforces.

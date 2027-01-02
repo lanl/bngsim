@@ -510,7 +510,9 @@ class Planner:
             if self.start:
                 out.start_species = sorted(self.start)
                 out.start_rows = [v for i in sorted(self.start) for v in self.start[i]]
-            eng._tables.fill(out, self.columns)
+            # A march for a steady state has no row to read a slot at.
+            plain = not self.n_cols and eng._stops is not OF_A_MARCH
+            eng._tables.fill(out, self.columns, plain=plain)
         turns = eng.has_turns
         if not turns and not eng.schedule.has_pulse_stops:
             return out

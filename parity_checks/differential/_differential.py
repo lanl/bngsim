@@ -2508,7 +2508,9 @@ def _nf_runs(
     network-free engine, ``nf_reject`` (NFsim) or ``nf_exact`` (RuleMonkey), at
     seeds ``seed`` (``job.seed``) on: the observables, ``(n, n_time, n_obs)``,
     and their names. ``job.sim`` is the sessions' options
-    (``block_same_complex_binding``, ``molecule_limit``), the same for both."""
+    (``block_same_complex_binding``, ``molecule_limit``), the same for both.
+    RuleMonkey does not take ``block_same_complex_binding=False``
+    (:func:`check_nf` leaves it out of such a job)."""
     import bngsim
 
     cls = bngsim.NfsimSession if engine == "nf_reject" else bngsim.RuleMonkeySession
@@ -2542,7 +2544,10 @@ def check_nf(job: Job, checks=NF_CHECKS) -> dict[str, Verdict]:
     :data:`NF_ESCALATION_MAX_REPLICATES`, so finite-sample scatter clears and a
     real divergence stays. The limit counts replicates, so a seeded model reads
     the same on any runner. A known difference (the context symmetry factor of #281,
-    #298, #300, #301) is a DIFF the baseline holds, so a new one alerts."""
+    #298, #300, #301) is a DIFF the baseline holds, so a new one alerts.
+
+    A job recorded with ``block_same_complex_binding=False`` is a SKIP: RuleMonkey
+    always blocks, so NFsim's runs of it have nothing to be compared with."""
     parity = str(Path(__file__).resolve().parents[1])
     if parity not in sys.path:
         sys.path.insert(0, parity)
@@ -2563,6 +2568,12 @@ def check_nf(job: Job, checks=NF_CHECKS) -> dict[str, Verdict]:
         return {
             "nf_reject_vs_exact": Verdict("skip", note=f"no replicates asked (n_rep {job.n_rep})")
         }
+    if not job.sim.get("block_same_complex_binding", True):
+        why = (
+            "RuleMonkey left out: the job runs with block_same_complex_binding=False, which "
+            "RuleMonkey does not take, so NFsim has nothing to be compared with"
+        )
+        return {"nf_reject_vs_exact": Verdict("skip", note=why)}
     try:
         reject, names_r = _nf_runs(job, "nf_reject")
     except Exception as e:  # noqa: BLE001 - no base, as for ODE

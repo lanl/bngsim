@@ -280,8 +280,9 @@ def past_the_xmls_digits(
     one step of a double. *loaded* has RuleMonkey's numbers with no overrides,
     and *full* the ones the model was loaded with.
 
-    RuleMonkey takes a parameter set to the XML's number as one nobody set, and
-    its functions read the full value the XML has eight digits of. So with
+    RuleMonkey takes a parameter set to the XML's number as one nobody set
+    (other than a zero written ``0.0``, which has no digits to lose), and its
+    functions read the full value the XML has eight digits of. So with
     ``third`` = 1/3 set to 0.33333333, ``if(third*3==1,100,10)`` was 100 there,
     and 10 in the model."""
 

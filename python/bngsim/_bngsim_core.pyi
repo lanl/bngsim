@@ -368,6 +368,12 @@ class HeldPlan:
     def __init__(self) -> None:
         ...
     @property
+    def at_rows(self) -> list[HeldDependent]:
+        ...
+    @at_rows.setter
+    def at_rows(self, arg0: collections.abc.Sequence[HeldDependent]) -> None:
+        ...
+    @property
     def branches(self) -> list[float]:
         ...
     @branches.setter
@@ -1748,10 +1754,6 @@ class RuleMonkeySimulator:
     def seed_amounts(self) -> dict:
         """
         The amount each seed species starts the next run() or initialize() at, by <Species id=>, in the XML's order, under the parameters and amounts set so far: a whole count where it was rounded. A fixed ($) species is held at the same amount (issue #2193).
-        """
-    def set_block_same_complex_binding(self, enabled: bool) -> None:
-        """
-        Block same-complex binding. Default: true.
         """
     def set_molecule_limit(self, limit: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
