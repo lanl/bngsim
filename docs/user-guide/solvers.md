@@ -388,6 +388,11 @@ pathological model cannot hang the load:
   raises an error naming the budget. Species and observable sensitivities are
   not affected.
 
+The budgets are checked between steps, so one long step can run past them. When a
+derivation spends more than 30 seconds on one rate law, BNGsim logs a warning that
+names the law and the setting that leaves that derivation out, and logs it again each
+time the time spent doubles. It does not stop the step.
+
 The derived terms are kept in the [codegen cache](codegen.md#the-cache), under
 a hash of the rate laws, functions, observables and species storage they were
 derived from and of the code that derived them. A model loaded again, in a new

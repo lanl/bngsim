@@ -69,6 +69,9 @@ CODES: dict[str, str] = {
     "config.ignored_setting": (
         "An environment setting had a value bngsim cannot read; a default was used."
     ),
+    "derivation.long_step": (
+        "One part of a symbolic derivation ran long, past what its time budget can stop."
+    ),
     "equality.detection_failed": (
         "Finding the rate-law equalities a state can leave failed; the run watches fewer of them."
     ),
@@ -210,6 +213,10 @@ ACTIONS: dict[str, str] = {
         "library does. Where it says codegen resumes, nothing is left to fix."
     ),
     "config.ignored_setting": "Fix or unset the environment variable the message names.",
+    "derivation.long_step": (
+        "Nothing to fix in a result that came back: it stands. If the build takes too long, "
+        "stop it and set what the message names, or write the rate law it names more simply."
+    ),
     "equality.detection_failed": (
         "Check the result where the model's rate laws switch, at a tighter `rtol`."
     ),
