@@ -587,8 +587,8 @@ struct PoleGuardWatch {
 struct LiveSensTolerances {
     void *cvode_mem = nullptr;
     RunErrorWeights weights; // the state's, which the same function sets
-    // Per column, what |y_i| is multiplied by: kSensStateShare·rtol/|p|, or 0 where the column
-    // follows nothing (an initial value's, or a parameter's at 0).
+    // Per column, what |y_i| is multiplied by: kSensStateShare·rtol/|p|, with |p| read as 1 for
+    // a parameter at 0, or 0 for an initial value's column, which follows nothing.
     std::vector<double> share;
     NVectorArrayGuard *floors = nullptr; // SensitivityState::abstolS, which it never goes under
     NVectorArrayGuard atolS;             // what CVODES is given

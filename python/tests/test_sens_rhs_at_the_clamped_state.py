@@ -142,12 +142,12 @@ def test_the_simultaneous_run_needs_no_second_attempt():
     assert np.abs(sens - plain).max() <= 1e-6 * np.abs(plain).max()
 
 
-def test_the_simultaneous_run_stays_off_the_difference_quotient():
+def test_the_simultaneous_run_takes_about_the_staggered_runs_steps():
     """It failed on the closed-form Jacobian at t = 22, and the GH #176 retry
-    took it again on the quotient, at 41,000 steps. It takes 9,645 here, and
-    8,006 to 9,700 on the machines and tolerance shapes it has been run with."""
+    took it again on the difference quotient, at 4.4 times the staggered run's
+    steps. It takes 0.98 times them now (8,347 and 8,504)."""
     steps = _sens("simultaneous").solver_stats["n_steps"]
-    assert steps <= 20_000
+    assert steps <= 1.5 * _sens("staggered").solver_stats["n_steps"]
 
 
 def test_a_restart_that_leaves_l_where_it_is_keeps_the_reading():
