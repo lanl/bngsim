@@ -98,6 +98,7 @@ class SlotsHost : public Host {
     bool update_dependents(double, const double *, bool &) override { return false; }
 
     void row_branches(const std::vector<HeldFlip> &) override { not_asked(); }
+    bool read_at_row(double, const double *) override { not_asked(); }
     void row(int, double, const double *, const double *) override { not_asked(); }
     void in_band(double, double, const double *) override { not_asked(); }
     void require_finite(double, const double *, const double *, const double *) override {

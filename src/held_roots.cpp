@@ -535,6 +535,30 @@ bool held_update_dependents(NetworkModel &model, const HeldRootRuntime *roots,
     return any;
 }
 
+bool held_read_at_row(NetworkModel &model, const HeldRootRuntime *roots,
+                      std::vector<double> &branches, double t, const double *x) {
+    if (roots == nullptr || roots->plan->at_rows.empty())
+        return false;
+    const NetworkModel::ReadPlan &reads = roots->at_row_reads;
+    HeldRootRuntime::refresh(model, t, x, reads);
+    // Whether a slot can change what a later one reads through a function or a rate.
+    const bool passed_on = reads.full || !reads.functions.empty() || !reads.rates.empty();
+    bool any = false;
+    // Each comes after those it reads, so one pass gives them all.
+    for (std::size_t k = 0; k < roots->plan->at_rows.size(); ++k) {
+        const double val = model.evaluator().evaluate(roots->at_row_probe_ids[k]);
+        double &cur = branches[static_cast<std::size_t>(roots->plan->at_rows[k].slot)];
+        if (val == cur || (std::isnan(val) && std::isnan(cur)))
+            continue;
+        cur = val;
+        any = true;
+        model.set_branch_values(branches);
+        if (passed_on)
+            HeldRootRuntime::refresh(model, t, x, reads);
+    }
+    return any;
+}
+
 void held_check_departing_refusals(NetworkModel &model, const HeldRootRuntime *roots,
                                    const std::vector<double> &branches, double t, const double *x,
                                    const std::vector<RootHit> &hits) {
@@ -1263,6 +1287,13 @@ class RootCompiler {
             check_slot(dep.slot, "HeldDependent");
             rt_.dep_probe_ids.push_back(compile_(dep.probe_expr));
         }
+        rt_.at_row_probe_ids.reserve(plan_.at_rows.size());
+        for (const HeldDependent &slot : plan_.at_rows) {
+            check_slot(slot.slot, "HeldPlan.at_rows");
+            rt_.at_row_probe_ids.push_back(compile_(slot.probe_expr));
+        }
+        if (!plan_.at_rows.empty())
+            rt_.at_row_reads = model_.kept_read_plan(rt_.at_row_probe_ids, /*with_rates=*/true);
         rt_.refusal_residual_ids.reserve(plan_.refusals.size());
         for (const HeldRefusal &ref : plan_.refusals) {
             check_slot(ref.slot, "HeldRefusal");

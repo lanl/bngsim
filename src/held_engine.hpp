@@ -394,6 +394,10 @@ class Host {
     // sets `rhs_changed` if any in-RHS dependent slot changed.
     virtual bool update_dependents(double t, const double *x, bool &rhs_changed) = 0;
 
+    // Sets the slots only the outputs read (plan.at_rows) as their conditions give them at a row.
+    // Returns true if any changed.
+    virtual bool read_at_row(double t, const double *x) = 0;
+
     // Updates active cell bounds [lo, hi] for every cell-bounded root from the
     // current branch slots, so the integrator's root callback tracks the new cells.
     virtual void sync_root_cells(double t, const double *x) = 0;
