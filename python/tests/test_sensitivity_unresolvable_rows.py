@@ -7,8 +7,8 @@ size, and CVODES shrinks ``h`` until it gives up. On ``Smith2013`` at
 (12, 20) beside entries seven orders larger, and the columns of four parameters
 failed there or did not finish.
 
-The solver no longer estimates that rounding. It holds ``p·dy_i/dp`` no finer than a
-hundredth of what it holds ``y_i`` itself to, which is over it (issue #2484), and the
+The solver no longer estimates that rounding. It holds ``p·dy_i/dp`` no finer than 3%
+of what it holds ``y_i`` itself to, which is over it (issue #2484), and the
 columns finish.
 
 A run with sensitivities also steps one step at a time in places, and a step that

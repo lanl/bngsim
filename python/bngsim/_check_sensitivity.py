@@ -151,7 +151,7 @@ FLOOR_SHARE = 0.5
 #: What part of the tolerance a run holds a species to its sensitivities,
 #: scaled by the parameter, are held no finer than (issue #2484):
 #: ``kSensStateShare`` in ``src/cvode_simulator.cpp``.
-STATE_SHARE = 0.01
+STATE_SHARE = 0.03
 #: How many times its error over its step a quotient may be off by: each of
 #: its runs errs by about the run's own drift (or spread) scaled to the
 #: quotient's tolerance, and by no less than that tolerance's rtol·peak plus

@@ -143,7 +143,7 @@ VALUES: dict[str, list] = {
     "kOrdersKept": [0, 1, 16, 256, 4096, 1e5, 1e7],
     "kHiddenJumpRelTol": [0, 1e-12, 1e-10, 1e-9, 3e-9, 3e-8, 1e-7, 1e-6, 1e-4, 1e-2, 1],
     "kReadsTime": [-2, -100, 0],
-    "kSensStateShare": [0, 1e-6, 1e-4, 1e-3, 3e-3, 3e-2, 0.1, 1, 100],
+    "kSensStateShare": [0, 1e-6, 1e-4, 1e-3, 3e-3, 1e-2, 0.1, 1, 100],
     "kTransversalityRelFloor": [0, 1e-12, 1e-10, 1e-9, 4e-9, 6e-9, 2e-8, 1e-7, 1e-6, 1e-4, 1e-2],
     "kRestartMoveReach": [0, 1, 10, 14, 15, 15.5, 20, 32, 100, 1000, 1400, 1600, 1e4, 1.6e4, 1e6],
     "kStateSwitchNudgeStart": [0, 1, 8, 16, 32, 48, 64, 128, 512, 1024, 4096, 1e5],
