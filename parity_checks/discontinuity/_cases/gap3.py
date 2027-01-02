@@ -261,7 +261,10 @@ MANY_JUDGE = Judge(
         "though 14 at 1e-6, which the convergence rule reads as an error that does not fall"
     ),
 )
-MANY_TIMEOUT = {30: 20.0, 300: 60.0, 3000: 600.0}
+#: At n = 3,000, s = 4 takes 180 to 450 s on GitHub's Linux runners by their
+#: processor, the most on an EPYC 7763, where one run passed 600 s. Under
+#: ``discontinuity_run.DEFAULT_TIMEOUT``, the cap on the whole job.
+MANY_TIMEOUT = {30: 20.0, 300: 60.0, 3000: 840.0}
 
 
 def _last(n: int) -> float:

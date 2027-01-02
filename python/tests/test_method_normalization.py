@@ -110,7 +110,7 @@ class TestRuleMonkeyNetworkFreeMethods:
             pytest.skip("RuleMonkey compiled in")
         with pytest.raises(
             ValueError,
-            match="nf_exact.*unavailable in this environment",
+            match="nf_exact.*RuleMonkey is not present in this bngsim install",
         ):
             normalize_method("nf_exact")
 

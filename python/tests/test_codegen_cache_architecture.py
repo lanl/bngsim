@@ -442,26 +442,55 @@ def test_a_cc_that_names_the_other_arch_builds_one_library_holding_both(tmp_path
     assert tc.macho_architectures(so) == frozenset({"arm64", "x86_64"})
 
 
+def _uv_x86_64_python() -> str | None:
+    """An x86_64 Python ``uv python install`` put here, if there is one."""
+    find = [
+        "uv",
+        "python",
+        "find",
+        "--no-python-downloads",
+        "--no-project",
+        "cpython-macos-x86_64",
+    ]
+    try:
+        out = subprocess.run(find, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
 @functools.lru_cache(maxsize=1)
 def _x86_64_python() -> list[str] | None:
-    """A command that runs Python as x86_64 on this Mac: Apple's universal
-    ``/usr/bin/python3`` under Rosetta 2, which only an Apple Silicon Mac with
-    Rosetta installed has."""
+    """A command that runs Python as x86_64 on this Mac, under the Rosetta 2 that
+    only an Apple Silicon Mac with it installed has: Apple's ``/usr/bin/python3``,
+    or uv's where that one is arm64 alone, as in Command Line Tools 27."""
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         return None
     # Without Rosetta, `arch -x86_64` can wait on the offer to install it: CI's
     # macos-15 runner sat out the whole timeout. Its runtime says it is there.
+    # With it, the first start there often takes over 30 s, and is waited for.
     if not os.path.exists("/Library/Apple/usr/libexec/oah/libRosettaRuntime"):
         return None
-    cmd = ["arch", "-x86_64", "/usr/bin/python3", "-I"]
-    try:
-        out = subprocess.run(
-            [*cmd, "-c", "import platform; print(platform.machine())"],
-            capture_output=True, text=True, timeout=30,
-        )  # fmt: skip
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return cmd if out.returncode == 0 and out.stdout.strip() == "x86_64" else None
+    for python in ("/usr/bin/python3", _uv_x86_64_python()):
+        if not python:
+            continue
+        cmd = ["arch", "-x86_64", python, "-I"]
+        try:
+            out = subprocess.run(
+                [*cmd, "-c", "import platform; print(platform.machine())"],
+                capture_output=True, text=True, timeout=120,
+            )  # fmt: skip
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if out.returncode == 0 and out.stdout.strip() == "x86_64":
+            return cmd
+    return None
+
+
+def _xcrun(*ask: str) -> str:
+    return subprocess.run(
+        ["xcrun", *ask], capture_output=True, text=True, check=True, timeout=60
+    ).stdout.strip()
 
 
 @pytest.fixture
@@ -471,8 +500,9 @@ def x86_64_python() -> list[str]:
     python = _x86_64_python()
     if python is None:
         pytest.skip(
-            "needs Rosetta 2 and Apple's universal /usr/bin/python3 for an x86_64 "
-            "Python to run in (issue #1759)"
+            "needs Rosetta 2 and an x86_64 Python to run in: Apple's universal "
+            "/usr/bin/python3, or `uv python install cpython-3.12-macos-x86_64` "
+            "(issue #1759)"
         )
     return python
 
@@ -528,20 +558,26 @@ subprocess.run(sys.argv[1:], check=True)
 
 @on_macos
 @requires_cc
-def test_from_inside_rosetta_the_old_command_builds_arm64_and_the_new_one_x86_64(
+def test_from_inside_rosetta_the_command_builds_x86_64_whatever_clang_defaults_to(
     x86_64_python, built_for_the_other_machine, tmp_path
 ):
-    """The issue's premise, from a translated process: the compile command
-    without ``-arch`` (main's), run by an x86_64 Python under Rosetta, builds
-    the Mac's arm64, which that Python cannot load; the command with it builds
-    x86_64, which it loads and calls."""
+    """From a translated process, the compile command builds x86_64, which that
+    Python loads and calls. Without ``-arch``, as before #1759, the machine is the
+    toolchain's choice: arm64 with the issue's, and with Command Line Tools 27,
+    which the Python cannot load; x86_64 with the Xcode on CI's macos-15 runner."""
     _, _, source = built_for_the_other_machine
     python = x86_64_python
     src = tmp_path / "rhs.c"
     src.write_text(source)
-    command = cg._build_compile_cmd(src, tmp_path / "new.dylib", "-O2", ["cc"])
-    assert command[1:3] == ["-arch", "x86_64"]
-    before = [word for i, word in enumerate(command) if i not in (1, 2)]
+    compiler = ["cc"]
+    if python[2] != "/usr/bin/python3":
+        # That one does not run translated, and then `cc` does not either: both
+        # shims load Apple's libxcrun, arm64 alone in Command Line Tools 27.
+        compiler = [_xcrun("-f", "clang"), "-isysroot", _xcrun("--show-sdk-path")]
+    command = cg._build_compile_cmd(src, tmp_path / "new.dylib", "-O2", compiler)
+    at = command.index("-arch")
+    assert command[at + 1] == "x86_64"
+    before = command[:at] + command[at + 2 :]
     before[before.index("-o") + 1] = str(tmp_path / "old.dylib")
 
     for cmd in (before, command):
@@ -549,9 +585,9 @@ def test_from_inside_rosetta_the_old_command_builds_arm64_and_the_new_one_x86_64
             [*python, "-c", _COMPILE_HERE, *cmd], capture_output=True, text=True, timeout=300
         )
         assert out.returncode == 0, out.stderr
-    assert _lipo(tmp_path / "old.dylib") == {"arm64"}
+    if _lipo(tmp_path / "old.dylib") == {"arm64"}:
+        assert "incompatible architecture" in _call_in(python, tmp_path / "old.dylib")["error"]
     assert _lipo(tmp_path / "new.dylib") == {"x86_64"}
-    assert "incompatible architecture" in _call_in(python, tmp_path / "old.dylib")["error"]
     assert _call_in(python, tmp_path / "new.dylib")["ydot"] == [-1.0, 1.0]
 
 

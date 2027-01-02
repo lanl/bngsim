@@ -667,6 +667,13 @@ def spec_states(
     # round-off steps, #1836) is not the check's to report. On the previous engine,
     # which passes a branch that is not finite on its own surface (log_surface),
     # where the default one owes a refusal and gives no states.
+    # Compiled first and untimed, as a point is (:func:`warm`): macOS scans each
+    # new library as it loads, which on a busy machine outlasts ``case.timeout``.
+    with warnings.catch_warnings(), contextlib.suppress(bngsim.BngsimError):
+        warnings.simplefilter("ignore")
+        bngsim.Simulator(model.clone(), method="ode", switches="live").run(
+            t_span=(window[0], window[0] + 1e-3 * (window[1] - window[0])), n_points=2
+        )
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

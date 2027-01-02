@@ -217,8 +217,16 @@ dev = [
 # The commit MUST match parity_checks/requirements-pybionetgen.txt — that file
 # is the source of truth (it carries the rationale for the pin, and GH #4 bumped
 # it). parity_checks/tests/test_pin_agreement.py fails if the two drift.
+#
+# setuptools and pip: PyBioNetGen's setup.py imports the one and runs `python -m
+# pip install numpy` with the other, in this venv (`no-build-isolation-package`
+# below), and declares neither. uv puts no pip in a venv, so `uv sync --group
+# parity` failed with "No module named pip"; setuptools came only with `dev`'s
+# vivarium-core. uv installs both before it builds PyBioNetGen.
 parity = [
     "bionetgen @ git+https://github.com/RuleWorld/PyBioNetGen.git@ccb23ee",
+    "pip",
+    "setuptools",
 ]
 # AMICI — the reference engine for parity_checks/amici_parity, and the second
 # oracle for forward sensitivity. A group and not an extra for the same reason
