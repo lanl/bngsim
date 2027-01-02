@@ -140,14 +140,20 @@ def test_a_derivative_past_the_limit_is_not_searched_for_a_joined_form(tmp_path,
     assert not asked
 
 
+def test_the_limit_is_between_what_runs_and_what_does_not_compile():
+    """BIOMD0000000373's longest law derives to 510,706 characters by default, and runs.
+    GCC took over 170 s and 10 GB on 1.9 million of BIOMD0000000385's."""
+    assert 510_706 < cg._DFDP_TEXT_LIMIT < 1_900_000
+
+
 def _long_law() -> str:
-    """A law of 1,024 copies of Atot/(k0 + Atot), in sines and cosines that do not
-    collect. Its derivatives are 2.2 million characters."""
-    params = "\n".join(f"    {i + 1} k{i} {1 + i / 10}  # Constant" for i in range(11))
+    """A law of 256 copies of Atot/(k0 + Atot), in sines and cosines that do not
+    collect. Its derivatives are 368,958 characters."""
+    params = "\n".join(f"    {i + 1} k{i} {1 + i / 10}  # Constant" for i in range(9))
     law = "Atot/(k0 + Atot)"
-    for i in range(1, 11):
+    for i in range(1, 9):
         law = f"(sin({law}) + k{i}*cos({law}))"
-    return _net(params + "\n    12 kdeg 0.2  # Constant", f"0.01*{law}")
+    return _net(params + "\n    10 kdeg 0.2  # Constant", f"0.01*{law}")
 
 
 def _sensitivities(model, names):
@@ -159,20 +165,21 @@ def test_an_unbounded_budget_gives_a_simulator_and_right_sensitivities(
     tmp_path, monkeypatch, caplog
 ):
     monkeypatch.setenv(_SENS_ENV, "inf")
+    monkeypatch.setattr(cg, "_DFDP_TEXT_LIMIT", 100_000)
     with caplog.at_level(logging.WARNING, logger="bngsim"):
-        sim, sens = _sensitivities(_model(_long_law(), tmp_path), ["k0", "k10"])
+        sim, sens = _sensitivities(_model(_long_law(), tmp_path), ["k0", "k8"])
     assert sim.has_analytic_sens_rhs is False
     said = "\n".join(r.getMessage() for r in caplog.records)
-    assert "longer than 1,000,000 characters of C" in said
+    assert "longer than 100,000 characters of C" in said
     assert "difference quotient" in said
     # The law is longer than a saved decline may be, and the reason is still in it, on
     # this build and on one that finds the library in the cache.
-    assert len(_long_law()) > 2 * cg._SENS_DECLINE_MAX_CHARS
+    assert len(_long_law()) > cg._SENS_DECLINE_MAX_CHARS
     again = bngsim.Simulator(
-        _model(_long_law(), tmp_path), method="ode", sensitivity_params=["k0", "k10"]
+        _model(_long_law(), tmp_path), method="ode", sensitivity_params=["k0", "k8"]
     )
     for one in (sim, again):
-        assert "longer than 1,000,000 characters of C" in one.sens_rhs_decline_reason
+        assert "longer than 100,000 characters of C" in one.sens_rhs_decline_reason
 
     def species(name: str, value: float) -> np.ndarray:
         m = _model(_long_law(), tmp_path)
@@ -180,7 +187,7 @@ def test_an_unbounded_budget_gives_a_simulator_and_right_sensitivities(
         sim = bngsim.Simulator(m, method="ode", jacobian="fd")
         return np.asarray(sim.run(t_span=(0.0, 2.0), n_points=5, rtol=1e-11, atol=1e-13).species)
 
-    for col, (name, value) in enumerate((("k0", 1.0), ("k10", 2.0))):
+    for col, (name, value) in enumerate((("k0", 1.0), ("k8", 1.8))):
         h = 1e-4 * value
         fd = (species(name, value + h) - species(name, value - h)) / (2 * h)
         assert np.abs(fd).max() > 1e-4
