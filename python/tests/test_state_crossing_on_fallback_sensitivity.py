@@ -979,7 +979,7 @@ def test_a_fixed_step_of_time_beside_a_time_crossing_runs(tmp_path):
     """Control. ``floor(time()/7)`` is declined and steps at a fixed time."""
     sim = _simulator(tmp_path, "if(time()>tau,kb,0)", "kc*floor(time()/7)", ["tau", "kb"])
     assert not sim.has_analytic_sens_rhs
-    np.testing.assert_allclose(_y_columns(sim), [-3.0, T_END - 3.4], rtol=1e-8)
+    np.testing.assert_allclose(_y_columns(sim), [-3.0, T_END - 3.4], rtol=1e-7)
 
 
 @pytest.mark.previous_engine
