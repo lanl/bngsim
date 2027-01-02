@@ -372,8 +372,8 @@ def test_376s_solution_is_neared_only_at_the_last_tolerance():
     there the row compares two wrong runs. RoadRunner evaluates its own right-hand
     side, so the answer is not bngsim's alone.
 
-    At 1e-15 the bound is not the verdict's 0.01: a few percent of rtol moves either
-    engine between 0.0007 and 0.0092, so another compiler could."""
+    At 1e-15 the bound is not the verdict's 0.01: up to 20% more rtol takes bngsim to
+    0.0092 and RoadRunner to 0.0077, so another compiler could."""
     status, em = _compare(_dop853(LATE, 1e-13), _dop853(LATE, 2.5e-14))
     assert status == "pass" and em <= 3e-3, em  # measured 7.6e-4
     answer = _dop853(LATE, 2.5e-14)
