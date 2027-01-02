@@ -135,6 +135,13 @@ def test_the_values_are_the_engines(name) -> None:
     np.testing.assert_allclose([read.at(t) for t in at], engine, rtol=1e-12, atol=1e-12)
 
 
+def test_rint_of_a_half_is_the_half_above() -> None:
+    """As the engine's evaluator reads it, and BNG."""
+    read = _term("rint(t)").read
+    halves = [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5]
+    assert [read.at(t) for t in halves] == [-2, -1, 0, 1, 2, 3]
+
+
 def test_a_narrow_bell_curve_is_found_in_few_stretches() -> None:
     """1e-6 of the span wide, by its slope: its values alone took a hundred times more."""
     moves, stretches, unread = _term("exp(-((t - 0.3217)/w)^2)", w=1e-6).read.read(0.0, 1.0, False)

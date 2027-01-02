@@ -206,6 +206,71 @@ end groups
     )
 
 
+#: X rests where it starts, since nothing takes it away, and dP/dt = k1*(4 + rint(X)) - kd*P.
+RINT_AT_REST = """\
+begin parameters
+    1 k1 1.0
+    2 kd {kd}
+    3 zero 0
+end parameters
+begin functions
+    1 r() k1*(4 + rint(Xobs))
+end functions
+begin species
+    1 X() {x}
+    2 P() 0
+end species
+begin reactions
+    1 1 0 zero
+    2 0 2 r
+    3 2 0 kd
+end reactions
+begin groups
+    1 Xobs 1
+end groups
+"""
+
+
+@pytest.mark.parametrize("x", [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5])
+@pytest.mark.parametrize(
+    "kw",
+    [{}, {"codegen": True}, {"sensitivity_params": ["k1"]}],
+    ids=["interp", "compiled", "sens"],
+)
+def test_a_rate_reads_rint_of_a_resting_half_as_the_half_above(tmp_path, x, kw):
+    """BNG's rint() is floor(x + 0.5): rint(2.5) is 3 and rint(-1.5) is -1. A half rounded to the
+    even number gives 2 and -2 there, and the same as this at -2.5, -0.5 and 1.5."""
+    sim = _sim(_load_net(tmp_path, RINT_AT_REST.format(x=x, kd=0)), **kw)
+    result = sim.run(t_span=(0.0, 1.0), n_points=3, **TIGHT)
+    rate = 4 + math.floor(x + 0.5)
+    np.testing.assert_allclose(np.asarray(result.species)[:, 1], [0, rate / 2, rate], rtol=1e-9)
+
+
+@pytest.mark.parametrize("x", [-1.5, 0.5, 1.5, 2.5])
+def test_a_steady_state_reads_rint_of_a_resting_half_as_the_half_above(tmp_path, x):
+    model = _load_net(tmp_path, RINT_AT_REST.format(x=x, kd=2))
+    found = bngsim.Simulator(model, method="ode", switches="held").steady_state()
+    assert found.converged
+    np.testing.assert_allclose(
+        np.asarray(found.concentrations)[1], (4 + math.floor(x + 0.5)) / 2, rtol=1e-6
+    )
+
+
+def test_rint_just_below_a_half_is_the_half_below():
+    """An event puts X on 0.7 - 0.2, the last double below 0.5, from where it decays: rint(X) is 0
+    from then on. 0.49999999999999994 + 0.5 is 1 in doubles."""
+    assert math.nextafter(0.5, 0.0) == 0.7 - 0.2
+    build = bngsim.ModelBuilder()
+    build.add_species("X", 0.7)
+    build.add_species("Y", 0.0)
+    build.add_reaction(["X"], [], law="if(time() > 1, X, 0)")
+    build.add_reaction([], ["Y"], law="rint(X)")
+    build.add_event("time() >= 1", {"X": "X - 0.2"})
+    result = _sim(build.build()).run(sample_times=[0.0, 1.3], rtol=1e-6, atol=1e-8)
+    y = np.asarray(result.species)[-1, list(result.species_names).index("Y")]
+    assert y == pytest.approx(1.0, abs=1e-12)
+
+
 def test_table_indexed_by_state(tmp_path):
     """TableFunction (Knots surface kind) indexed by a decaying state species."""
     tbl = tmp_path / "rates.tfun"

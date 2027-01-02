@@ -158,7 +158,7 @@ struct HeldRootSlot {
     int sign = 1;        // +1 if this switch's g == +surface_g, -1 if -surface_g
     HeldHolds holds = HeldHolds::Gt;
     HeldSurfaceKind surface_kind = HeldSurfaceKind::Zero;
-    bool is_rint = false;          // true for rint (ties to even), false for round (away from 0)
+    bool is_rint = false;          // true for rint (a half goes up), false for round (away from 0)
     std::string roundn_scale_expr; // non-empty for roundn(u, n): "10^(n)"
     std::vector<double> knots;
     std::vector<int> affects; // species indices whose reactions read this slot

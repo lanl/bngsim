@@ -73,7 +73,7 @@ class PlainTables:
     """What a plain run of a model with no event watches, and the slots it leaves to its rows.
 
     A switch that only outputs read turns nothing the run integrates, and a row reads it by its
-    condition at the row's state (contract D17). Searching each step for where it turns took longer
+    condition at the row's state (contract D1). Searching each step for where it turns took longer
     than the steps of a small model (issue #2551)."""
 
     roots: tuple

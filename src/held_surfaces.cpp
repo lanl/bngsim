@@ -7,6 +7,18 @@
 
 namespace bngsim::held {
 
+namespace {
+
+// BNG's rint(): the whole number nearest `u`, and the one above at a half. Not taken as
+// floor(u + 0.5), as the evaluator does: that sum is 1 at the last double below 0.5, so a state
+// just under the surface at 0.5 would read the value above it.
+double half_up(double u) {
+    const double below = std::floor(u);
+    return u - below >= 0.5 ? below + 1.0 : below;
+}
+
+} // namespace
+
 double slot_value_at(const HeldRootSlot &sl, double u, double roundn_scale) {
     if (std::isnan(u)) {
         switch (sl.surface_kind) {
@@ -44,7 +56,7 @@ double slot_value_at(const HeldRootSlot &sl, double u, double roundn_scale) {
     case HeldSurfaceKind::Trunc:
         return std::trunc(u);
     case HeldSurfaceKind::HalfIntegers: {
-        const double k = sl.is_rint ? std::nearbyint(u) : std::round(u);
+        const double k = sl.is_rint ? half_up(u) : std::round(u);
         return roundn_scale != 1.0 ? k / roundn_scale : k;
     }
     case HeldSurfaceKind::Knots: {

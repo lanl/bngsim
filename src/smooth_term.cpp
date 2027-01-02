@@ -314,7 +314,7 @@ const SmoothTerm::Function SmoothTerm::kFunctions[] = {
      slope_of_steps},
     {"trunc", [](Args a) { return rising(a[0], [](double x) { return std::trunc(x); }); },
      slope_of_steps},
-    {"rint", [](Args a) { return rising(a[0], [](double x) { return std::rint(x); }); },
+    {"rint", [](Args a) { return rising(a[0], [](double x) { return std::floor(x + 0.5); }); },
      slope_of_steps},
     {"round", [](Args a) { return rising(a[0], rounded); }, slope_of_steps},
     {"roundn", [](Args a) { return round_to(a[0], a[1]); }, slope_of_steps},
