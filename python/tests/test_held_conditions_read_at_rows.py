@@ -2,7 +2,7 @@
 
 A plain run searched every step for where such a condition turns, which took longer than the steps
 of a small model. Nothing the run integrates reads it, and a row reads it by the condition itself
-at the row's state (contract D17), so the run watches for none of its crossings.
+at the row's state (contract D1), so the run watches for none of its crossings.
 """
 
 from __future__ import annotations

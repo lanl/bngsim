@@ -44,7 +44,8 @@ double slot_value_at(const HeldRootSlot &sl, double u, double roundn_scale) {
     case HeldSurfaceKind::Trunc:
         return std::trunc(u);
     case HeldSurfaceKind::HalfIntegers: {
-        const double k = sl.is_rint ? std::nearbyint(u) : std::round(u);
+        // BNG's rint() is floor(u + 0.5), which takes a half up, as the evaluator computes it.
+        const double k = sl.is_rint ? std::floor(u + 0.5) : std::round(u);
         return roundn_scale != 1.0 ? k / roundn_scale : k;
     }
     case HeldSurfaceKind::Knots: {
