@@ -4306,8 +4306,60 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
         for (int i = 0; i < m; ++i)
             y[i] = conc[rate_rule_odes[i].target0];
 
-        // The model's observables hold the current discrete state (cleared by
-        // anything that moves it outside a sync).
+        // What a look inside a panel reads: at a node the dynamic propensities
+        // and the rate rules, between nodes the triggers. A run takes at least
+        // 1000 panels however short it is, and a look that refreshed every
+        // observable and function cost BIOMD0000000235 (734 functions, 8 looks a
+        // panel) 72 ms a run. Each look refreshes what it reads alone; a row, a
+        // firing and an event refresh everything, as before. Not where a read
+        // cannot be decided (a rateOf, a table function), nor under
+        // BNGSIM_SSA_FULL_REFRESH.
+        NetworkModel::ReadPlan node_reads;
+        bool lean_nodes = !impl_->dep_graph_full_refresh;
+        if (lean_nodes) {
+            const std::vector<NetworkModel::RateReads> &reads = model.reaction_rate_reads();
+            std::set<int> observables, groups;
+            const auto add = [&](int r) {
+                const NetworkModel::RateReads &rr = reads[static_cast<std::size_t>(r)];
+                lean_nodes = lean_nodes && rr.decided;
+                observables.insert(rr.plan.observables.begin(), rr.plan.observables.end());
+                groups.insert(rr.plan.groups.begin(), rr.plan.groups.end());
+            };
+            for (int r : dyn)
+                add(r);
+            for (const auto &rr : rate_rule_odes)
+                add(rr.rxn);
+            node_reads.observables.assign(observables.begin(), observables.end());
+            node_reads.groups.assign(groups.begin(), groups.end());
+        }
+        // ...and the same at a node where the observables are current.
+        NetworkModel::ReadPlan node_functions;
+        node_functions.groups = node_reads.groups;
+        // The species list holds conc[] but for the rate-rule targets (cleared
+        // by a firing), and the last refresh was of part of the model.
+        bool species_current = false, partly_read = false;
+        auto refresh_read = [&](double s, const NetworkModel::ReadPlan &reads) {
+            if (!species_current) {
+                for (int si = 0; si < ns; ++si)
+                    sp_vec_ref[si].concentration = conc[si];
+                species_current = true;
+            } else {
+                for (const auto &rr : rate_rule_odes)
+                    sp_vec_ref[rr.target0].concentration = conc[rr.target0];
+            }
+            model.evaluate_read_plan(origin + s, conc.data(), reads);
+            partly_read = true;
+        };
+        // The model at s for the triggers alone.
+        auto sync_triggers = [&](double s) {
+            if (dep_graph.lean_triggers)
+                refresh_read(s, dep_graph.trigger_reads);
+            else
+                sync_state(s);
+        };
+
+        // The model's observables hold the current discrete state, those the
+        // nodes read at least (cleared by anything that moves it outside a sync).
         bool obs_current = false;
         // Put a rate-rule state into conc[] (and the count array beside it).
         auto load_y = [&](const double *yv) {
@@ -4325,8 +4377,13 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             if (!synced) {
                 if (m > 0 || !obs_current) {
                     load_y(yv);
-                    sync_state(s);
+                    if (lean_nodes)
+                        refresh_read(s, node_reads);
+                    else
+                        sync_state(s);
                     obs_current = true;
+                } else if (lean_nodes) {
+                    refresh_read(s, node_functions);
                 } else {
                     // No rate rule: across a panel only time moves, so the
                     // observables already hold this state; only the functions
@@ -4506,6 +4563,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                 load_y(ytmp.data());
             }
             sync_state(tk);
+            partly_read = false;
             pc_guard(tk);
             for (int j = 0; j < n_obs; ++j)
                 obs_buf[j] = model.observables()[j].total;
@@ -4966,7 +5024,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                         dense_y(th, ytmp.data());
                         load_y(ytmp.data());
                     }
-                    sync_state(th >= 1.0 ? s1 : tp + th * hh);
+                    sync_triggers(th >= 1.0 ? s1 : tp + th * hh);
                     return eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5;
                 };
                 probe_prev.assign(trigger_was_true.begin(), trigger_was_true.end());
@@ -4978,7 +5036,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
                         dense_y(thq, ytmp.data());
                         load_y(ytmp.data());
                     }
-                    sync_state(q == 4 ? s1 : tp + thq * hh);
+                    sync_triggers(q == 4 ? s1 : tp + thq * hh);
                     for (int ei : watched)
                         probe_cur[ei] = eval_ref.evaluate(events[ei].trigger_expr_idx) > 0.5;
                     for (int ei : watched) {
@@ -5173,6 +5231,7 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             apply_firing(selected);
             ++total_steps;
             obs_current = false;
+            species_current = false;
             // Issue #2352: the firing the cap ends the run at takes the full
             // refresh and the event drain below, whatever its panel.
             // The firing a stop_if ends it at does too, once the condition has
@@ -5267,6 +5326,10 @@ Result SsaSimulator::run_internal(const TimeSpec &times_in, uint64_t seed, doubl
             record_at(t_out[next_output], 0.0);
         if (m > 0)
             load_y(y.data());
+        // A grid that ends before t_end leaves the last look a panel's: the
+        // model is left with every observable and function at the run's end.
+        if (partly_read && !stop_met && !cap_met && !stop_if_met)
+            sync_state(t);
     } else
         // The discrete loop: no rate reads time and there is no rate rule, so every
         // propensity is constant between firings and the draw is exact as it stands.
