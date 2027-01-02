@@ -193,7 +193,6 @@ NOT_YET_PINNED: frozenset[str] = frozenset(
         "kGolden",
         "kHeldProbeDoublings",
         "kPoleBoxWorth",
-        "kSensUnresolvableRelease",
         "kSlidesApart",
         "kStateSwitchHoldAfter",
         "kStateSwitchHoldGradKept",

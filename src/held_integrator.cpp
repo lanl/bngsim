@@ -667,22 +667,16 @@ double CvodeSimulator::Impl::CvodesIntegrator::goal_to_the_target() {
 }
 
 // To target() in one call of CVODES, as the previous engine integrates to an output, but for the
-// first step after a restart; or step by step while a rung of the columns' error floor lies before
-// it, or where the caller is to have each step.
+// first step after a restart; or step by step where the caller is to have each step.
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to() {
     void *mem = solver_.mem;
     const double target = this->target().u;
     set_stop();
-    const bool ladder = columns_ && columns_->ladder_open(t_now_);
     while (true) {
         check_budget();
         if (u_now_ >= target)
             break;
-        if (columns_)
-            columns_->skip_rungs_to(t_now_);
-        const bool rung = ladder && columns_->rung_before(target);
-        const bool one_step = single_steps_ || rung || first_since_a_restart();
-        const double u_before = u_now_;
+        const bool one_step = single_steps_ || first_since_a_restart();
         sunrealtype u_ret = 0.0;
         int flag =
             CVode(mem, goal_to_the_target(), solver_.y, &u_ret, one_step ? CV_ONE_STEP : CV_NORMAL);
@@ -714,8 +708,6 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to() {
             break;
         }
         if (one_step && flag == CV_SUCCESS) {
-            if (rung)
-                columns_->took_single_step(u_before, u_now_);
             if (u_now_ <= target)
                 continue;
             // The step after a stop can outrun the one CVODES reported
@@ -868,29 +860,20 @@ void CvodeSimulator::Impl::CvodesIntegrator::take_watched_step(int &standing_sti
 }
 
 // CV_NORMAL steps until it has passed the target it is given, and CV_ONE_STEP, given the same
-// target, takes the same steps. A run with columns climbs the rungs of their error floor's ladder
-// at the steps that step_to() climbs them at, those it takes one at a time.
+// target, takes the same steps.
 AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_watched() {
     const double target = this->target().u;
     if (u_now_ >= target)
         return AdvanceResult{};
     set_stop();
-    bool climbing = columns_ && columns_->ladder_open(t_now_);
     double at = u_now_;
     int standing_still = 0;
     while (true) {
         check_budget();
-        if (columns_)
-            columns_->skip_rungs_to(time_of(at));
-        climbing = climbing && columns_->rung_before(target);
-        if (!(at < u_internal_) || (climbing && u_returned_ == u_internal_)) {
+        if (!(at < u_internal_)) {
             if (stops_by(u_internal_))
                 return stopped();
             take_watched_step(standing_still);
-        }
-        if (climbing) {
-            std::copy(x_internal_.begin(), x_internal_.end(), state());
-            columns_->took_single_step(at, u_internal_);
         }
         if (u_internal_ >= target)
             break;
@@ -900,7 +883,7 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_watched() {
     CVodeGetLastStep(solver_.mem, &h);
     const double roundoff = 100.0 * std::numeric_limits<double>::epsilon() *
                             (std::fabs(u_internal_) + std::fabs(static_cast<double>(h)));
-    u_returned_ = climbing || u_internal_ - target <= roundoff ? u_internal_ : target;
+    u_returned_ = u_internal_ - target <= roundoff ? u_internal_ : target;
     if (columns_ && target < u_internal_)
         refuse_an_output_outside_the_step(target);
     // CVODES takes a time this close before the stop it stands on for the stop, and gives the
@@ -959,10 +942,9 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted() {
         go_on_from_the_end_of_the_step();
     }
     set_stop();
-    const bool ladder = columns_ && columns_->ladder_open(t_now_);
     int standing_still = 0;
     while (true) {
-        const Step step = take_step(ladder, standing_still);
+        const Step step = take_step(standing_still);
         if (std::optional<Root> root = root_on(step))
             return deliver(std::move(*root));
         if (mid_step_) {
@@ -994,11 +976,9 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted() {
 // One step of CVODES. `standing_still` counts the steps in a row that have not moved the
 // time.
 CvodeSimulator::Impl::CvodesIntegrator::Step
-CvodeSimulator::Impl::CvodesIntegrator::take_step(bool ladder, int &standing_still) {
+CvodeSimulator::Impl::CvodesIntegrator::take_step(int &standing_still) {
     void *mem = solver_.mem;
     check_budget();
-    if (columns_)
-        columns_->skip_rungs_to(time_of(u_internal_));
     sunrealtype u_ret = 0.0;
     const int flag = CVode(mem, goal_to_the_horizon(), solver_.y, &u_ret, CV_ONE_STEP);
     if (flag >= 0)
@@ -1035,8 +1015,6 @@ CvodeSimulator::Impl::CvodesIntegrator::take_step(bool ladder, int &standing_sti
     if (x_end == nullptr)
         x_end = state();
     std::copy(x_end, x_end + n_, x_internal_.begin());
-    if (ladder && !step.at_root)
-        columns_->climb_to(time_of(step.end));
     return step;
 }
 

@@ -330,9 +330,7 @@ def test_sensitivities_run_under_tracking_and_come_back_resolved(decay_net: Path
     a tracking state tolerance there is no vector to read, so the derivation
     reads the ceiling: turning tracking on leaves the sensitivity tolerances
     exactly where the same vector would have put them without it. The
-    alternative, re-deriving ``atolS`` from the live state, would make that base
-    *tighten* mid-run, which is the hazard the issue #183 high-water mark exists
-    to avoid.
+    part that follows the state (issue #2484) is the same under every state rule.
 
     The measurement is why that is affordable rather than merely defensible: the
     sensitivity column is resolved anyway, because the state axis is what drives

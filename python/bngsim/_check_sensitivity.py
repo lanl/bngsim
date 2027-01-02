@@ -9,8 +9,7 @@ time) on its own scale, as :mod:`bngsim._check` judges each species: a raw
 columns share no scale, and a small series beside a large one is judged as
 carefully as the large one.
 
-A series' absolute floor is the base one the solver gave it (the issue #177
-floor can raise it during the run). CVODES holds a
+A series' absolute floor is the base one the solver gave it. CVODES holds a
 sensitivity to ``rtol·|s| + atolS``, and bngsim sets
 ``atolS_ij = atol_i/max(pbar_j, 1)`` (``src/cvode_simulator.cpp``, issues #196
 and #2484), with ``atol_i`` the species' own atol as applied and ``pbar_j`` the
@@ -19,7 +18,7 @@ solves a whole column at once, so an entry of it can also carry as much as
 ``eps·max|s_j|`` (issue #177): the floor is the larger of the two.
 
 Where that is larger still, it holds the series at each step to
-``STATE_SHARE·rtol·|x_i(t)|/|p_j|`` for a parameter p_j other than 0, a part of
+``STATE_SHARE·rtol·|x_i(t)|/pbar_j`` for a parameter p_j, a part of
 what it holds the species itself to (issue #2484). That is no allowance for a
 series that is off: it says which series the run does not resolve, those nowhere
 over :data:`bngsim._check.TRACE_ATOLS` times it.
@@ -46,10 +45,7 @@ over :data:`bngsim._check.TRACE_ATOLS` times it.
   in such a series that is a few of its floors therefore passes both checks,
   whatever its cause (a series between 100 and 1e5 floors high can be held
   with an error the tolerance would shrink); the name is the only sign of it.
-  No model is known whose series a floor holds: the tests make one. The floor
-  the solver raises a series to during the run, where its right-hand side's
-  terms cancel (issue #177), is not known here, so a series held by one more
-  than 100 of its base floors up is judged on its own peak.
+  No model is known whose series a floor holds: the tests make one.
 - ``"sensitivity_fd"``: a central difference quotient. Each ``θ`` is moved by
   :data:`FD_STEP` of its value, and by twice that, both ways (an initial
   amount through the start state, a parameter through
@@ -255,9 +251,7 @@ class _Columns:
         x = np.abs(np.asarray(result._species, dtype=float))
         if self.S.size and x.shape == self.S.shape[:2]:
             scale = np.full(len(self.names), np.inf)
-            for j, v in enumerate(self.theta[: len(self.params)]):
-                if v:
-                    scale[j] = abs(v)
+            scale[: len(self.params)] = self.pbar[: len(self.params)]
             with np.errstate(invalid="ignore", over="ignore"):
                 live = STATE_SHARE * float(self.rtol or 0.0) * x[:, :, None] / scale
                 above = np.abs(self.S) > TRACE_ATOLS * live
@@ -705,10 +699,8 @@ def _floor_held(
     slowly, or not at first and then fast (issue #1962): BIOMD0000000810's
     ``dType_I_T_helper_Cell_T_H1/dgamma_C`` at rtol 1e-7 moves 1.7 times as
     far at rtol/100 as at rtol/10, and is 2.6% off; its move is 4e9 times its
-    floor. A floor the solver raises during the run past that many of the
-    floor it set (issue #177's) is therefore not told from the tolerance, and
-    its move is judged on the series' own peak. Where the hundredfold run
-    raised, no floor is told apart, and the move stands."""
+    floor. Where the hundredfold run raised, no floor is told apart, and the
+    move stands."""
     out = np.zeros(move10.shape, dtype=bool)
     over = candidates & np.isfinite(move10) & (move10 > TOLERANCE_MOVE)
     if over.any():

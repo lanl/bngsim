@@ -1,5 +1,4 @@
-"""Issue #2484: a sensitivity is held to the run's own tolerances, and each row
-of a column is forgiven only the roundoff that reaches it.
+"""Issue #2484: a sensitivity is held to the run's own tolerances, where its species is.
 
 Two things let a small entry of a column go unwatched, and what it was wrong by
 came back with it when it grew:
@@ -15,12 +14,11 @@ came back with it when it grew:
   as large as themselves there, and came back 1.3e-3 off.
 
 The absolute tolerance is now ``atol_i/max(|p|, 1)``, or a hundredth of
-``rtol·|y_i(t)|/|p|`` where that is larger: it follows the species down and up
-again, and is over the rounding of ``y_i`` wherever ``rtol`` is. And a row's share of
-the roundoff is its own, that of the terms it is summed from over the time the
-row keeps it, and what the Jacobian's couplings carry to it from the rows it
-reads. The tests at the end hold that estimate from the other side: where
-roundoff does reach a row, its tolerance is not put under it.
+``rtol·|y_i(t)|/|p|`` where that is larger (``|p|`` being 1 for a parameter at 0). It
+follows the species down and up again. The second part is also what keeps it over the
+rounding of a row: the terms a row is summed from are those of the species' own rate,
+over p, and the run holds the species no finer than ``rtol``. The tests at the end
+hold it from that side.
 
 The oracles are closed forms, and for the two models without one, central
 differences of plain runs.
@@ -127,10 +125,10 @@ def test_biomd_810_as_the_issue_runs_it(method):
     assert _off(s[:, row, params.index("lambda_Tc1")], want[:, row, 0]) < 3e-4
 
 
-# ── Where roundoff reaches a row, and how much ───────────────────────────────
+# ── Where rounding reaches a row ───────────────────────────────
 
 
-def test_a_row_cleared_fast_keeps_little_of_its_roundoff():
+def test_a_row_cleared_ever_faster_is_held_to_what_it_is():
     """V is made from I and cleared by A, which grows as e^t: at t = 60 the
     clearance is 1e26 a unit of time and V = q·I/(k·A) is 2e-21. Its tolerance
     was the rounding of the terms of dV/drho kept for a thousandth of the run,
@@ -164,7 +162,7 @@ def test_a_parameter_of_1e_minus_31_over_a_chain(rtol, atol):
     MODEL0848062679: dC_i/dh is of order 1e33 and its rounding 1e17. At t = 0
     the column is 0, so the rounding is not seen in it yet, only in the terms
     of the rows that are fed first; a row further down the chain held to its
-    atol there is held 1e29 times under what reaches it in the first step."""
+    atol there would be held 1e29 times under what reaches it in the first step."""
     h = 6.62607e-31
     ahead, back = (4e3, 3e3, 2e3, 1e3), (1.0, 2.0, 3.0, 4.0)
     n = len(ahead)
@@ -224,6 +222,24 @@ def test_a_fast_variable_over_a_small_capacitance(tol, method):
     want = a * (x0 - x1) * k / (g - k * c) ** 2 * np.exp(-k * t[1:])
     got = s[1:, names.index("V"), 0]
     assert np.abs(got - want).max() < 1e-4 * want.max()
+    assert r.solver_stats["n_steps"] < 2_000
+
+
+@pytest.mark.parametrize("c", [6.75e-6, 1e-3])
+def test_a_parameter_at_0_beside_a_small_capacitance(c):
+    """The same with the capacitance C + p and p at 0, as an offset a model ships
+    unused. 0 is no scale, so dV/dp is held as for a p of 1: held to atol alone, this
+    took 116,595 steps at C = 1e-3, and had none small enough at C = 6.75e-6."""
+    a, g, k, x0, x1 = 150.0, 1.0, 1.0, 1.0, 0.5
+    m = Model.from_antimony_string(
+        "model cap\n  species X, V;\n  J1: -> X; k*(x1 - X);\n"
+        "  J2: -> V; (a*X - g*V)/(C + p);\n"
+        f"  C = {c}; p = 0; a = {a}; g = {g}; k = {k}; x1 = {x1}; X = {x0}; V = {a * x0 / g};\nend"
+    )
+    t = np.linspace(0, 40, 41)
+    r, s, names = _sens(m, ["p"], t, rtol=1e-8, atol=1e-11)
+    want = a * (x0 - x1) * k / (g - k * c) ** 2 * np.exp(-k * t[1:])
+    assert np.abs(s[1:, names.index("V"), 0] - want).max() < 1e-4 * want.max()
     assert r.solver_stats["n_steps"] < 2_000
 
 

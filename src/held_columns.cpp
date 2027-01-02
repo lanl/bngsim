@@ -373,11 +373,9 @@ void HeldColumnStart::stepped(const double *x) {
 // The columns start as the seed setup_forward_sensitivities gave CVODES.
 CvodeSimulator::Impl::HeldColumns::HeldColumns(Impl &impl, const HeldSolver &solver,
                                                SensitivityState &sens, const HeldPlan &plan,
-                                               double t0, std::vector<double> rungs,
-                                               double last_moving_instant)
+                                               double t0)
     : impl_(impl), solver_(solver), sens_(sens), n_(impl.model.n_species()), nc_(sens.n_total),
-      frames_(impl, sens, plan, t0), rungs_(std::move(rungs)),
-      last_moving_instant_(last_moving_instant) {
+      frames_(impl, sens, plan, t0) {
     from_cvodes(cols_);
 }
 
@@ -431,7 +429,7 @@ void CvodeSimulator::Impl::HeldColumns::past_an_opening(double u) {
 }
 
 // Read from CVODES' interpolant as run() reads a row's. CVODES' own array is left holding
-// them, as run() leaves it, for the error floor's refresh and the carried seed.
+// them, as run() leaves it, for the carried seed.
 const double *CvodeSimulator::Impl::HeldColumns::read(double u, const double *x) {
     if (read_at_ == u)
         return cols_.data();
@@ -570,31 +568,6 @@ std::vector<char> CvodeSimulator::Impl::HeldColumns::in_frames(double t) const {
     std::transform(entries.begin(), entries.end(), in.begin(),
                    [](const HeldFrames::Entry &e) { return static_cast<char>(e.case_idx >= 0); });
     return in;
-}
-
-bool CvodeSimulator::Impl::HeldColumns::rung_before(double u) const {
-    if (rung_ >= rungs_.size())
-        return false;
-    sunrealtype tn = 0.0;
-    double next_h = 0.0;
-    CVodeGetCurrentTime(solver_.mem, &tn);
-    CVodeGetCurrentStep(solver_.mem, &next_h);
-    return static_cast<double>(tn) + std::abs(next_h) < u - 1e-15;
-}
-
-void CvodeSimulator::Impl::HeldColumns::climb_to(double t) {
-    const std::size_t from = rung_;
-    skip_rungs_to(t);
-    sunrealtype t_tmp = 0.0;
-    if (rung_ != from && CVodeGetSens(solver_.mem, &t_tmp, sens_.yS.arr) == CV_SUCCESS)
-        impl_.refresh_sens_error_floor(solver_.mem, t, solver_.y, solver_.data, sens_, n_);
-}
-
-void CvodeSimulator::Impl::HeldColumns::took_single_step(double u_before, double u) {
-    if (u <= u_before || ++single_steps_ >= impl_.max_steps)
-        rung_ = rungs_.size();
-    else
-        climb_to(time_of(u));
 }
 
 } // namespace bngsim

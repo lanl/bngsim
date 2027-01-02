@@ -19,6 +19,7 @@ Both are refused. Every expected value is a closed form.
 from __future__ import annotations
 
 import math
+import re
 
 import bngsim
 import numpy as np
@@ -67,6 +68,25 @@ def _unconfirmed(text, params, issue, times, rtol, atol=1e-9):
         sim.run(sample_times=times, rtol=rtol, atol=atol, timeout=60)
     assert "a hundredth of the tolerances" in str(refused.value)
     assert "Tighten the tolerances, separate the two in time" in str(refused.value)
+
+
+def _never_the_other_order(text, param, times, exact):
+    """At each of these tolerances refused, or right; and at some of them refused by
+    the run at a hundredth of the tolerances. Which of its refusals a run meets
+    first is down to the last bits of its steps."""
+    by_the_tighter_run = 0
+    for rtol in (5e-7, 4e-7, 3e-7, 2.5e-7, 2e-7, 1.5e-7, 1.2e-7, 1e-7):
+        model = bngsim.Model.from_antimony_string(text)
+        sim = bngsim.Simulator(model, method="ode", sensitivity_params=[param])
+        try:
+            run = sim.run(sample_times=times, rtol=rtol, atol=1e-9, timeout=60)
+        except bngsim.SimulationError as refused:
+            assert re.search(REFUSED[945], str(refused)), refused
+            by_the_tighter_run += "a hundredth of the tolerances" in str(refused)
+        else:
+            w = list(run.species_names).index("W")
+            assert np.asarray(run.sensitivities)[-1, w, 0] == pytest.approx(exact, rel=1e-3)
+    assert by_the_tighter_run
 
 
 ON_ONE_INSTANT = {
@@ -551,14 +571,13 @@ def test_an_event_between_the_two_does_not_hide_the_first():
 
 
 @pytest.mark.previous_engine
-@pytest.mark.parametrize("rtol", [2e-7, 3e-7])
-def test_an_event_whose_trigger_s_error_has_added_up_is_refused(rtol):
+def test_an_event_whose_trigger_s_error_has_added_up_is_refused():
     """Issue #1025, from the event's side. V = 2t is exact and its switch is
     known to one step's tolerance; the event's trigger on U = e^(c·t) carries
     what every step added to U's error, and at these the event was found
     before the switch it follows: dW/dc = 9.45 for 3.15, with no error. The
     fire now has a reach of its own, which the two are judged apart by."""
-    _unconfirmed(EVENT_BETWEEN, ["c"], 945, EVENT_TIMES, rtol=rtol)
+    _never_the_other_order(EVENT_BETWEEN, "c", EVENT_TIMES, 3.15)
 
 
 def test_an_event_its_tolerance_does_place_after_the_switch_runs():
@@ -619,21 +638,18 @@ SWITCH_BETWEEN_EARLY = SWITCH_BETWEEN.replace("tau = 3;", "tau = 0;")
 
 
 @pytest.mark.previous_engine
-@pytest.mark.parametrize(
-    "text, param, rtol",
-    [
-        (SWITCH_BETWEEN_EARLY, "tau", 2e-6),
-        (SWITCH_BETWEEN_EARLY, "tau", 5e-7),
-        (EVENT_BETWEEN, "c", 3e-7),
-        (EVENT_BETWEEN, "c", 2e-7),
-    ],
-    ids=["switch, 2e-6", "switch, 5e-7", "event, 3e-7", "event, 2e-7"],
-)
-def test_a_run_that_starts_off_0_counts_its_error_from_its_start(text, param, rtol):
+@pytest.mark.parametrize("rtol", [2e-6, 5e-7])
+def test_a_run_that_starts_off_0_counts_its_error_from_its_start(rtol):
     """The error that has added up is counted over the run's time so far. Read
     as |t|, a run from t = -3 had next to none at the event at 0, and these
     came back dW/dtau = -1.05 and dW/dc = 9.45 again, with no error."""
-    _unconfirmed(text, [param], 945, EARLY_TIMES, rtol=rtol)
+    _unconfirmed(SWITCH_BETWEEN_EARLY, ["tau"], 945, EARLY_TIMES, rtol=rtol)
+
+
+@pytest.mark.previous_engine
+def test_so_does_a_run_whose_event_s_trigger_adds_it_up():
+    """The same from the event's side, dW/dc = 9.45 for 3.15."""
+    _never_the_other_order(EVENT_BETWEEN, "c", EARLY_TIMES, 3.15)
 
 
 def test_a_run_that_starts_off_0_runs_where_its_tolerance_places_the_two():

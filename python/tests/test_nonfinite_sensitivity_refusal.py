@@ -142,24 +142,22 @@ class TestTheRefusal:
         assert msg.count("'p") == 6
         assert "… (14 more)" in msg
 
-    def test_the_message_carries_both_remedies(self):
-        """The two things a caller can do next, and the counter that explains
-        why the solver looked clean. Asserted because a diagnostic that stops
-        naming them is a diagnostic that stops being actionable."""
+    def test_the_message_carries_the_remedy(self):
+        """What a caller can do next, and the counter that explains why the
+        solver looked clean. Asserted because a diagnostic that stops naming
+        them is a diagnostic that stops being actionable."""
         t = _clean()
         t[0, 0, 0] = np.nan
         msg = _refused(t)
         assert "n_sens_err_test_fails" in msg
-        assert "BNGSIM_SENS_ERROR_FLOOR=0" in msg
+        assert "tighter atol" in msg
 
-    def test_the_floor_is_offered_as_one_cause_and_not_as_the_cause(self):
-        """Issue #388 measured 14 corpus models that stay non-finite with the
-        issue #177 floor switched off. Advertising it as *the* remedy sends
-        exactly those callers down a dead end, so the message hedges it."""
+    def test_the_remedy_says_where_it_does_not_help(self):
+        """Issue #388 measured 14 corpus models whose derivative was never
+        defined, which no tolerance mends. The message says so."""
         t = _clean()
         t[0, 0, 0] = np.nan
-        msg = _refused(t)
-        assert "on some models" in msg
+        assert "never defined" in _refused(t)
 
     def test_the_initial_condition_axis_is_named_as_itself(self):
         """dY/dY(0) and dY/dp are different tensors with different column
@@ -219,14 +217,13 @@ class TestTheKindOfNonFinite:
         t[0, 0, 0] = -np.inf
         assert "1 inf cell(s)" in _refused(t)
 
-    def test_only_the_nan_case_offers_the_tolerance_knobs(self):
-        """A tighter atol and ``BNGSIM_SENS_ERROR_FLOOR=0`` move where a blow-up
-        happens. Neither moves a derivative that is unbounded, so offering them
-        on a pure-inf failure is advice that cannot work."""
+    def test_only_the_nan_case_offers_a_tighter_atol(self):
+        """It moves where a blow-up happens, and not a derivative that is
+        unbounded, so offering it on a pure-inf failure is advice that cannot
+        work."""
         t = _clean()
         t[0, 0, 0] = np.inf
         msg = _refused(t)
-        assert "BNGSIM_SENS_ERROR_FLOOR=0" not in msg
         assert "tighter atol" not in msg
         # ...but the counter that explains the clean solve applies to both.
         assert "n_sens_err_test_fails" in msg
@@ -314,14 +311,14 @@ def _targets(m):
 
 
 @cache
-def _outcome(name, t_span, n_points, floor=None, recover=None):
+def _outcome(name, t_span, n_points, recover=None):
     """Run `name` and return the refusal message, or None if it came back finite.
 
-    ``floor`` sets ``BNGSIM_SENS_ERROR_FLOOR`` (issue #177) and ``recover`` sets
-    ``BNGSIM_SENS_NONFINITE_RECOVER`` (GH #395). Cached: these are the slow part
-    of the module, deterministic, and several tests ask about the same run.
+    ``recover`` sets ``BNGSIM_SENS_NONFINITE_RECOVER`` (GH #395). Cached: these are
+    the slow part of the module, deterministic, and several tests ask about the
+    same run.
     """
-    env = {"BNGSIM_SENS_ERROR_FLOOR": floor, "BNGSIM_SENS_NONFINITE_RECOVER": recover}
+    env = {"BNGSIM_SENS_NONFINITE_RECOVER": recover}
     env = {k: v for k, v in env.items() if v is not None}
     old = {k: os.environ.get(k) for k in env}
     os.environ.update(env)
@@ -382,8 +379,8 @@ class TestTheRealModels:
     the wrong words would pin the defect rather than the contract.
     """
 
-    # Issue #388: fails at the first output point after t_start, with the issue
-    # #177 floor on or off. That is a derivative that was never defined rather
+    # Issue #388: fails at the first output point after t_start, at any
+    # tolerance. That is a derivative that was never defined rather
     # than one that drifted, which is why it reproduces where #480 does not.
     # Post-GH #395 both are caught in the RHS instead of in this scan.
     STRUCTURAL = ("BIOMD0000000829", (70.0, 160.0), 201, "n_1")
@@ -472,31 +469,14 @@ class TestTheRealModels:
         assert msg is not None and not _caught_in_the_rhs(msg)
         assert re.search(r"\d+ nan cell\(s\)", msg)
         assert "inf cell(s)" not in msg
-        # The tolerance knobs are nan-only advice, so a nan failure carries them.
-        assert "BNGSIM_SENS_ERROR_FLOOR=0" in msg
+        # A tighter atol is nan-only advice, so a nan failure carries it.
+        assert "tighter atol" in msg
 
-    def test_the_remedy_the_message_advertises_works_on_the_knife_edge(self):
-        """The diagnostic names ``BNGSIM_SENS_ERROR_FLOOR=0``. On #480 that is
-        the whole story — the issue #177 floor's relaxation is what admits the
-        blow-up — so if it stops being true the message is worse than none.
-
-        It does NOT hold for the structural failures: issue #388 measured 14 of
-        14 still non-finite with the floor off, which is why the message hedges
-        (see ``test_the_floor_is_offered_as_one_cause_and_not_as_the_cause``).
-        """
-        name, t_span, n_points, _ = self.KNIFE_EDGE
-        _refusal_or_skip(name, t_span, n_points)
-        assert _outcome(name, t_span, n_points, floor="0") is None
-
-    def test_the_floor_does_not_clear_a_structural_failure(self):
-        """The other half of the same claim, and the measurement that separates
-        the two kinds of witness (issue #388). Without it, a reader could take
-        the test above as saying the floor explains every case."""
-        name, t_span, n_points, column = self.STRUCTURAL
-        _refusal_or_skip(name, t_span, n_points)
-        msg = _outcome(name, t_span, n_points, floor="0")
-        assert msg is not None
-        assert _caught_in_the_rhs(msg) or f"'{column}'" in msg
+    def test_a_model_the_relaxed_tolerances_blew_up_runs(self):
+        """``BIOMD0000000480``'s ``parameter_63`` came back nan from t = 9.64 on,
+        since the tolerances of issue #177 were raised far enough to let it. They
+        no longer are (issue #2484)."""
+        assert _outcome(*self.KNIFE_EDGE[:3]) is None
 
 
 class TestTheSensitivityCounters:
@@ -507,21 +487,12 @@ class TestTheSensitivityCounters:
     T_SPAN = (0.0, 10.0)
     N_POINTS = 1001
 
-    def _stats(self, **env):
-        old = {k: os.environ.get(k) for k in env}
-        os.environ.update(env)
-        try:
-            m = bngsim.Model.from_sbml(_model_path("BIOMD0000000480"))
-            sim = bngsim.Simulator(
-                m, method="ode", sensitivity_params=_targets(m), sensitivity_method="staggered"
-            )
-            return sim.run(t_span=self.T_SPAN, n_points=self.N_POINTS, **RUN).solver_stats
-        finally:
-            for k, v in old.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+    def _stats(self):
+        m = bngsim.Model.from_sbml(_model_path("BIOMD0000000480"))
+        sim = bngsim.Simulator(
+            m, method="ode", sensitivity_params=_targets(m), sensitivity_method="staggered"
+        )
+        return sim.run(t_span=self.T_SPAN, n_points=self.N_POINTS, **RUN).solver_stats
 
     def test_the_state_counter_does_not_see_the_sensitivity_rejections(self):
         """The two are different quantities, and this model is where that shows.
@@ -532,7 +503,7 @@ class TestTheSensitivityCounters:
         number that only held on one OS. What is portable is that the
         sensitivity solve rejects a great deal that the state solve never sees.
         """
-        stats = self._stats(BNGSIM_SENS_ERROR_FLOOR="0")
+        stats = self._stats()
         assert stats["n_sens_err_test_fails"] > 0, (
             "if this ever reads 0, the counter is being read off the state "
             "solve again — which is the whole defect"

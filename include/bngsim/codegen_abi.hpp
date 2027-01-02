@@ -94,15 +94,14 @@ using CodegenSensRhsFn = int (*)(int Ns, double t, double *y, double *ydot, int 
 
 // Issue #177: scale_out[i] = Σ|term| over the very contributions the function
 // above sums into row i of ∂f/∂p_{plist[iS]} — the magnitude of the arithmetic
-// behind a value, which the value itself does not carry. ε·scale_out[i] is the
-// roundoff of that row, and a sensitivity absolute tolerance set below it asks
-// for accuracy float64 does not have, so CVODES shrinks h without bound.
+// behind a value, which the value itself does not carry. A row that is not finite
+// here has a term that is not, which is what a refusal's description asks of it.
 //
 // Emitted alongside bngsim_codegen_sens_rhs and takes the same
 // CodegenSensUserDataForSO, so wherever the analytic sensitivity RHS is
 // resolved this is too. Resolved with try_symbol like everything else here: a
-// .so built before v28 of the emitter simply does not have it, and the caller
-// then keeps the unfloored tolerance rather than failing to load.
+// .so built before v28 of the emitter simply does not have it, and the
+// description then goes without rather than the load failing.
 using CodegenSensTermScaleFn = int (*)(int Ns, double t, double *y, int iS, double *scale_out,
                                        void *user_data);
 

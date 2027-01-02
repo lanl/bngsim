@@ -37,8 +37,7 @@ CvodeSimulator::Impl::HeldColumnRows::HeldColumnRows(Impl &impl, const HeldSolve
       row_view_(N_VMake_Serial(static_cast<sunindextype>(row_.size()), row_.data(), solver.ctx)) {}
 
 // The interpreted refresh at the row, the assignment rules' species copied back after the
-// first row, and the columns with the outputs' sensitivities, from which the error floor is
-// refreshed.
+// first row, and the columns with the outputs' sensitivities.
 void CvodeSimulator::Impl::HeldColumnRows::record(int i, double t, const double *s) {
     NetworkModel &model = impl_.model;
     const int n = static_cast<int>(row_.size());
@@ -66,8 +65,6 @@ void CvodeSimulator::Impl::HeldColumnRows::record(int i, double t, const double 
     outputs_.record_observables(i, row_.data(), column_ptrs_.data());
     outputs_.record_expressions(i, t, row_.data(), column_ptrs_.data());
     if (i > 0) {
-        // Issue #177, as at run()'s rows.
-        impl_.refresh_sens_error_floor(solver_.mem, t, row_view_, solver_.data, sens_, n);
         impl_.note_state(row_.data(), n);
         impl_.note_time(t, row_.data(), n);
     }

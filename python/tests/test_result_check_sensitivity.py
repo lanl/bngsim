@@ -715,7 +715,7 @@ def test_the_floor_is_the_atol_the_solver_held_each_series_to():
 def test_the_share_of_the_species_is_the_solver_s():
     src = Path(__file__).resolve().parents[2] / "src" / "cvode_simulator.cpp"
     if not src.exists():
-        pytest.skip("no C++ source beside the tests")
+        pytest.skip("src/cvode_simulator.cpp is not in this checkout")
     found = re.search(r"kSensStateShare = ([0-9.e+-]+);", src.read_text(encoding="utf-8"))
     assert found and float(found[1]) == _check_sensitivity.STATE_SHARE
 

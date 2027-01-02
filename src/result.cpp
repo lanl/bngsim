@@ -779,14 +779,10 @@ void refuse_nonfinite_sensitivity_block(const std::vector<double> &data,
           "Check n_sens_err_test_fails in Result.solver_stats for what the sensitivity solve "
           "actually rejected.";
     if (bad.n_nan > 0) {
-        // The floor is ONE cause, not the cause: issue #388 measured 14 corpus
-        // models that stay non-finite with it switched off, so promising it as
-        // the remedy would send those callers down a dead end. Offered only for
-        // a nan — neither knob moves a derivative that is unbounded (GH #394).
-        os << " A tighter atol often resolves it, and BNGSIM_SENS_ERROR_FLOOR=0 disables the "
-              "sensitivity tolerance floor, whose relaxation admits the blow-up on some models — "
-              "though not on the ones that fail at the first output point, whose derivative was "
-              "never defined.";
+        // Offered only for a nan: a tolerance does not move a derivative that is
+        // unbounded (GH #394), nor one that was never defined (issue #388).
+        os << " A tighter atol often resolves it, though not on a model that fails at the "
+              "first output point, whose derivative was never defined.";
     }
     throw std::runtime_error(os.str());
 }
