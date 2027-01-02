@@ -18532,7 +18532,7 @@ Result CvodeSimulator::run(const TimeSpec &times, const SolverOptions &opts) {
     // ─── Output sensitivities (GH #197, GH #198) ──────────────────────────────
     // The observables' and the expressions', from each row's species columns
     // (OutputSensitivities, shared with the held engine's sensitivity run).
-    OutputSensitivities output_sens(model, result, user_data, sens, n_out);
+    OutputSensitivities output_sens(model, result, user_data, sens, opts, n_out);
     auto record_observable_output_sensitivities = [&](int time_index,
                                                       const double *const *sens_ptrs) {
         output_sens.record_observables(time_index, y_data, sens_ptrs);

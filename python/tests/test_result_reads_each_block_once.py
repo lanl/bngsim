@@ -23,6 +23,7 @@ import pytest
 from bngsim import Simulator
 from bngsim._bngsim_core import ResultCore
 
+from ._core_results import core_of
 from .test_result_state import SBML_PROMOTED_PARAMETER  # an event promotes k to a state entry
 
 MATRICES = ("species_data", "observable_data", "expression_data")
@@ -172,8 +173,10 @@ def _sens_run(tmp_path, n_points=11):
 
 
 def test_each_sensitivity_block_is_read_once(tmp_path):
-    res = _sens_run(tmp_path)
-    counting = _CountingCore(res._core, MATRICES + SENS_BLOCKS)
+    runs = []
+    core = core_of(lambda: runs.append(_sens_run(tmp_path)))
+    res = runs[0]
+    counting = _CountingCore(core, MATRICES + SENS_BLOCKS)
     again = bngsim.Result(counting)
     assert dict(counting.reads) == dict.fromkeys(MATRICES + SENS_BLOCKS, 1)
     for name in ("observable_sensitivities", "expression_sensitivities"):
@@ -187,7 +190,7 @@ def test_kept_sensitivity_rows_are_the_raw_ones(tmp_path):
     """Each kept row at its own offset: ``g1 = k1*A_tot`` and ``g2 = k2*C_tot``,
     either side of a dropped ``_rateLaw1``; and the observables, all kept, count
     one species each."""
-    core = _sens_run(tmp_path)._core
+    core = core_of(lambda: _sens_run(tmp_path))
     species = np.asarray(core.species_data)
     sens = np.asarray(core.sensitivity_data)  # (t, species, [k1, k2])
     sens_ic = np.asarray(core.sensitivity_ic_data)  # (t, species, [A])

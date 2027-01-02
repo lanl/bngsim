@@ -2237,6 +2237,14 @@ struct SolverOptions {
     bool record_observables = true;
     bool record_functions = true;
 
+    // Whether a sensitivity run computes and holds the sensitivities of the
+    // observables, and of the functions (issue #2553): each block is as large
+    // as the species' own where the model has as many of them as species.
+    // Simulator.run(record="species") clears each where no reported species is
+    // read from it. Every engine that runs sensitivities follows these.
+    bool output_sens_observables = true;
+    bool output_sens_functions = true;
+
     // JAX AD Jacobian callback.
     // If set, CVODE calls this function to fill the dense Jacobian matrix.
     // Signature: fn(t, y_ptr, jac_col_major_ptr, n_species)

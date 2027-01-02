@@ -1550,6 +1550,10 @@ class NfsimSimulator:
 class ResultCore:
     def __init__(self) -> None:
         ...
+    def _take_sensitivity_block(self, name: str) -> numpy.typing.NDArray[numpy.float64]:
+        """
+        The sensitivity block the property `name` copies, moved out of this result (issue #2553): the property raises from then on. Internal.
+        """
     def drop_outputs(self) -> None:
         """
         Drop the observables and the functions, with their names and output sensitivities, in place (issue #2164): a run asked for its species alone, run(record='species'), keeps the time, the species and their sensitivities.
@@ -1819,6 +1823,8 @@ class SolverOptions:
     force_sparse_linear_solver: bool
     jacobian: str
     klu_ordering: str
+    output_sens_functions: bool
+    output_sens_observables: bool
     quiet_solver_errors: bool
     record_functions: bool
     record_observables: bool

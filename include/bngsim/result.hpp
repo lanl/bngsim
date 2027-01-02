@@ -183,6 +183,13 @@ class Result {
   public:
     Result();
     ~Result();
+    // Declared because the destructor is: without these a Result has no move, and
+    // each `result = run(...)` and each return to Python copied every block of
+    // the run (issue #2553).
+    Result(const Result &);
+    Result &operator=(const Result &);
+    Result(Result &&) noexcept;
+    Result &operator=(Result &&) noexcept;
 
     // Allocate storage for n_times output points
     void allocate(int n_times, int n_species, int n_observables);
@@ -359,6 +366,22 @@ class Result {
     // returns where it had to evaluate them anyway.
     void drop_outputs();
 
+    // ─── Handing a sensitivity block over (issue #2553) ──────────────────────
+    //
+    // Moves the block out, with only the rows `keep` names of each time point
+    // (ascending; every row where it names them all), so that the run's caller
+    // holds it once and not beside this result's copy. The block's accessor
+    // throws from then on, and so does a change to the rows of this result.
+    enum class SensitivityBlock {
+        Species,
+        SpeciesIc,
+        Observable,
+        ObservableIc,
+        Expression,
+        ExpressionIc
+    };
+    std::vector<double> take_sensitivities(SensitivityBlock which, const std::vector<size_t> &keep);
+
     // Keep only rows ``[begin, end)`` of every recorded buffer, as ``truncate``
     // keeps ``[0, end)``. A run that reports at sample times over a longer
     // interval (issue #2012) walks a grid with the interval's start before the
@@ -407,6 +430,9 @@ class Result {
 
     // Sensitivity data
     int n_sens_params_ = 0;
+    void refuse_taken(SensitivityBlock which) const;
+    void refuse_any_taken(const char *what) const;
+    unsigned taken_ = 0;                // one bit per SensitivityBlock handed over (issue #2553)
     std::vector<double> sensitivities_; // row-major [time][species][param]
     std::vector<std::string> sens_param_names_;
     std::vector<OneSidedSwitch> one_sided_switches_;

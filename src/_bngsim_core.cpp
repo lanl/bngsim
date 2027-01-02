@@ -37,6 +37,8 @@
 #include <cstring>
 #include <ctime> // localtime_r, for _read_local_time (issue #2319)
 #include <limits>
+#include <memory>
+#include <numeric>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -168,6 +170,50 @@ static py::array_t<double> sens_block_to_ndarray_3d_rows(const std::vector<doubl
         }
     }
     return out;
+}
+
+// Issue #2553: the block itself, moved out of the result into the array, where
+// the property of the same name copies it. `name` is that property's.
+static py::array_t<double> take_sensitivity_block(bngsim::Result &r, const std::string &name) {
+    using Block = bngsim::Result::SensitivityBlock;
+    const auto every = [](int n) {
+        std::vector<size_t> rows(static_cast<size_t>(n));
+        std::iota(rows.begin(), rows.end(), size_t{0});
+        return rows;
+    };
+    const bool ic = name.find("_ic_") != std::string::npos;
+    Block which;
+    std::vector<size_t> keep;
+    if (name == "sensitivity_data" || name == "sensitivity_ic_data") {
+        which = ic ? Block::SpeciesIc : Block::Species;
+        for (auto i : r.reported_species_indices()) {
+            keep.push_back(static_cast<size_t>(i));
+        }
+        if (keep.empty()) {
+            keep = every(r.n_species());
+        }
+    } else if (name == "observable_sensitivity_data" || name == "observable_sensitivity_ic_data") {
+        which = ic ? Block::ObservableIc : Block::Observable;
+        keep = bngsim::public_observable_indices(r.observable_names());
+    } else if (name == "expression_sensitivity_data" || name == "expression_sensitivity_ic_data") {
+        which = ic ? Block::ExpressionIc : Block::Expression;
+        keep = user_function_indices(r.expression_names());
+    } else {
+        throw py::value_error("no sensitivity block is named " + name);
+    }
+    auto held = std::make_unique<std::vector<double>>(r.take_sensitivities(which, keep));
+    if (held->empty()) {
+        return py::array_t<double>({0, 0, 0});
+    }
+    const int depth = ic ? r.n_sens_ic_species() : r.n_sens_params();
+    double *data = held->data();
+    auto capsule =
+        py::capsule(held.get(), [](void *p) { delete static_cast<std::vector<double> *>(p); });
+    held.release();
+    return py::array_t<double>({static_cast<py::ssize_t>(r.n_times()),
+                                static_cast<py::ssize_t>(keep.size()),
+                                static_cast<py::ssize_t>(depth)},
+                               data, capsule);
 }
 
 // ─── Helper: a (n_rows × depth) row-major matrix as a 2-D NumPy array ─────────
@@ -1546,6 +1592,8 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("quiet_solver_errors", &bngsim::SolverOptions::quiet_solver_errors)
         .def_readwrite("record_observables", &bngsim::SolverOptions::record_observables)
         .def_readwrite("record_functions", &bngsim::SolverOptions::record_functions)
+        .def_readwrite("output_sens_observables", &bngsim::SolverOptions::output_sens_observables)
+        .def_readwrite("output_sens_functions", &bngsim::SolverOptions::output_sens_functions)
         .def_readwrite("codegen_so_path", &bngsim::SolverOptions::codegen_so_path)
         .def_readwrite("codegen_c_source", &bngsim::SolverOptions::codegen_c_source)
         .def_readwrite("timeout_seconds", &bngsim::SolverOptions::timeout_seconds)
@@ -2182,6 +2230,9 @@ PYBIND11_MODULE(_bngsim_core, m) {
              "Drop the observables and the functions, with their names and output "
              "sensitivities, in place (issue #2164): a run asked for its species alone, "
              "run(record='species'), keeps the time, the species and their sensitivities.")
+        .def("_take_sensitivity_block", &take_sensitivity_block, py::arg("name"),
+             "The sensitivity block the property `name` copies, moved out of this result "
+             "(issue #2553): the property raises from then on. Internal.")
         // Sensitivity data (CVODES forward sensitivities)
         .def_property_readonly("n_sens_params", &bngsim::Result::n_sens_params)
         .def_property_readonly("sens_param_names", &bngsim::Result::sens_param_names)

@@ -15,6 +15,8 @@ import numpy as np
 import pytest
 from bngsim import Model, Result, Simulator
 
+from ._core_results import core_of
+
 # Shapes for the manually-constructed (raw-array) Results used below.
 _NT, _NS, _NO, _NE, _NPAR, _NIC = 5, 2, 2, 3, 2, 1
 
@@ -123,8 +125,8 @@ class TestBackwardCompat:
         (shape over n_species), independent of the new output blocks."""
         model = Model.from_net(simple_decay_net)
         sim = Simulator(model, method="ode", sensitivity_params=["k1"])
-        result = sim.run(t_span=(0, 10), n_points=11)
-        core_block = result._core.sensitivity_data
+        core = core_of(lambda: sim.run(t_span=(0, 10), n_points=11))
+        core_block = core.sensitivity_data
         assert core_block.shape == (11, 2, 1)
 
 
