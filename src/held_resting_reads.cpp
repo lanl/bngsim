@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <limits>
 #include <sstream>
+#include <tuple>
 #include <utility>
 
 namespace bngsim::held {
@@ -83,6 +84,52 @@ class AsFound {
     std::vector<double> values_;
 };
 
+// Brings what `plan` lists up to date at (t, x), and puts it back as it was found. `written`: the
+// parameters that its functions write. Not where the plan is full.
+class ReadFor {
+  public:
+    ReadFor(NetworkModel &model, const NetworkModel::ReadPlan &plan,
+            const std::vector<int> &written, double t, const double *x)
+        : model_(model), plan_(plan), written_(written), t_(model.current_time()) {
+        auto &species = const_cast<std::vector<Species> &>(model.species());
+        for (const int i : plan.species)
+            kept_.push_back(
+                std::exchange(species[static_cast<std::size_t>(i)].concentration, x[i]));
+        for (const int i : plan.observables)
+            kept_.push_back(model.observables()[static_cast<std::size_t>(i)].total);
+        for (const int i : written)
+            kept_.push_back(model.parameters()[static_cast<std::size_t>(i)].value);
+        for (const int i : plan.functions)
+            kept_.push_back(model.function_value_cache()[static_cast<std::size_t>(i)]);
+        model.evaluate_read_plan(t, x, plan);
+    }
+    ~ReadFor() {
+        auto kept = kept_.begin();
+        for (const int i : plan_.species)
+            const_cast<Species &>(model_.species()[static_cast<std::size_t>(i)]).concentration =
+                *kept++;
+        for (const int i : plan_.observables)
+            const_cast<Observable &>(model_.observables()[static_cast<std::size_t>(i)]).total =
+                *kept++;
+        for (const int i : written_)
+            const_cast<Parameter &>(model_.parameters()[static_cast<std::size_t>(i)]).value =
+                *kept++;
+        for (const int i : plan_.functions)
+            const_cast<double &>(model_.function_value_cache()[static_cast<std::size_t>(i)]) =
+                *kept++;
+        model_.set_current_time(t_);
+    }
+    ReadFor(const ReadFor &) = delete;
+    ReadFor &operator=(const ReadFor &) = delete;
+
+  private:
+    NetworkModel &model_;
+    const NetworkModel::ReadPlan &plan_;
+    const std::vector<int> &written_;
+    const double t_;
+    std::vector<double> kept_;
+};
+
 // The corners of `n` surfaces that are read: below them all, above them all, and each alone on the
 // other side from the rest. Of up to three, that is every one there is.
 std::vector<std::uint64_t> corners_of(std::size_t n) {
@@ -101,6 +148,7 @@ void RestingReads::attach(const HeldRootRuntime *roots,
                           const std::function<int(const std::string &)> &compile) {
     roots_ = roots;
     fell_.assign(static_cast<std::size_t>(m_.n_events), 0);
+    gate_ids_.clear();
     read_by_.resize(fell_.size());
     in_trigger_of_.resize(fell_.size());
     for (const HeldEventRead &read : plan_.event_reads) {
@@ -114,14 +162,35 @@ void RestingReads::attach(const HeldRootRuntime *roots,
             if (const std::optional<double> v = as_number(p.expr); v && s.gt_id < 0)
                 s.factors.push_back(*v);
         }
-        for (const std::string &text : read.gates)
-            s.gate_ids.push_back(compile(text));
+        for (const std::string &text : read.gates) {
+            const int id = compile(text);
+            const auto same = std::find(gate_ids_.begin(), gate_ids_.end(), id);
+            s.gates.push_back(static_cast<std::size_t>(same - gate_ids_.begin()));
+            if (same == gate_ids_.end())
+                gate_ids_.push_back(id);
+        }
         for (const int ei : read.events)
             read_by_[static_cast<std::size_t>(ei)].push_back(surfaces_.size());
         for (const int ei : read.triggers)
             in_trigger_of_[static_cast<std::size_t>(ei)].push_back(surfaces_.size());
         surfaces_.push_back(std::move(s));
     }
+    if (surfaces_.empty())
+        return;
+    std::vector<int> ids = gate_ids_;
+    for (const Surface &s : surfaces_) {
+        ids.push_back(s.residual_id);
+        if (s.gt_id >= 0)
+            ids.push_back(s.gt_id);
+        ids.insert(ids.end(), s.gx_ids.begin(), s.gx_ids.end());
+    }
+    reads_ = m_.model.kept_read_plan(ids);
+    written_.clear();
+    const std::vector<Parameter> &parameters = m_.model.parameters();
+    for (const int f : reads_.functions) // each in the parameter of its name, where there is one
+        for (std::size_t p = 0; p < parameters.size(); ++p)
+            if (parameters[p].name == m_.model.functions()[static_cast<std::size_t>(f)].name)
+                written_.push_back(static_cast<int>(p));
 }
 
 // ─── Where the run goes ─────────────────────────────────────────────────────
@@ -129,25 +198,26 @@ void RestingReads::attach(const HeldRootRuntime *roots,
 void RestingReads::begin(double t, const double *x) {
     for (Surface &s : surfaces_)
         s.g_start = normal_at(s, t, x).g;
+    leave_at(t, x);
     survey(t, x);
     have_read(t, x);
 }
 
-void RestingReads::take_over(const std::vector<char> &arrived, const std::vector<int> &fell,
-                             double t, const double *x) {
+void RestingReads::take_over(const std::vector<std::pair<char, int>> &arrived,
+                             const std::vector<int> &fell, double t, const double *x) {
     if (arrived.size() != surfaces_.size() || fell.size() != fell_.size())
         return;
     fell_ = fell;
     for (std::size_t k = 0; k < surfaces_.size(); ++k)
-        surfaces_[k].arrived = arrived[k];
+        std::tie(surfaces_[k].arrived, surfaces_[k].past) = arrived[k];
     survey(t, x);
     have_read(t, x);
 }
 
-std::vector<char> RestingReads::arrived() const {
-    std::vector<char> out;
+std::vector<std::pair<char, int>> RestingReads::arrived() const {
+    std::vector<std::pair<char, int>> out;
     for (const Surface &s : surfaces_)
-        out.push_back(s.arrived);
+        out.emplace_back(s.arrived, s.past);
     return out;
 }
 
@@ -155,29 +225,45 @@ void RestingReads::look(double t, const double *x, const Ask &ask) {
     if (surfaces_.empty())
         return;
     survey(t, x);
-    if (std::any_of(surfaces_.begin(), surfaces_.end(), [](const Surface &s) {
-            return s.near && !(s.was_near && is_alone(*s.read));
-        })) {
+    const std::vector<int> turned = may_have_turned(t, x);
+    if (!turned.empty()) {
         const AsFound found(m_.model);
         m_.at(t, x);
-        std::vector<char> ask_of(static_cast<std::size_t>(m_.n_events), 0);
-        for (Surface &s : surfaces_)
-            if (s.near && may_have_turned(s))
-                for (const int ei : s.read->triggers)
-                    ask_of[static_cast<std::size_t>(ei)] = 1;
-        for (int ei = 0; ei < m_.n_events; ++ei) {
-            const EventNow now = ask_of[static_cast<std::size_t>(ei)] != 0 ? ask(ei) : EventNow{};
-            if (now.turns)
+        for (const int ei : turned)
+            if (const EventNow now = ask(ei); now.turns)
                 refuse_a_turn(ei, near_of(ei, /*in_trigger=*/true), now.holds, now.holds, now.waits,
                               /*at_instant=*/false, t, x);
-        }
     }
     remember(t, x);
+}
+
+// The events whose triggers may be another thing on a side of a surface than they were when last
+// read: it was not near then, or something else that the trigger turns on has changed.
+std::vector<int> RestingReads::may_have_turned(double t, const double *x) {
+    std::vector<int> events;
+    std::optional<std::vector<int>> now;
+    for (const Surface &s : surfaces_) {
+        if (!s.near || (s.was_near && is_alone(*s.read)))
+            continue;
+        if (!now && !s.gates.empty())
+            now = gates_at(t, x);
+        if (!s.was_near || s.read->is_read_again ||
+            std::any_of(s.gates.begin(), s.gates.end(), [&](std::size_t k) {
+                return gates_.size() != now->size() || (*now)[k] != gates_[k];
+            }))
+            events.insert(events.end(), s.read->triggers.begin(), s.read->triggers.end());
+    }
+    if (now)
+        gates_ = std::move(*now);
+    std::sort(events.begin(), events.end());
+    events.erase(std::unique(events.begin(), events.end()), events.end());
+    return events;
 }
 
 void RestingReads::come_to_instant(double t, const double *x, const Ask &ask) {
     if (surfaces_.empty())
         return;
+    moved_gates_.reset();
     survey(t, x);
     if (any_near()) {
         const AsFound found(m_.model);
@@ -186,12 +272,16 @@ void RestingReads::come_to_instant(double t, const double *x, const Ask &ask) {
         before_ = true;
         look(t - dt, moved_on(t, x, -dt).data(), ask);
         before_ = false;
-        survey(t, x);
     } else {
         look(t, x, ask);
     }
-    for (Surface &s : surfaces_)
-        s.rest.reset();
+    forget_rests();
+}
+
+// A threshold may be on the state since the switches of the instant turned.
+void RestingReads::will_read(double t, const double *x) {
+    if (!surfaces_.empty())
+        survey(t, x);
 }
 
 // What is read of them later is compared with what they are a little further on, where a strict
@@ -199,16 +289,14 @@ void RestingReads::come_to_instant(double t, const double *x, const Ask &ask) {
 void RestingReads::have_read(double t, const double *x) {
     if (surfaces_.empty())
         return;
+    moved_gates_.reset();
     if (!any_near()) {
         remember(t, x);
         return;
     }
     const double dt = smallest_probe(t, solver_.last_step());
     remember(t + dt, moved_on(t, x, dt).data());
-    m_.at(t_last_, x_last_.data());
-    for (Surface &s : surfaces_)
-        if (s.near)
-            s.gates = signs(s);
+    gates_ = gates_at(t_last_, x_last_.data());
     leave_at(t, x);
 }
 
@@ -246,8 +334,9 @@ std::vector<double> RestingReads::slots() const {
 void RestingReads::wrote(const std::vector<char> &written, double t, const double *x) {
     if (surfaces_.empty())
         return;
+    moved_gates_.reset();
+    forget_rests();
     for (Surface &s : surfaces_) {
-        s.rest.reset();
         if (std::any_of(s.species.begin(), s.species.end(),
                         [&](int sp) { return written[static_cast<std::size_t>(sp)] != 0; })) {
             s.g_start = 0.0;
@@ -261,8 +350,20 @@ void RestingReads::wrote(const std::vector<char> &written, double t, const doubl
 
 // ─── Where the state is ─────────────────────────────────────────────────────
 
+// Puts at (t, x) what the residuals, their partials and the gates read of the model. The rest of it
+// stays where it is, until at() or leave_at().
+void RestingReads::put_reads_at(double t, const double *x) {
+    if (reads_.full) {
+        m_.at(t, x);
+        return;
+    }
+    for (const int i : reads_.species)
+        const_cast<Species &>(m_.model.species()[static_cast<std::size_t>(i)]).concentration = x[i];
+    m_.model.evaluate_read_plan(t, x, reads_);
+}
+
 HeldNormal RestingReads::normal_at(const Surface &s, double t, const double *x) {
-    m_.at(t, x);
+    put_reads_at(t, x);
     return held_read_normal(m_.model, s.residual_id, s.gt_id, s.read->gx, s.gx_ids);
 }
 
@@ -270,14 +371,17 @@ HeldNormal RestingReads::normal_at(const Surface &s, double t, const double *x) 
 void RestingReads::survey(double t, const double *x) {
     f_.clear();
     std::optional<AsFound> found;
+    std::optional<ReadFor> read;
     for (Surface &s : surfaces_) {
         // Whether it has arrived may turn on a rounding of the residual.
         if (s.rest && s.arrived != 0) {
             measure(s, x);
         } else {
-            if (!found) {
+            if (reads_.full && !found) {
                 found.emplace(m_.model);
                 m_.at(t, x);
+            } else if (!reads_.full && !read) {
+                read.emplace(m_.model, reads_, written_, t, x);
             }
             const HeldNormal n =
                 held_read_normal(m_.model, s.residual_id, s.gt_id, s.read->gx, s.gx_ids);
@@ -303,6 +407,12 @@ void RestingReads::survey(double t, const double *x) {
     }
 }
 
+void RestingReads::forget_rests() {
+    for (Surface &s : surfaces_)
+        if (!s.read->has_fixed_rest)
+            s.rest.reset();
+}
+
 // How far the state is from the surface, and the band, without the model.
 void RestingReads::measure(Surface &s, const double *x) {
     s.g = *s.rest;
@@ -312,20 +422,38 @@ void RestingReads::measure(Surface &s, const double *x) {
              held_state_tol_g(tol_, x, s.species, s.factors);
 }
 
-// The signs of what else its triggers turn on, where the model is.
-std::vector<int> RestingReads::signs(const Surface &s) {
-    std::vector<int> out;
-    for (const int gate : s.gate_ids)
-        out.push_back(sign_of(m_.eval.evaluate(gate)));
-    return out;
+// Whether something else that its triggers turn on is not, at the instant (t, x) and a little past
+// it, as it was when they were last read.
+bool RestingReads::a_gate_moved(const Surface &s, double t, const double *x) {
+    if (!moved_gates_) {
+        const double dt = smallest_probe(t, solver_.last_step());
+        const std::vector<int> here = gates_at(t, x);
+        const std::vector<int> after = gates_at(t + dt, moved_on(t, x, dt).data());
+        leave_at(t, x);
+        moved_gates_.emplace(here.size(), 1);
+        for (std::size_t k = 0; k < here.size() && gates_.size() == here.size(); ++k)
+            (*moved_gates_)[k] = here[k] != gates_[k] || after[k] != gates_[k] ? 1 : 0;
+    }
+    return std::any_of(s.gates.begin(), s.gates.end(),
+                       [&](std::size_t k) { return (*moved_gates_)[k] != 0; });
 }
 
-// Whether a trigger may be another thing on a side of the surface than it was when last read.
-bool RestingReads::may_have_turned(Surface &s) {
-    std::vector<int> now = signs(s);
-    const bool turned = !s.was_near || s.read->is_read_again || now != s.gates;
-    s.gates = std::move(now);
-    return turned;
+// The signs at (t, x) of what else the triggers turn on.
+std::vector<int> RestingReads::gates_at(double t, const double *x) {
+    if (gate_ids_.empty())
+        return {};
+    std::optional<AsFound> found;
+    std::optional<ReadFor> read;
+    if (reads_.full) {
+        found.emplace(m_.model);
+        m_.at(t, x);
+    } else {
+        read.emplace(m_.model, reads_, written_, t, x);
+    }
+    std::vector<int> out;
+    for (const int gate : gate_ids_)
+        out.push_back(sign_of(m_.eval.evaluate(gate)));
+    return out;
 }
 
 bool RestingReads::any_near() const {
@@ -494,7 +622,7 @@ bool RestingReads::put_beside(const Surface &s, int way, double t, std::vector<d
         return to;
     };
     const auto residual = [&](const std::vector<double> &at) {
-        m_.at(t, at.data());
+        put_reads_at(t, at.data());
         return m_.eval.evaluate(s.residual_id);
     };
     std::vector<double> on = x;
@@ -597,8 +725,9 @@ void RestingReads::leave_at(double t, const double *x) {
 void RestingReads::refuse_a_turn(int ei, bool was, bool now, bool waits, double t,
                                  const double *x) {
     On on = near_of(ei, /*in_trigger=*/true);
-    if (was == now && std::all_of(on.begin(), on.end(), [](const Surface *s) {
-            return s->was_near && is_alone(*s->read);
+    if (was == now && std::all_of(on.begin(), on.end(), [&](const Surface *s) {
+            return s->was_near && !s->read->is_read_again &&
+                   (s->gates.empty() || !a_gate_moved(*s, t, x));
         }))
         return;
     refuse_a_turn(ei, std::move(on), was, now, waits, /*at_instant=*/true, t, x);
@@ -607,8 +736,14 @@ void RestingReads::refuse_a_turn(int ei, bool was, bool now, bool waits, double 
 void RestingReads::refuse_a_turn(int ei, On on, bool was, bool now, bool waits, bool at_instant,
                                  double t, const double *x) {
     int &fell = fell_[static_cast<std::size_t>(ei)];
+    // Of the surfaces that it only passes, both sides are its own. One of several would hide that
+    // the trigger turns as it is passed: each side is compared with itself.
+    const bool several = on.size() > 1;
+    if (several)
+        on = at_rest_of(on, t, x);
     int apart = on.empty() ? 0 : turns_apart(ei, on, was, now, at_instant, t, x);
-    if (apart != 0) { // of the surfaces that it only passes, both sides are its own
+    if (apart != 0 && !several) {
+        leave_at(t, x);
         on = at_rest_of(on, t, x);
         apart = on.empty() ? 0 : turns_apart(ei, on, was, now, at_instant, t, x);
     }
@@ -677,8 +812,6 @@ bool RestingReads::does_something(int ei, const On &on, double t, const double *
     if (waits(ev))
         return true;
     const On read = at_rest_of(near_of(ei, /*in_trigger=*/false), t, x);
-    if (on.size() == 1 && read.size() == 1 && only_sets_flags(ei, *on.front(), t, x))
-        return false;
     bool any = false;
     const auto read_here = [&](std::size_t) {
         any = any || std::any_of(ev.assignments.begin(), ev.assignments.end(), [&](const auto &a) {
@@ -692,7 +825,7 @@ bool RestingReads::does_something(int ei, const On &on, double t, const double *
     else
         at_each_corner(read, t, x, read_here);
     leave_at(t, x);
-    return any;
+    return any && !(on.size() == 1 && read.size() == 1 && only_sets_flags(ei, *on.front(), t, x));
 }
 
 // Whether all that event `ei` does, fired at rest on `s`, is to set flags that say which side the

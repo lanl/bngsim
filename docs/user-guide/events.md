@@ -287,6 +287,18 @@ A state that decays to 0 is one of these: `at (time > 50 && X > 0)` is refused
 once X is within its tolerance of 0, although in the model X never gets there.
 Compare X with a value that matters, such as `X > 1e-3`.
 
+The run is refused at the moment the event reads the condition, before it is
+known what comes of it. So a few runs are refused although the model has one
+answer:
+
+- An event with a delay that would change nothing by the time it acts, or that is
+  called off before then.
+- Two events at one instant, where rounding sets which goes first but neither
+  touches what the other does.
+- Now and then, a state carried slowly over its threshold by a chain of two or
+  more species that each follow the next almost at once (at rates of 1e5 or more).
+  Another tolerance usually runs.
+
 A few cases are not refused, and the result can then depend on rounding. All of
 them need the state to be on the threshold to within the tolerance:
 

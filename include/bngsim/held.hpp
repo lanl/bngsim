@@ -270,6 +270,8 @@ struct HeldEventRead {
     // of these changes sign. Or that is not known, and they are to be read again each time.
     std::vector<std::string> gates;
     bool is_read_again = false;
+    // Whether its residual moves with species alone: no instant changes the rest of it.
+    bool has_fixed_rest = false;
 };
 
 // An event's trigger whose stops the run can place itself after a fire that moves them (issue

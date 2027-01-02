@@ -125,6 +125,7 @@ void Firing::take_sides_of_the_hits() {
 std::vector<int> Firing::read_triggers() {
     std::vector<int> risers;
     bool any_lapsed = false;
+    run_.resting.will_read(t_, x_);
     for (int ei = 0; ei < m_.n_events; ++ei) {
         if (triggers_.read_later_than(ei, t_))
             continue;

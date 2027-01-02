@@ -141,6 +141,7 @@ class HeldEventMeta:
         ...
 class HeldEventRead:
     gt_expr: str
+    has_fixed_rest: bool
     is_read_again: bool
     residual_expr: str
     def __init__(self) -> None:

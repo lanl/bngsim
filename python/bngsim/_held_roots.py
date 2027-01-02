@@ -382,6 +382,9 @@ class _Names:
             for n, follows in zip(self.source_params, core.param_is_expression, strict=False)
             if follows and n in self.derived
         }
+        #: The parameters that a function or an expression sets.
+        self.moving = self.functions | self.derived.keys()
+        self.observable_names = observables
         self._read_volumes()
         self._read_observables()
         self.species = {
@@ -391,6 +394,16 @@ class _Names:
         }
         self._followed: _Once[str, set[str]] = _Once(self._follow, self.rules_in, set)
         self._on_time = _Once(self._reads_time_through, self.rules_in, lambda: False)
+
+    def moves_with_species_alone(self, node: Node) -> bool:
+        """Whether no instant of a run changes ``node`` but by what it does to the species: it
+        calls nothing, and each parameter it reads is a number of the model's own."""
+        fixed = {*self.source_params, *self.observable_names, *self.species}
+        return not any(
+            isinstance(n, Func)
+            or (isinstance(n, Sym) and (n.name not in fixed or n.name in self.moving))
+            for n in walk_once(node)
+        )
 
     def _read_volumes(self) -> None:
         """By species: ``volumes``, the compartment's volume, ``None`` where it is 1; and
@@ -1335,6 +1348,7 @@ def _event_reads(
         if text not in found:
             new = found[text] = HeldEventRead()
             new.residual_expr, new.gt_expr, new.gx, new.root = text, like.gt_expr, like.gx, root
+            new.has_fixed_rest = names.moves_with_species_alone(parse(text, symbols=names.symbols))
         read = found[text]
         read.events = sorted({*read.events, event})
         if in_trigger and event not in read.triggers:

@@ -61,11 +61,12 @@ class RestingReads {
 
     // ── Where the run goes ──────────────────────────────────────────────────
 
-    // It starts at (t, x), and may go on from one that left `arrived` and `fell`.
+    // It starts at (t, x), and may go on from one that left `arrived`, which has where the state
+    // came to each surface from, and `fell`.
     void begin(double t, const double *x);
-    void take_over(const std::vector<char> &arrived, const std::vector<int> &fell, double t,
-                   const double *x);
-    std::vector<char> arrived() const;
+    void take_over(const std::vector<std::pair<char, int>> &arrived, const std::vector<int> &fell,
+                   double t, const double *x);
+    std::vector<std::pair<char, int>> arrived() const;
     const std::vector<int> &fell() const { return fell_; }
     // It has come to (t, x), the end of a step or an output row: refuses a trigger that has turned
     // since it was last read, on one side of a surface alone.
@@ -74,8 +75,10 @@ class RestingReads {
     // It has come to an instant at (t, x), at which nothing has changed yet. The triggers are
     // looked at a little before.
     void come_to_instant(double t, const double *x, const Ask &ask);
-    // At an instant: the triggers have been read at (t, x); an event is about to write there; and
-    // it has, and every species with a mark in `written` has been set.
+    // At an instant: its switches have turned, and the triggers are about to be read at (t, x);
+    // they have been; an event is about to write there; and it has, and every species with a mark
+    // in `written` has been set.
+    void will_read(double t, const double *x);
     void have_read(double t, const double *x);
     void will_write(double t, const double *x);
     void wrote(const std::vector<char> &written, double t, const double *x);
@@ -105,10 +108,7 @@ class RestingReads {
         std::vector<int> species;
         std::vector<double> factors;
         std::optional<double> rest;
-        // What else its triggers turn on (HeldEventRead::gates), and the signs of it as they were
-        // last read.
-        std::vector<int> gate_ids;
-        std::vector<int> gates;
+        std::vector<std::size_t> gates; // what else its triggers turn on, of gate_ids_
 
         char arrived = 0;     // the state has been off it since the model put it there
         double g_start = 0.0; // the residual at the start of the run
@@ -129,11 +129,14 @@ class RestingReads {
     };
 
     // ── Where the state is ──────────────────────────────────────────────────
+    void put_reads_at(double t, const double *x);
     HeldNormal normal_at(const Surface &s, double t, const double *x);
     void survey(double t, const double *x);
     void measure(Surface &s, const double *x);
-    std::vector<int> signs(const Surface &s);
-    bool may_have_turned(Surface &s);
+    void forget_rests();
+    std::vector<int> gates_at(double t, const double *x);
+    std::vector<int> may_have_turned(double t, const double *x);
+    bool a_gate_moved(const Surface &s, double t, const double *x);
     bool any_near() const;
     void remember(double t, const double *x);
     std::vector<double> slots() const;
@@ -177,6 +180,13 @@ class RestingReads {
     const double t_end_;
     const HeldRootRuntime *roots_ = nullptr;
     std::vector<Surface> surfaces_;
+    // What else their triggers turn on (HeldEventRead::gates), and its signs as last read.
+    std::vector<int> gate_ids_;
+    std::vector<int> gates_;
+    std::optional<std::vector<char>> moved_gates_; // which have moved by this instant, once asked
+    // What all those expressions read of the model, and the parameters that it writes.
+    NetworkModel::ReadPlan reads_;
+    std::vector<int> written_;
     // By event, those it reads, and those its trigger does.
     std::vector<std::vector<std::size_t>> read_by_;
     std::vector<std::vector<std::size_t>> in_trigger_of_;

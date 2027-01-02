@@ -326,6 +326,24 @@ def test_two_switches_at_rest_are_read_together(reads, a0, c0, kc):
                 _run(model, n_points, tol)
 
 
+@pytest.mark.parametrize("tol", [1e-6, 1e-8, 1e-9, 1e-10])
+@pytest.mark.parametrize("first", ["", "E1: at (B > 25 && A < 2): Z = Z + 1"])
+def test_a_threshold_that_is_crossed_does_not_hide_one_at_rest(first, tol):
+    """As B crosses 25, the trigger of E2 is near that threshold and near the one C rests on."""
+    with pytest.raises(bngsim.SimulationError, match=REFUSED):
+        _run(
+            f"""
+            species A, B, C, W, Z; A = 0; B = 0; C = 0.5; W = 0; Z = 0
+            A' = 1.5 - A; B' = 0.5 + 0.02*B; C' = 2 - C; W' = 0; Z' = 0
+            seen := piecewise(1, A < 2, 0); cseen := piecewise(1, C < 2, 0)
+            {first}
+            E2: at (B > 25 && seen + cseen > 1.5), t0 = false: W = W + 100
+            """,
+            n_points=2,
+            tol=tol,
+        )
+
+
 def test_many_switches_at_rest_are_read_together():
     some = range(8)
     any_below = " || ".join(f"A{i} < 2" for i in some)
@@ -480,6 +498,51 @@ def test_a_run_cut_in_two_is_refused_as_one_is(a0, cut):
     sim.run(t_span=(0.0, cut), n_points=2, rtol=1e-8, atol=1e-8)
     with pytest.raises(bngsim.SimulationError, match=REFUSED):
         sim.run(t_span=(cut, 60.0), n_points=2, rtol=1e-8, atol=1e-8)
+
+
+@pytest.mark.parametrize("cut", [None, 20.0, 40.0])
+@pytest.mark.parametrize("tol, later", [(1e-4, 1e-3), (1e-5, 1e-4), (1e-6, 1e-5)])
+def test_the_side_a_state_came_from_outlasts_a_cut(tol, later, cut):
+    """A comes to 2 from above and is taken up again from 45 on. As the gate opens, soon after,
+    it is still within the tolerance of 2, and is below it only by rounding."""
+    model = bngsim.Model.from_antimony_string(f"""
+    species A, B, W; A = 10; B = 0; W = 1
+    A' = 2 - A + piecewise(0.5, time >= 45, 0); B' = 1; W' = 0
+    E1: at (B > {45 + later!r} && A < 2): W = 2*W
+    """)
+    sim = bngsim.Simulator(model, method="ode")
+    with pytest.raises(bngsim.SimulationError, match=REFUSED):
+        for start, end in [(0.0, 60.0)] if cut is None else [(0.0, cut), (cut, 60.0)]:
+            sim.run(t_span=(start, end), n_points=2, rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("tol", [1e-4, 1e-6, 1e-7, 1e-9])
+@pytest.mark.parametrize("a0", [10, 0], ids=["from above", "from below"])
+def test_a_threshold_that_is_on_the_resting_state_for_a_moment_is_refused(a0, tol):
+    with pytest.raises(bngsim.SimulationError, match=REFUSED):
+        _run(
+            f"""
+            species A, B, W; A = {a0}; B = 0; W = 0; A' = 2 - A; B' = 1; W' = 0
+            thr := piecewise(2, B > 30 && B < 30.001, 50)
+            E1: at (A > thr): W = W + 100
+            """,
+            n_points=2,
+            tol=tol,
+        )
+
+
+@pytest.mark.parametrize("trigger", ["A*C > {thr}", "load > {thr}", "A*C > {thr} && B > 10"])
+def test_a_trigger_on_a_product_is_read_like_one_on_a_sum(trigger):
+    """A*C comes to 6 from below: refused with the threshold there, run with it a little off."""
+    model = """
+    species A, B, C, W; A = 0; B = 0; C = 3; W = 0; A' = 2 - A; B' = 1; C' = 0; W' = 0
+    load := A*C
+    E1: at ({trigger}): W = W + 1
+    """
+    with pytest.raises(bngsim.SimulationError, match=REFUSED):
+        _run(model.format(trigger=trigger.format(thr=6)))
+    assert _last(_run(model.format(trigger=trigger.format(thr=5.99)))) == 1
+    assert _last(_run(model.format(trigger=trigger.format(thr=6.01)))) == 0
 
 
 def test_a_state_set_between_two_runs_settles_its_side():

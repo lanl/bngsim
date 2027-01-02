@@ -339,6 +339,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     std::vector<double> g_ahead_;
     bool single_steps_ = false;
     std::function<void(double, const double *)> look_;
+    bool look_at_end_ = false; // its last step passed a row, and is to be looked at yet
 
     // The watch, how far the run has been asked, and the row and the next stop that advance()
     // was given.
