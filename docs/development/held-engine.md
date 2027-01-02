@@ -1066,6 +1066,14 @@ symbolic expression differentiator from `_crossing_schedule`):
 - **dependents** (`HeldPlan.dependents`): outer switches whose expression reads
   another switch's branch slot (such as nested `if` / SBML `piecewise` or
   boolean combinations), updated in topological order whenever a root flips;
+- **slots read at the rows** (`HeldPlan.at_rows`): in a plain run of a model with no
+  event, the slots that would be roots, or dependents, and that only outputs read.
+  Nothing the run integrates reads them, so they have no root and no step is searched
+  for them: each row sets them by their conditions at its state
+  (`held_read_at_row`), each after those it reads (#2551). Left as roots are a surface
+  that a rate reads too, and a sum of amounts that fades (D8), which a run does not read
+  as written. A run with columns, a march for a steady state and a model with an event
+  have none;
 - **refusals** (`HeldPlan.refusals`) and **flow scales** (`HeldPlan.flow_scales`):
   D8 marks for branches that are non-finite on or past their surface (checked
   both on arrival and on departure from a surface, and isolating the offending
@@ -1103,7 +1111,7 @@ of that surface is then a difference along the flow (`Classifier::speed_of`, #20
 
 **How many times.** A run that restarts at each crossing takes short steps after
 it. One that goes on over its crossings ("No needless restart", below) lets its
-steps grow, and so does one whose switch only the outputs read. So
+steps grow, and so does one that watches a switch only the outputs read. So
 `CvodesIntegrator` keeps when each root was last crossed and the two times between
 its last three crossings (`count_a_crossing`), the start of the run counting as one.
 The shorter of the two is when the next is expected. It is made longer in proportion
@@ -1120,11 +1128,12 @@ of them.
 **A known limit.** A window is found only where a look falls into it. Nothing is known
 of a root before its first crossing, so the 15 looks of a long step can miss the first
 windows of a condition that turns many times in one step. `sin(20*X) > 0.9` is one,
-where only the outputs read it and X grows at a rate that hardly changes. A window much
+where a rate reads it by next to nothing and X grows at a rate that hardly changes. A window much
 shorter than the ones just before it can be missed too. The run says nothing then
 (contract D14 concedes a window narrower than the looks). The same condition written on
-the time is searched as below. The previous engine works out such an output from the state at
-each row, and has it right.
+the time is searched as below. Where only the outputs read it, a plain run of a model with no
+event works it out from the state at each row (`HeldPlan.at_rows`), as the previous engine
+does, and has it right.
 
 At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
 

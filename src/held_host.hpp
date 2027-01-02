@@ -147,6 +147,9 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
         restore_nominal();
         return held_update_dependents(model_, roots_, branches_, t, x, rhs_changed);
     }
+    bool read_at_row(double t, const double *x) override {
+        return held_read_at_row(model_, roots_, branches_, t, x);
+    }
     void sync_root_cells(double t, const double *x) override;
     void check_departing_refusals(double t, const double *x,
                                   const std::vector<RootHit> &hits) override {

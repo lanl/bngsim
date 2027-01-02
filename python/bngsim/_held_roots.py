@@ -69,6 +69,21 @@ Partial = tuple["str | None", bool]
 
 
 @dataclass(frozen=True)
+class PlainTables:
+    """What a plain run of a model with no event watches, and the slots it leaves to its rows.
+
+    A switch that only outputs read turns nothing the run integrates, and a row reads it by its
+    condition at the row's state (contract D17). Searching each step for where it turns took longer
+    than the steps of a small model (issue #2551)."""
+
+    roots: tuple
+    dependents: tuple
+    refusals: tuple
+    #: The slots read at the rows, each after those it reads.
+    at_rows: tuple
+
+
+@dataclass(frozen=True)
 class RootTables:
     """What :func:`root_tables` works out for a model."""
 
@@ -95,6 +110,8 @@ class RootTables:
     any_event_moves_schedule: bool = False
     #: The same as ``root_partial`` for ``event_roots``.
     event_root_partial: Callable[[int, str], Partial] | None = None
+    #: These tables as a plain run takes them, where it leaves slots to its rows.
+    plain: PlainTables | None = None
 
     @property
     def finds_surfaces(self) -> bool:
@@ -105,9 +122,16 @@ class RootTables:
         """The roots of a run with the parameter columns ``columns``."""
         return _with_partials(self.roots, columns, self.root_partial)
 
-    def fill(self, plan, columns: Sequence[str]) -> None:
+    def fill(self, plan, columns: Sequence[str], *, plain: bool = False) -> None:
         """Gives a run's ``plan`` what it needs of these tables, with the partials by the
-        parameters of ``columns``."""
+        parameters of ``columns``. ``plain``: it has no columns, and rows to read."""
+        if plain and self.plain is not None:
+            plan.roots = _with_partials(self.plain.roots, (), None)
+            plan.dependents = list(self.plain.dependents)
+            plan.at_rows = list(self.plain.at_rows)
+            plan.flow_scales = list(self.flow_scales) if self.plain.roots else []
+            plan.refusals = list(self.plain.refusals)
+            return
         if self.finds_surfaces:
             plan.roots = self.roots_for(columns)
             plan.dependents = list(self.dependents)
@@ -140,11 +164,15 @@ def root_tables(core, held, schedule, slots_of) -> RootTables:
     reads = _SlotReads(names, held.slots, probes)
     roots = _roots(surfaces, reads)
     watched = {gp.species for root in roots for gp in root.gx}
+    dependents = _dependents(probes, held, names, reads)
+    plain = None
+    if not core.n_events:
+        plain = _plain_tables(held, surfaces, roots, probes, dependents, refusals, names, reads)
     events = _Events(schedule, held, slots_of, rooted, time_roots, names, partials, reads)
     events.work_out(core.n_events)
     return RootTables(
         roots=roots,
-        dependents=_dependents(probes, held, names, reads),
+        dependents=dependents,
         refusals=refusals,
         flow_scales=_flow_scales(names, watched) if watched else (),
         rooted_slots=frozenset(rooted),
@@ -160,6 +188,7 @@ def root_tables(core, held, schedule, slots_of) -> RootTables:
         has_scheduled_events=events.any_scheduled,
         any_event_moves_schedule=any(meta.moves_schedule for meta in events.meta),
         event_root_partial=(_ByParameter(events.residuals, partials) if events.roots else None),
+        plain=plain,
     )
 
 
@@ -889,6 +918,29 @@ def _dependents(
         d.probe_expr = to_exprtk(node)
         out.append(d)
     return tuple(out)
+
+
+def _plain_tables(
+    held, surfaces: list[_Surface], roots, probes, dependents, refusals, names, reads
+) -> PlainTables | None:
+    """The tables of a plain run that leaves to its rows the surfaces whose slots only outputs
+    read, and the slots that read those; ``None`` where there is no such surface. The sum of
+    amounts that ``fades`` stays watched: its condition as written is not how a run reads it."""
+    left = [not s.fades and not any(rs.in_rhs for rs in s.slots) for s in surfaces]
+    if not any(left):
+        return None
+    read_at_rows = {k: p for k, p in probes.items() if not p[0]}
+    for surface, leave in zip(surfaces, left, strict=True):
+        for rs in surface.slots if leave else ():
+            s = held.table[rs.switch_id]
+            residual = held.held_residuals.get(s.id, s.residual)
+            read_at_rows[rs.slot] = (False, _probe(s, residual, held, names))
+    return PlainTables(
+        roots=tuple(r for r, leave in zip(roots, left, strict=True) if not leave),
+        dependents=tuple(d for d in dependents if d.slot not in read_at_rows),
+        refusals=tuple(r for r in refusals if r.slot not in read_at_rows),
+        at_rows=_dependents(read_at_rows, held, names, reads),
+    )
 
 
 # ── The size of a flow's terms ───────────────────────────────────────────

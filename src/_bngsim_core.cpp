@@ -4363,6 +4363,7 @@ PYBIND11_MODULE(_bngsim_core, m) {
         .def_readwrite("start_rows", &bngsim::HeldPlan::start_rows)
         .def_readwrite("roots", &bngsim::HeldPlan::roots)
         .def_readwrite("dependents", &bngsim::HeldPlan::dependents)
+        .def_readwrite("at_rows", &bngsim::HeldPlan::at_rows)
         .def_readwrite("refusals", &bngsim::HeldPlan::refusals)
         .def_readwrite("flow_scales", &bngsim::HeldPlan::flow_scales)
         .def_readwrite("event_roots", &bngsim::HeldPlan::event_roots)

@@ -342,6 +342,10 @@ struct HeldPlan {
     std::vector<double> start_rows;
     std::vector<HeldRoot> roots;
     std::vector<HeldDependent> dependents;
+    // The slots that each output row reads by their conditions, which the run watches for no
+    // crossing of: those only the outputs read, in a plain run of a model with no event (#2551).
+    // Each comes after those it reads.
+    std::vector<HeldDependent> at_rows;
     std::vector<HeldRefusal> refusals;
     // Optional per-species additive term-scale expressions for functional rate
     // laws (e.g. `abs(k1) + abs(k2*X)` for `k1 - k2*X`), complementing

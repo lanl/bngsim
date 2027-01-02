@@ -75,6 +75,7 @@ struct HeldRootRuntime {
     std::vector<RootEntry> roots;
     std::vector<EventRootEntry> event_roots;
     std::vector<int> dep_probe_ids;
+    std::vector<int> at_row_probe_ids;
     std::vector<int> refusal_residual_ids;
     std::vector<FlowScaleEntry> flow_scales;
     std::vector<int> slot_to_surface;
@@ -487,6 +488,9 @@ double held_eval_roundn_scale(NetworkModel &model, const HeldRootRuntime *roots,
 bool held_update_dependents(NetworkModel &model, const HeldRootRuntime *roots,
                             std::vector<double> &branches, double t, const double *x,
                             bool &rhs_changed);
+// Sets the slots of HeldPlan::at_rows as their conditions give them at (t, x): whether any changed.
+bool held_read_at_row(NetworkModel &model, const HeldRootRuntime *roots,
+                      std::vector<double> &branches, double t, const double *x);
 void held_check_departing_refusals(NetworkModel &model, const HeldRootRuntime *roots,
                                    const std::vector<double> &branches, double t, const double *x,
                                    const std::vector<RootHit> &hits);
