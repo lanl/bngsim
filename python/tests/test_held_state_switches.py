@@ -256,6 +256,21 @@ def test_a_steady_state_reads_rint_of_a_resting_half_as_the_half_above(tmp_path,
     )
 
 
+def test_rint_just_below_a_half_is_the_half_below():
+    """An event puts X on 0.7 - 0.2, the last double below 0.5, from where it decays: rint(X) is 0
+    from then on. 0.49999999999999994 + 0.5 is 1 in doubles."""
+    assert math.nextafter(0.5, 0.0) == 0.7 - 0.2
+    build = bngsim.ModelBuilder()
+    build.add_species("X", 0.7)
+    build.add_species("Y", 0.0)
+    build.add_reaction(["X"], [], law="if(time() > 1, X, 0)")
+    build.add_reaction([], ["Y"], law="rint(X)")
+    build.add_event("time() >= 1", {"X": "X - 0.2"})
+    result = _sim(build.build()).run(sample_times=[0.0, 1.3], rtol=1e-6, atol=1e-8)
+    y = np.asarray(result.species)[-1, list(result.species_names).index("Y")]
+    assert y == pytest.approx(1.0, abs=1e-12)
+
+
 def test_table_indexed_by_state(tmp_path):
     """TableFunction (Knots surface kind) indexed by a decaying state species."""
     tbl = tmp_path / "rates.tfun"

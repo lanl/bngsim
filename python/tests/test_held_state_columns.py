@@ -659,6 +659,24 @@ def test_state_time_and_exact_tie_refuses_order_movers_and_answers_rates(tmp_pat
             _sim(model, sensitivity_params=[col]).run(sample_times=times, start="initial", **TIGHT)
 
 
+@pytest.mark.parametrize("rate", ["5*(1 - rint(X))", "5*(1 - round(X))", "if(X < 0.5, 5, 0)"])
+@pytest.mark.parametrize("apart", [0.0, -1e-6, -1e-9, 1e-9, 1e-6])
+def test_an_event_beside_a_fall_through_a_half_refuses_its_time(rate, apart):
+    """X = exp(-t/2) falls through 0.5 at 2 ln 2, and an event doubles Y at te, beside it. dY/dte
+    is 0 before the crossing and 5 after it, so a run that cannot tell which has to say so."""
+    build = bngsim.ModelBuilder()
+    build.add_parameter("k", 0.5)
+    build.add_parameter("te", 2 * math.log(2.0) + apart)
+    build.add_species("X", 1.0)
+    build.add_species("Y", 1.0)
+    build.add_reaction(["X"], [], rate="k")
+    build.add_reaction([], ["Y"], law=rate)
+    build.add_event("time() >= te", {"Y": "2*Y"})
+    sim = _sim(build.build(), sensitivity_params=["te"])
+    with pytest.raises(SensitivityRefusedForParametersError):
+        sim.run(sample_times=[0.0, 5.0], rtol=1e-6, atol=1e-8)
+
+
 def test_pin_kHeldOrderBand(tmp_path):
     """Pin ``kHeldOrderBand = 50.0`` (``src/held_engine.hpp``) from BOTH sides.
 
