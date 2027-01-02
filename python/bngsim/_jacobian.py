@@ -50,7 +50,7 @@ from collections import Counter
 from collections.abc import Container
 from pathlib import Path
 
-from bngsim import _notices
+from bngsim import _long_derivation, _notices
 from bngsim._codegen import (
     _JAC_TERMS_RECORD_EXT,
     _JAC_TERMS_RECORD_PREFIX,
@@ -4655,6 +4655,11 @@ def attach_decline_verdict(core) -> dict:
     return out
 
 
+@_long_derivation.watched(
+    "the analytical Jacobian",
+    "Setting BNGSIM_ANALYTICAL_FUNCTIONAL_JAC=0 leaves it out, and runs use a "
+    "difference-quotient Jacobian.",
+)
 def attach_functional_jacobian(core) -> bool:
     """Differentiate every Functional rate law of a freshly-built model and
     attach the analytical Jacobian terms.
@@ -4783,6 +4788,7 @@ def attach_functional_jacobian(core) -> bool:
 
     if deadline is not None:
         for rate_expr in dict.fromkeys(rxn["rate_expr"] for rxn in rxns):
+            _long_derivation.at("the rate law", rate_expr)
             written_out, settled = _written_out_measure(rate_expr, func_map)
             if not written_out:
                 continue
@@ -4831,6 +4837,7 @@ def attach_functional_jacobian(core) -> bool:
             key = (has_species_factor, rate_expr)
             terms = derived.get(key)
             if terms is None:
+                _long_derivation.at("the rate law", rate_expr)
                 if has_species_factor:
                     # .net per-observable path: emit ∂func/∂obs_k; the C++ callback
                     # scatters through the observable group and applies the

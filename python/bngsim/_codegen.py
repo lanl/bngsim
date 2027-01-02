@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from bngsim import _codegen_toolchain as _toolchain
-from bngsim import _notices, _phases, _term_order
+from bngsim import _long_derivation, _notices, _phases, _term_order
 from bngsim._exceptions import CodegenBuildError, CodegenToolchainError
 from bngsim._expr_c import NoCForm, to_c
 from bngsim._expr_tree import Call, ExpressionSyntaxError, Sym, parse, walk
@@ -8709,6 +8709,7 @@ def _functional_jacobian_groups(
             continue
         affected = _net_affected(rxn)
         if rxn["rate_expr"] not in species_terms_by_law:
+            _long_derivation.at("the rate law", rxn["rate_expr"])
             terms = build_per_species_c(
                 rxn["rate_expr"],
                 func_map,
@@ -8821,6 +8822,7 @@ def _functional_jacobian_groups(
         rxn_idx = int(rxn["rxn_idx"])
         od = observable_terms_by_law.get(rxn["rate_expr"])
         if od is None:
+            _long_derivation.at("the rate law", rxn["rate_expr"])
             od = differentiate_rate_law_c(
                 rxn["rate_expr"], func_map, ctx_obs_names, constants, resolve_symbol, deadline
             )
@@ -8926,6 +8928,10 @@ def _functional_jacobian_groups(
     return per_species_groups, per_species_volume_groups, per_observable_groups
 
 
+@_long_derivation.watched(
+    "the compiled Jacobian",
+    "Setting BNGSIM_NO_CODEGEN_JAC=1 leaves it out, and the run uses the interpreted one.",
+)
 def generate_jacobian_from_model(model) -> str | None:
     """Emit the analytical Jacobian callback — a C mirror of the model's
     ``NetworkModel::fill_*_analytical_jacobian`` (src/model.cpp). GH #76 Task 4,
@@ -12247,6 +12253,7 @@ def _functional_dfdp_terms(
         rate_expr = frxn["rate_expr"]
         hit = cache.get(rate_expr)
         if hit is None:
+            _long_derivation.at(f"the rate law of {label},", rate_expr)
             try:
                 hit = _functional_rate_law_partials(rate_expr, scope)
             except _DerivationBudgetExceeded:
@@ -12839,6 +12846,11 @@ def _guard_clock_columns(group: list[str], clock_cols: set[int]) -> list[str]:
     return out
 
 
+@_long_derivation.watched(
+    "the sensitivity right-hand side",
+    "Setting BNGSIM_NO_FUNCTIONAL_SENS_RHS=1 leaves it out, and the run uses CVODES' "
+    "difference quotient.",
+)
 def generate_sens_from_model(
     model, *, functional: bool = False, emit_term_scale: bool = False
 ) -> str | None:
@@ -13063,6 +13075,7 @@ def generate_sens_from_model(
         expr = p.get("expression", "")
         if not expr:
             continue
+        _long_derivation.at(f"the rate constant {p['name']}")
         try:
             jac, reason = _derived_param_jacobian_checked(
                 expr,
@@ -13105,6 +13118,7 @@ def generate_sens_from_model(
     # Issue #1003: likewise, the parameters that are left without a case.
     edges_without_case: list = []
     if comoving_thunks:
+        _long_derivation.at("the columns of the parameters that move a switch")
         try:
             comoving_plan = comoving_thunks[0](counter_powers, edges_without_case)
         except _DerivationBudgetExceeded:
@@ -13129,6 +13143,7 @@ def generate_sens_from_model(
     # every derivation the build needs has left: past it, the forms found so
     # far are kept and the rest are not looked for.
     for search in jacv_limit_searches:
+        _long_derivation.at("the derivatives that are not a number at a zero state")
         try:
             search(jacv_limit_forms)
         except _DerivationBudgetExceeded:
@@ -13792,6 +13807,10 @@ _OUTPUT_SENS_ANALYSES_KEPT = 8
 _output_sens_family_lock = threading.Lock()
 
 
+@_long_derivation.watched(
+    "the sensitivities of the model's functions",
+    "A run without sensitivity_params does not derive them.",
+)
 def _analyze_output_sens(model) -> dict:
     """Per-function output-sensitivity analysis (GH #198), memoized on the model.
 
@@ -14005,6 +14024,7 @@ def _compute_output_sens_analysis(model, core) -> dict:
     # step count above the real cost rather than an upper bound on it.
     derived_jac_cache: dict[str, tuple[dict[str, str] | None, str | None]] = {}
     for n_expanded, (dname, dexpr) in enumerate(derived_exprs.items()):
+        _long_derivation.at(f"the derived parameter {dname}")
         try:
             jac, _ = _derived_param_jacobian_checked(
                 dexpr,
@@ -14069,6 +14089,7 @@ def _compute_output_sens_analysis(model, core) -> dict:
                 {"name": name, "status": "unsupported", "reason": budget_reason, "partials": None}
             )
             continue
+        _long_derivation.at(f"the function {name}")
         try:
             partials, reason = differentiate_expression_output_partials(
                 f["expression"],
