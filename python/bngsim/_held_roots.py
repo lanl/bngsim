@@ -925,11 +925,19 @@ def _plain_tables(
 ) -> PlainTables | None:
     """The tables of a plain run that leaves to its rows the surfaces whose slots only outputs
     read, and the slots that read those; ``None`` where there is no such surface. The sum of
-    amounts that ``fades`` stays watched: its condition as written is not how a run reads it."""
+    amounts that ``fades`` stays watched: its condition as written is not how a run reads it.
+
+    ``None`` too where the run can slide along a surface that stays: an output reads a switch of
+    the surface by the share of the time on each side (contract G8), and so one that is the same
+    written another way, or reads such a switch."""
     left = [not s.fades and not any(rs.in_rhs for rs in s.slots) for s in surfaces]
     if not any(left):
         return None
     read_at_rows = {k: p for k, p in probes.items() if not p[0]}
+    jumps = any(in_rhs for in_rhs, _ in probes.values())
+    stay = [s for s, leave in zip(surfaces, left, strict=True) if not leave]
+    if any(s.reads_state and (s.has_jump or jumps) for s in stay):
+        return None
     for surface, leave in zip(surfaces, left, strict=True):
         for rs in surface.slots if leave else ():
             s = held.table[rs.switch_id]

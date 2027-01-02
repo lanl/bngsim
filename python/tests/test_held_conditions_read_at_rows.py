@@ -156,7 +156,8 @@ def test_a_repeated_run_starts_from_its_own_state(tmp_path):
 
 
 def test_only_what_no_rate_reads_is_left_to_the_rows(tmp_path):
-    plan = _plan(_net(tmp_path, ["r() if(Xo>0.3,1,2)", "f() if(Xo>th,1,0)"], rate="r"))
+    """The rate bends at 0.3, with no jump to slide along."""
+    plan = _plan(_net(tmp_path, ["r() max(Xo,0.3)", "f() if(Xo>th,1,0)"], rate="r"))
     assert len(plan.roots) == 1 and len(plan.at_rows) == 1
     assert {slot.slot for slot in plan.roots[0].slots}.isdisjoint({plan.at_rows[0].slot})
 
@@ -164,6 +165,27 @@ def test_only_what_no_rate_reads_is_left_to_the_rows(tmp_path):
 def test_a_surface_a_rate_reads_too_is_watched(tmp_path):
     plan = _plan(_net(tmp_path, ["r() if(Xo>th,1,2)", "f() if(Xo<=th,1,0)"], rate="r"))
     assert len(plan.roots) == 1 and not plan.at_rows
+
+
+#: X rises at 2 below 1 and falls at 1 above it, so from t = 0.5 on it slides, a third of the
+#: time below.
+SLIDE = "species X, Y; X = 0; Y = 0; J0: -> X; piecewise(2, X < 1, -1); J1: -> Y; 1\n"
+
+
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        "out := piecewise(1, 2*X < 2, 0)",
+        "on := piecewise(1, X < 1, 0); out := piecewise(1, on > 0.5, 0);"
+        " other := piecewise(1, Y > 3, 0)",
+    ],
+    ids=["the threshold written another way", "through another function"],
+)
+def test_an_output_on_a_slide_reads_its_share(outputs):
+    """Contract G8. At a state within rounding of the surface the condition gives 0 or 1."""
+    result = _run(_antimony(SLIDE + outputs), t_end=4.0)
+    on_it = np.asarray(result.time) > 0.5
+    np.testing.assert_allclose(_column(result, "out")[on_it], 1 / 3, rtol=1e-9)
 
 
 def test_a_run_with_columns_watches_them_all(tmp_path):

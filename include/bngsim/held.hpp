@@ -343,7 +343,8 @@ struct HeldPlan {
     std::vector<HeldRoot> roots;
     std::vector<HeldDependent> dependents;
     // The slots that each output row reads by their conditions, which the run watches for no
-    // crossing of: those only the outputs read, in a plain run of a model with no event (#2551).
+    // crossing of: those only the outputs read, in a plain run of a model with no event and no
+    // surface to slide along (#2551).
     // Each comes after those it reads.
     std::vector<HeldDependent> at_rows;
     std::vector<HeldRefusal> refusals;

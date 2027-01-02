@@ -76,6 +76,7 @@ struct HeldRootRuntime {
     std::vector<EventRootEntry> event_roots;
     std::vector<int> dep_probe_ids;
     std::vector<int> at_row_probe_ids;
+    NetworkModel::ReadPlan at_row_reads; // what those read
     std::vector<int> refusal_residual_ids;
     std::vector<FlowScaleEntry> flow_scales;
     std::vector<int> slot_to_surface;
@@ -171,6 +172,10 @@ struct HeldRootRuntime {
     // Brings what the root functions read of the model up to date at (t, x), and nothing else,
     // unless one may read a rate or a table.
     void refresh(NetworkModel &model, double t, const double *x) const {
+        refresh(model, t, x, reads);
+    }
+    static void refresh(NetworkModel &model, double t, const double *x,
+                        const NetworkModel::ReadPlan &reads) {
         if (!reads.full) {
             model.evaluate_read_plan(t, x, reads, /*with_deferred=*/false);
             return;

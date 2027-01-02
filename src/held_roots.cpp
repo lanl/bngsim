@@ -539,11 +539,10 @@ bool held_read_at_row(NetworkModel &model, const HeldRootRuntime *roots,
                       std::vector<double> &branches, double t, const double *x) {
     if (roots == nullptr || roots->plan->at_rows.empty())
         return false;
-    if (model.uses_rateof())
-        model.refresh_rateof_derivs(t, x);
-    model.set_current_time(t);
-    model.update_observables(x);
-    model.evaluate_functions(t);
+    const NetworkModel::ReadPlan &reads = roots->at_row_reads;
+    HeldRootRuntime::refresh(model, t, x, reads);
+    // Whether a slot can change what a later one reads through a function or a rate.
+    const bool passed_on = reads.full || !reads.functions.empty() || !reads.rates.empty();
     bool any = false;
     // Each comes after those it reads, so one pass gives them all.
     for (std::size_t k = 0; k < roots->plan->at_rows.size(); ++k) {
@@ -554,7 +553,8 @@ bool held_read_at_row(NetworkModel &model, const HeldRootRuntime *roots,
         cur = val;
         any = true;
         model.set_branch_values(branches);
-        model.evaluate_functions(t);
+        if (passed_on)
+            HeldRootRuntime::refresh(model, t, x, reads);
     }
     return any;
 }
@@ -1282,6 +1282,8 @@ class RootCompiler {
             check_slot(slot.slot, "HeldPlan.at_rows");
             rt_.at_row_probe_ids.push_back(compile_(slot.probe_expr));
         }
+        if (!plan_.at_rows.empty())
+            rt_.at_row_reads = model_.kept_read_plan(rt_.at_row_probe_ids, /*with_rates=*/true);
         rt_.refusal_residual_ids.reserve(plan_.refusals.size());
         for (const HeldRefusal &ref : plan_.refusals) {
             check_slot(ref.slot, "HeldRefusal");

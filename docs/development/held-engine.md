@@ -1072,8 +1072,10 @@ symbolic expression differentiator from `_crossing_schedule`):
   for them: each row sets them by their conditions at its state
   (`held_read_at_row`), each after those it reads (#2551). Left as roots are a surface
   that a rate reads too, and a sum of amounts that fades (D8), which a run does not read
-  as written. A run with columns, a march for a steady state and a model with an event
-  have none;
+  as written. A run with columns, a march for a steady state, a model with an event and
+  one whose rates jump at a state switch have none: the last can slide along its surface,
+  where an output reads its switch by the share of each side (G8), also as the same
+  surface written another way;
 - **refusals** (`HeldPlan.refusals`) and **flow scales** (`HeldPlan.flow_scales`):
   D8 marks for branches that are non-finite on or past their surface (checked
   both on arrival and on departure from a surface, and isolating the offending
@@ -1131,8 +1133,8 @@ windows of a condition that turns many times in one step. `sin(20*X) > 0.9` is o
 where a rate reads it by next to nothing and X grows at a rate that hardly changes. A window much
 shorter than the ones just before it can be missed too. The run says nothing then
 (contract D14 concedes a window narrower than the looks). The same condition written on
-the time is searched as below. Where only the outputs read it, a plain run of a model with no
-event works it out from the state at each row (`HeldPlan.at_rows`), as the previous engine
+the time is searched as below. Where only the outputs read it, a plain run that has `HeldPlan.at_rows`
+works it out from the state at each row (`HeldPlan.at_rows`), as the previous engine
 does, and has it right.
 
 At each start or located crossing (grouped within `kHeldRootTolUlps` per G7):
