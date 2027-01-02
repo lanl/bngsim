@@ -14,7 +14,9 @@ came back with it when it grew:
   fall to 1e-10 between bursts beside an osteoblast entry of 1e2, had a tolerance
   as large as themselves there, and came back 1.3e-3 off.
 
-The absolute tolerance is now ``atol_i/max(|p|, 1)``. Under it, a row's share of
+The absolute tolerance is now ``atol_i/max(|p|, 1)``, or a hundredth of
+``rtol·|y_i(t)|/|p|`` where that is larger: it follows the species down and up
+again, and is over the rounding of ``y_i`` wherever ``rtol`` is. And a row's share of
 the roundoff is its own, that of the terms it is summed from over the time the
 row keeps it, and what the Jacobian's couplings carry to it from the rows it
 reads. The tests at the end hold that estimate from the other side: where
@@ -190,6 +192,54 @@ def test_a_parameter_of_1e_minus_31_over_a_chain(rtol, atol):
     order = [names.index(f"C{i}") for i in range(n + 1)]
     assert _off(s[:, order, 0], want).max() < 1e-6
     assert r.solver_stats["n_steps"] < 20_000
+
+
+# ── A tolerance is not under the rounding of the species itself ──────────────
+
+
+@pytest.mark.parametrize("method", ["staggered", "simultaneous"])
+@pytest.mark.parametrize(
+    "tol",
+    [
+        {},
+        {"rtol": 1e-6, "atol": 1e-9},
+        {"rtol": 1e-9, "atol": 1e-12},
+        {"rtol": 1e-9, "atol": [1e-12, 1e-12]},
+        {"rtol": 1e-11, "atol": 1e-14},
+    ],
+    ids=["default", "1e-6", "1e-9", "1e-9 per species", "1e-11"],
+)
+def test_a_fast_variable_over_a_small_capacitance(tol, method):
+    """V' = (a·X - g·V)/C with C = 6.75e-6, as the membrane of BIOMD0000000232:
+    dV/dC decays to 0 while V stays at 75, and V/C rounds to 2e-9 there. Held to
+    atol alone, the run had no step small enough from rtol 3e-9 down."""
+    c, a, g, k, x0, x1 = 6.75e-6, 150.0, 1.0, 1.0, 1.0, 0.5
+    m = Model.from_antimony_string(
+        "model cap\n  species X, V;\n  J1: -> X; k*(x1 - X);\n  J2: -> V; (a*X - g*V)/C;\n"
+        f"  C = {c}; a = {a}; g = {g}; k = {k}; x1 = {x1}; X = {x0}; V = {a * x0 / g};\nend"
+    )
+    t = np.linspace(0, 40, 41)
+    r, s, names = _sens(m, ["C"], t, method=method, **tol)
+    # V = a·x1/g + a·(x0 - x1)·exp(-k·t)/(g - k·C) from the first output on.
+    want = a * (x0 - x1) * k / (g - k * c) ** 2 * np.exp(-k * t[1:])
+    got = s[1:, names.index("V"), 0]
+    assert np.abs(got - want).max() < 1e-4 * want.max()
+    assert r.solver_stats["n_steps"] < 2_000
+
+
+def test_a_large_parameter_s_tolerance_follows_the_species_with_an_atol_tracked():
+    """The same under the tracking rule for the state's atol (#213), which has an
+    error-weight function of its own."""
+    c, a = 6.75e-6, 150.0
+    m = Model.from_antimony_string(
+        "model cap\n  species X, V;\n  J1: -> X; k*(x1 - X);\n  J2: -> V; (a*X - g*V)/C;\n"
+        f"  C = {c}; a = {a}; g = 1; k = 1; x1 = 0.5; X = 1; V = {a};\nend"
+    )
+    t = np.linspace(0, 40, 41)
+    r, s, names = _sens(m, ["C"], t, rtol=1e-9, atol="tracking")
+    want = a * 0.5 / (1 - c) ** 2 * np.exp(-t[1:])
+    assert np.abs(s[1:, names.index("V"), 0] - want).max() < 1e-4 * want.max()
+    assert r.solver_stats["n_steps"] < 2_000
 
 
 def test_the_sensitivities_of_an_atol_per_species_follow_it():

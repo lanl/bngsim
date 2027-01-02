@@ -18,6 +18,12 @@ parameter's magnitude (1 for an initial amount, or for a parameter at 0). A step
 solves a whole column at once, so an entry of it can also carry as much as
 ``eps·max|s_j|`` (issue #177): the floor is the larger of the two.
 
+Where that is larger still, it holds the series at each step to
+``STATE_SHARE·rtol·|x_i(t)|/|p_j|`` for a parameter p_j other than 0, a part of
+what it holds the species itself to (issue #2484). That is no allowance for a
+series that is off: it says which series the run does not resolve, those nowhere
+over :data:`bngsim._check.TRACE_ATOLS` times it.
+
 - ``"sensitivity"``: the sensitivities of the tolerance check's runs, at a
   tenth and a hundredth of the ``rtol`` and atol, against the run's. A
   series' *move* is the larger of its largest differences from those two runs,
@@ -146,6 +152,10 @@ FD_CLEAR = 0.01
 #: whose move is within :data:`bngsim._check.TRACE_ATOLS` of its floor, is held
 #: by a floor, not the tolerance (:func:`_floor_held`).
 FLOOR_SHARE = 0.5
+#: What part of the tolerance a run holds a species to its sensitivities,
+#: scaled by the parameter, are held no finer than (issue #2484):
+#: ``kSensStateShare`` in ``src/cvode_simulator.cpp``.
+STATE_SHARE = 0.01
 #: How many times its error over its step a quotient may be off by: each of
 #: its runs errs by about the run's own drift (or spread) scaled to the
 #: quotient's tolerance, and by no less than that tolerance's rtol·peak plus
@@ -237,6 +247,23 @@ class _Columns:
             colmax = np.zeros(len(self.names))
         eps = float(np.finfo(float).eps)
         self.atol = np.maximum(self.atol, eps * colmax[None, :])
+        # Which series are nowhere over TRACE_ATOLS times the part that follows
+        # the species, and the floor that says a series is near zero: that part
+        # at its largest for them, and for the others the floor above.
+        self.near_zero = self.atol
+        self.below_state = np.zeros(self.atol.shape, dtype=bool)
+        x = np.abs(np.asarray(result._species, dtype=float))
+        if self.S.size and x.shape == self.S.shape[:2]:
+            scale = np.full(len(self.names), np.inf)
+            for j, v in enumerate(self.theta[: len(self.params)]):
+                if v:
+                    scale[j] = abs(v)
+            with np.errstate(invalid="ignore", over="ignore"):
+                live = STATE_SHARE * float(self.rtol or 0.0) * x[:, :, None] / scale
+                above = np.abs(self.S) > TRACE_ATOLS * live
+            most = np.where(np.isfinite(live), live, 0.0).max(axis=0)
+            self.below_state = ~above.any(axis=0) & finite_any & (most > 0.0)
+            self.near_zero = np.where(self.below_state, np.maximum(self.atol, most), self.atol)
 
     def label(self, i: int, j: int) -> str:
         theta = self.names[j] if j < len(self.params) else f"{self.names[j]}(0)"
@@ -281,9 +308,10 @@ def _moves(
     d, peak = differences(cols.flat(x), cols.flat(cols.S))
     atol = cols.atol.reshape(-1)
     keep = resolved(peak, atol, 0.0 if cols.rtol is None else cols.rtol)
+    keep &= ~cols.below_state.reshape(-1)
     col_peak = np.where(cols.refused, 0.0, peak.reshape(n_sp, n_cols)).max(axis=0)
     scale = np.maximum(np.repeat(col_peak[None, :], n_sp, axis=0).reshape(-1), peak)
-    over = np.maximum(d - TRACE_ATOLS * atol, 0.0)
+    over = np.maximum(d - TRACE_ATOLS * cols.near_zero.reshape(-1), 0.0)
     with np.errstate(divide="ignore", invalid="ignore"):
         trace = np.where(
             scale > 0, over / np.where(scale > 0, scale, 1.0), np.where(over > 0, np.inf, 0.0)
@@ -457,7 +485,7 @@ def _tier1(
         ctx.sens_fine_out = True
     if local is not None:
         top = local.max(axis=0)
-        larger = near & (top > TRACE_ATOLS * atol)
+        larger = near & (top > TRACE_ATOLS * cols.near_zero.reshape(-1))
         keep = keep | larger
         past = past | larger
         move10 = np.where(past, beside(_block(ctx.tight), local), move10)

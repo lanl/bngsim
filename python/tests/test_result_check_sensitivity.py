@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 from pathlib import Path
 
 import bngsim
@@ -711,6 +712,48 @@ def test_the_floor_is_the_atol_the_solver_held_each_series_to():
     assert cols.atol[0] == pytest.approx([1e-8, 1e-10, 1e-8])
 
 
+def test_the_share_of_the_species_is_the_solver_s():
+    src = Path(__file__).resolve().parents[2] / "src" / "cvode_simulator.cpp"
+    if not src.exists():
+        pytest.skip("no C++ source beside the tests")
+    found = re.search(r"kSensStateShare = ([0-9.e+-]+);", src.read_text(encoding="utf-8"))
+    assert found and float(found[1]) == _check_sensitivity.STATE_SHARE
+
+
+def _weak(feeds: float, **run):
+    """X = 1e6 is held to rtol, and a change of q moves it by *feeds*·1e-6 of
+    itself: q makes W, which feeds X beside the 1e6 k1 makes."""
+    ant = f"""
+    model weak
+      J1: -> X; k1
+      J2: X -> ; X
+      J3: -> W; q - W
+      J4: -> X; {feeds!r}*W
+      k1 = 1e6; q = 1
+      X = 1e6; W = 0
+    end
+    """
+    sim = Simulator(Model.from_antimony_string(ant), method="ode", sensitivity_params=["q"])
+    r = sim.run(t_span=(0, 10), n_points=21, **run)
+    return r, _check_sensitivity._Columns(_check._Context(r, r.record, None))
+
+
+def test_a_response_under_what_the_species_is_held_to_is_not_resolved():
+    """At rtol 1e-6, X is held to 1, and dX/dq is of that order or a thousandth
+    of it. It is the first the run resolves; the other is named as near zero and
+    not judged on its peak (issue #2484)."""
+    for feeds, below in ((10.0, False), (1e-2, True)):
+        r, cols = _weak(feeds, rtol=1e-6, atol=1e-9)
+        i = cols.species.index("X")
+        assert bool(cols.below_state[i, 0]) is below, feeds
+        # It widens no allowance: the floor of both is that of the atol.
+        assert cols.atol[i, 0] == pytest.approx(1e-9)
+        assert r.check(["sensitivity"])["ok"] is True
+    # At an rtol that holds X to less than the response, it is resolved.
+    _, cols = _weak(1e-2, rtol=1e-10, atol=1e-9)
+    assert not cols.below_state.any()
+
+
 # ─── The difference quotient ─────────────────────────────────────────────────
 
 
@@ -1120,7 +1163,7 @@ def test_a_value_every_solve_gives_as_nan_fails_the_tolerance_tier(monkeypatch):
 
 def test_a_quotient_diff_on_unconverged_series_says_to_tighten():
     r = Simulator(examples.load("chain"), method="ode", sensitivity_params=["k1", "k2"]).run(
-        t_span=(0, 20), n_points=21, rtol=3e-2, atol=1e-4
+        t_span=(0, 20), n_points=21, rtol=1e-1, atol=1e-3
     )
     rep = r.check(["sensitivity_fd"])
     v = rep["checks"][0]

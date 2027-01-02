@@ -433,10 +433,10 @@ struct StateSwitchHold {
 // run's start, and each restart, whose state and parameters an event may have
 // moved.
 //
-// The watch is the run's error-weight function (cvode_watched_ewt), which CVODE
+// The watch is the run's error-weight function (cvode_run_ewt), which CVODE
 // calls with the state at the end of each step it accepts, before it takes the
 // next, and at its start. It sets the weights as CVODE's own rule does, by the
-// same N_Vector operations in the same order (pole_watch_weights), so a run
+// same N_Vector operations in the same order (RunErrorWeights::at), so a run
 // that crosses no pole takes the steps it took unwatched, to the bit; and it
 // costs nothing at an output time, which a root, read there too, did: a root
 // that never fired made a compiled run with 1,001 rows a fifth slower. The
@@ -483,18 +483,38 @@ struct PolePlan {
     bool reads_time = false;
 };
 
-struct PoleGuardWatch {
-    const NetworkModel *model = nullptr;
-    void *cvode_mem = nullptr;
-    // The run's error-weight rule, as CVODE's own would apply it: rtol·|y| plus
-    // `atol`, or the vector `vabstol` where there is one, with `atolmin0` where
-    // an atol is 0; or the tracking rule (issue #213) where `tracking` is set.
+// A run's error-weight rule, as CVODE's own would apply it: rtol·|y| plus
+// `atol`, or the vector `vabstol` where there is one, with `atolmin0` where an
+// atol is 0; or the tracking rule (issue #213) where `tracking` is set. For a run
+// whose error-weight function is bngsim's (cvode_run_ewt).
+struct RunErrorWeights {
     double rtol = 0.0;
     double atol = 0.0;
     N_Vector vabstol = nullptr;
     bool atolmin0 = false;
     const AtolTracking *tracking = nullptr;
     N_Vector scratch = nullptr;
+
+    RunErrorWeights() = default;
+    RunErrorWeights(const RunErrorWeights &) = delete;
+    RunErrorWeights &operator=(const RunErrorWeights &) = delete;
+    ~RunErrorWeights() {
+        if (vabstol != nullptr)
+            N_VDestroy(vabstol);
+        if (scratch != nullptr)
+            N_VDestroy(scratch);
+    }
+    // The tolerances, as apply_cvode_tolerances was given them, of a run on states like `y`.
+    void set(const AtolTracking &tracked, N_Vector y, double rel, double abs,
+             const std::vector<double> &abs_v);
+    // The weights at y into ewt. 0, or what CVODE takes for a failure.
+    int at(N_Vector y, N_Vector ewt);
+};
+
+struct PoleGuardWatch {
+    const NetworkModel *model = nullptr;
+    void *cvode_mem = nullptr;
+    RunErrorWeights weights;
     // What it reads of the model's guards (PolePlan).
     const PolePlan *plan = nullptr;
     // nonneg_clamp_mask_of(model): the slots rounding alone takes below 0.
@@ -560,12 +580,18 @@ struct PoleGuardWatch {
     PoleGuardWatch() = default;
     PoleGuardWatch(const PoleGuardWatch &) = delete;
     PoleGuardWatch &operator=(const PoleGuardWatch &) = delete;
-    ~PoleGuardWatch() {
-        if (vabstol != nullptr)
-            N_VDestroy(vabstol);
-        if (scratch != nullptr)
-            N_VDestroy(scratch);
-    }
+};
+
+// The part of a sensitivity run's absolute tolerances that follows the state, step
+// by step (issue #2484; see kSensStateShare).
+struct LiveSensTolerances {
+    void *cvode_mem = nullptr;
+    RunErrorWeights weights; // the state's, which the same function sets
+    // Per column, what |y_i| is multiplied by: kSensStateShare·rtol/|p|, or 0 where the column
+    // follows nothing (an initial value's, or a parameter's at 0).
+    std::vector<double> share;
+    NVectorArrayGuard *floors = nullptr; // SensitivityState::abstolS, which it never goes under
+    NVectorArrayGuard atolS;             // what CVODES is given
 };
 
 struct CvodeUserData {
@@ -979,8 +1005,10 @@ struct CvodeUserData {
     std::vector<double> *stop_stack = nullptr;
     int n_model_roots = 0;
     // Issue #1339: the watch on the model's pole guards, which
-    // cvode_watched_ewt reads. Null where the run has none.
+    // cvode_run_ewt reads. Null where the run has none.
     PoleGuardWatch *pole_watch = nullptr;
+    // Set on a sensitivity run whose tolerances follow the state (issue #2484).
+    LiveSensTolerances *live_sens = nullptr;
     // Issue #2055: one-sided surface limit at a held restart (PR #2302),
     // and compiled rooted surfaces for cvode_held_root_fn. Both null outside
     // a rooted held run.
@@ -1212,6 +1240,14 @@ struct SensitivityState {
     // mid-run, plus the base tolerance it is a max() against.
     NVectorArrayGuard abstolS;
     std::vector<double> atolS_base; // n_sens*ns, column-major by column
+    LiveSensTolerances live;        // what follows the state, over abstolS (issue #2484)
+    // The absolute tolerance row i of column iS is held to where y_i is `x`.
+    double atol_at(int iS, std::size_t i, double x) const {
+        const double floor = N_VGetArrayPointer(abstolS[iS])[i];
+        const double of_x =
+            live.share.empty() ? 0.0 : live.share[static_cast<std::size_t>(iS)] * std::abs(x);
+        return of_x > floor && std::isfinite(of_x) ? of_x : floor;
+    }
     // Per (row, column): the largest |s_i| at which row i was found unresolvable
     // against its column's own noise (issue #183). A high-water mark, so the
     // relaxation is never withdrawn — see refresh_sens_error_floor.

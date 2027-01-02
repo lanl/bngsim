@@ -1266,7 +1266,7 @@ static const double *pole_watch_tolerances(PoleGuardWatch &w, N_Vector ewt) {
             const double t = w.point[static_cast<std::size_t>(s)];
             const double step = std::isfinite(w.last_t) ? std::fabs(t - w.last_t) : 0.0;
             w.tol[static_cast<std::size_t>(s)] =
-                w.rtol * step + (std::nextafter(std::fabs(t), inf) - std::fabs(t));
+                w.weights.rtol * step + (std::nextafter(std::fabs(t), inf) - std::fabs(t));
             continue;
         }
         const double weight = e[s];
@@ -1756,67 +1756,122 @@ int cvode_tracking_ewt(N_Vector y, N_Vector ewt, void *user_data) {
     return fill_tracking_ewt(static_cast<CvodeUserData *>(user_data)->atol_tracking, y, ewt);
 }
 
-// The run's error weights at y, as CVODE's own rule sets them: cvEwtSetSS and
-// cvEwtSetSV's N_Vector operations, in their order, or the tracking rule's.
-static int pole_watch_weights(PoleGuardWatch &w, N_Vector y, N_Vector ewt) {
-    if (w.tracking != nullptr)
-        return fill_tracking_ewt(*w.tracking, y, ewt);
-    N_VAbs(y, w.scratch);
-    if (w.vabstol == nullptr) {
-        N_VScale(w.rtol, w.scratch, w.scratch);
-        N_VAddConst(w.scratch, w.atol, w.scratch);
-    } else {
-        N_VLinearSum(w.rtol, w.scratch, 1.0, w.vabstol, w.scratch);
+void RunErrorWeights::set(const AtolTracking &tracked, N_Vector y, double rel, double abs,
+                          const std::vector<double> &abs_v) {
+    rtol = rel;
+    atol = abs;
+    tracking = tracked.active() ? &tracked : nullptr;
+    if (scratch == nullptr)
+        scratch = N_VClone(y);
+    if (!abs_v.empty() && vabstol == nullptr) {
+        vabstol = N_VClone(y);
+        if (vabstol != nullptr)
+            std::copy(abs_v.begin(), abs_v.end(), N_VGetArrayPointer(vabstol));
     }
-    if (w.atolmin0 && N_VMin(w.scratch) <= 0.0)
+    if (scratch == nullptr || (!abs_v.empty() && vabstol == nullptr))
+        throw std::runtime_error("N_VClone failed for the run's error weights");
+    atolmin0 = abs_v.empty() ? atol == 0.0 : *std::min_element(abs_v.begin(), abs_v.end()) == 0.0;
+}
+
+// As CVODE's own rule sets them: cvEwtSetSS and cvEwtSetSV's N_Vector operations,
+// in their order, or the tracking rule's.
+int RunErrorWeights::at(N_Vector y, N_Vector ewt) {
+    if (tracking != nullptr)
+        return fill_tracking_ewt(*tracking, y, ewt);
+    N_VAbs(y, scratch);
+    if (vabstol == nullptr) {
+        N_VScale(rtol, scratch, scratch);
+        N_VAddConst(scratch, atol, scratch);
+    } else {
+        N_VLinearSum(rtol, scratch, 1.0, vabstol, scratch);
+    }
+    if (atolmin0 && N_VMin(scratch) <= 0.0)
         return -1;
-    N_VInv(w.scratch, ewt);
+    N_VInv(scratch, ewt);
     return 0;
 }
 
-// CVODE's error-weight function on a watched run (PoleGuardWatch): the run's
-// weights, then the watch, at each step's end. A refusal fails it.
-static int cvode_watched_ewt(N_Vector y, N_Vector ewt, void *user_data) {
+// The share of what the run holds y_i to that p·s_i need not be held finer than
+// (issue #2484): atolS[iS][i] is at least this·rtol·|y_i(t)|/|p_iS|, at every step.
+//
+// A sensitivity is computed from the state, so the state's own rounding is in it:
+// ε·|y_i|/|p|, whatever its size. Asked for less than that CVODES cuts its step
+// without end, and what a term is that large from does not show in its value:
+// V' = (a·X − g·V)/C with C = 6.75e-6 had dV/dC held to 1e-12 where V/C rounds to
+// 2.5e-9 (BIOMD0000000232 took 922,144 steps at rtol 1e-9, and takes 575).
+// Holding p·s_i to a part of y_i's own relative tolerance is over that rounding
+// wherever rtol is, needs nothing read but the state, and loses nothing in a
+// trough, since it falls with the species: y_i(0), which GH #214 had here, does
+// not.
+//
+// An initial-value column has no ∂f/∂p for that rounding to come in by, and has
+// no such part.
+//
+// Measured over 300 corpus models at rtol 1e-9 and at the defaults: at 0.1 the
+// species that hardly answer to a parameter are further off than they were before
+// issue #2484, at 0.01 no class of them is, and 1e-3 takes more steps and is no
+// more accurate.
+static constexpr double kSensStateShare = 0.01;
+
+// The sensitivity tolerances for the step from y: each the larger of its floor
+// and its share of y. CVODES sets the columns' weights from them next.
+static int follow_state(LiveSensTolerances &live, N_Vector y) {
+    const sunindextype n = N_VGetLength(y);
+    const double *x = N_VGetArrayPointer(y);
+    for (std::size_t c = 0; c < live.share.size(); ++c) {
+        const int iS = static_cast<int>(c);
+        const double *floor = N_VGetArrayPointer((*live.floors)[iS]);
+        double *out = N_VGetArrayPointer(live.atolS[iS]);
+        const double share = live.share[c];
+        for (sunindextype i = 0; i < n; ++i) {
+            const double a = share * std::abs(x[i]);
+            out[i] = a > floor[i] && std::isfinite(a) ? a : floor[i];
+        }
+    }
+    return CVodeSensSVtolerances(live.cvode_mem, live.weights.rtol, live.atolS.arr) == CV_SUCCESS
+               ? 0
+               : -1;
+}
+
+// CVODE's error-weight function on a run that is watched for a pole
+// (PoleGuardWatch) or whose sensitivity tolerances follow the state
+// (LiveSensTolerances): the run's weights, then either or both, at each step's
+// end. CVODES sets the columns' weights after the state's. A refusal fails it.
+static int cvode_run_ewt(N_Vector y, N_Vector ewt, void *user_data) {
     const auto *data = static_cast<const CvodeUserData *>(user_data);
-    if (data->pole_watch == nullptr)
-        return -1; // no watch, and no rule to set the weights by: fail the call
-    PoleGuardWatch &w = *data->pole_watch;
-    const int flag = pole_watch_weights(w, y, ewt);
-    if (flag != 0)
+    PoleGuardWatch *watch = data->pole_watch;
+    LiveSensTolerances *live = data->live_sens;
+    if (watch == nullptr && live == nullptr)
+        return -1; // no rule to set the weights by: fail the call
+    int flag = (watch != nullptr ? watch->weights : live->weights).at(y, ewt);
+    if (flag == 0 && live != nullptr)
+        flag = follow_state(*live, y);
+    if (flag != 0 || watch == nullptr)
         return flag;
-    return pole_watch_check(w, y, ewt, data->clock) ? 0 : -1;
+    return pole_watch_check(*watch, y, ewt, data->clock) ? 0 : -1;
+}
+
+static void install_run_ewt(void *cvode_mem) {
+    const int flag = CVodeWFtolerances(cvode_mem, cvode_run_ewt);
+    if (flag != CV_SUCCESS)
+        throw std::runtime_error("CVodeWFtolerances for the run's error weights failed: " +
+                                 std::to_string(flag));
 }
 
 // Watch a run on `cvode_mem` (user data `data`, tolerances as
 // apply_cvode_tolerances was given them) for a step across a pole: set the
-// watch up and make it the run's error-weight function.
+// watch up and make it part of the run's error-weight function.
 void pole_watch_install(PoleGuardWatch &w, const PolePlan &plan, CvodeUserData &data,
                         void *cvode_mem, N_Vector y, double rtol, double atol,
                         const std::vector<double> &atol_v) {
     pole_watch_setup(w, *data.model, plan, cvode_mem);
-    w.rtol = rtol;
-    w.atol = atol;
-    w.tracking = data.atol_tracking.active() ? &data.atol_tracking : nullptr;
-    if (w.scratch == nullptr)
-        w.scratch = N_VClone(y);
-    if (!atol_v.empty() && w.vabstol == nullptr) {
-        w.vabstol = N_VClone(y);
-        if (w.vabstol != nullptr) {
-            double *a = N_VGetArrayPointer(w.vabstol);
-            for (std::size_t i = 0; i < atol_v.size(); ++i)
-                a[i] = atol_v[i];
-        }
-    }
-    if (w.scratch == nullptr || (!atol_v.empty() && w.vabstol == nullptr))
-        throw std::runtime_error("N_VClone failed for the pole watch");
-    w.atolmin0 =
-        atol_v.empty() ? atol == 0.0 : *std::min_element(atol_v.begin(), atol_v.end()) == 0.0;
+    w.weights.set(data.atol_tracking, y, rtol, atol, atol_v);
     data.pole_watch = &w;
-    const int flag = CVodeWFtolerances(cvode_mem, cvode_watched_ewt);
-    if (flag != CV_SUCCESS) {
+    try {
+        install_run_ewt(cvode_mem);
+    } catch (...) {
         data.pole_watch = nullptr;
-        throw std::runtime_error("CVodeWFtolerances for the pole watch failed: " +
-                                 std::to_string(flag));
+        throw;
     }
 }
 
@@ -7061,21 +7116,22 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     sens_active = true;
 
     // ── The sensitivities' absolute tolerances (GH #214, issue #2484) ────
-    // atolS[iS][i] = atol_i / max(|p_iS|, 1). The run's atol is a statement about
-    // y_i, and p·∂y_i/∂p is in the same units, so atol/|p| holds the one as the
-    // state is held: CVODES' own rule (CVodeSensEEtolerances). Under |p| = 1 that
-    // is looser than atol itself, by whatever p is under 1, and the column is held
-    // to atol as it stands, which is what AMICI does for every column.
+    // atolS[iS][i] = atol_i / max(|p_iS|, 1), and over that, at each step,
+    // kSensStateShare·rtol·|y_i(t)|/|p_iS| (follow_state). The run's tolerances
+    // are statements about y_i, and p·∂y_i/∂p is in the same units, so atol/|p|
+    // holds the one as the state is held: CVODES' own rule
+    // (CVodeSensEEtolerances). Under |p| = 1 that is looser than atol itself, by
+    // whatever p is under 1, and a species smaller than the run's atol/|p| was
+    // then not controlled at all: the column is held to atol as it stands, which
+    // is what AMICI does for every column, until the species' size says less will do.
     //
     // GH #214 put the size of y_i(0), where over 1, on top of it, for models in
     // units that make every state 1e11 to 1e18 (Smith2013): there atol/|p| is under
     // what the arithmetic resolves and the step collapses. But that is a factor
-    // looser than the caller asked for, and for the whole run: BIOMD0000000810's T
-    // cells start at 5.6e4, fall to 7e-15 and come back, with nothing holding
-    // their sensitivities at the bottom, and dT/dlambda_Tc1 came back 4.3e-3 off at
-    // rtol 1e-9. What the arithmetic resolves is for the floor below to say, where
-    // and when it is so (issue #177, and #2484 for what reaches each row). With
-    // it, Smith2013 runs at these tolerances.
+    // looser for the whole run: BIOMD0000000810's T cells start at 5.6e4, fall to
+    // 7e-15 and come back, with nothing holding their sensitivities at the
+    // bottom, and dT/dlambda_Tc1 came back 4.3e-3 off at rtol 1e-9. The size that
+    // matters is the one y_i has now.
     //
     // Issue #196: when the state axis carries a per-species atol, each column's
     // floor is built from ROW i's tolerance rather than from the one scalar. A
@@ -7088,13 +7144,13 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     // that rule, and this block reads the ceiling — deliberately, not by
     // inheritance. Turning tracking on therefore leaves the sensitivity
     // tolerances exactly where the same vector would have put them without it.
-    // The alternative, re-deriving atolS from the live state at each refresh,
-    // would make this base TIGHTEN mid-run, and that is the hazard the issue
-    // #183 block below had to add a high-water mark to avoid: CVODES then has
-    // to re-pass an error test it already passed, at a step size chosen under
-    // the looser rule. It would also only be reachable on models that armed the
-    // #177 refresh at all, so it would be a mode that silently applied to some
-    // models and not others. The state axis is what tracking moves.
+    // The alternative, re-deriving this base from the live state at each
+    // refresh, would make it TIGHTEN all at once mid-run, and that is the hazard
+    // the issue #183 block below had to add a high-water mark to avoid: CVODES
+    // then has to re-pass an error test it already passed, at a step size chosen
+    // under the looser rule. (The part that follows the state does so at every
+    // step, with no such drop, and is the same under every state rule: issue
+    // #2484.) The state axis is what tracking moves.
     const bool per_species_atol = !atol_v.empty();
     sens.abstolS = NVectorArrayGuard(N_VCloneVectorArray(n_sens, y), n_sens);
     if (!sens.abstolS) {
@@ -7142,6 +7198,32 @@ void CvodeSimulator::Impl::setup_forward_sensitivities(
     flag = CVodeSensSVtolerances(cvode_mem, rtol, sens.abstolS.arr);
     if (flag != CV_SUCCESS) {
         throw std::runtime_error("CVodeSensSVtolerances failed: " + std::to_string(flag));
+    }
+
+    // Not under the hatch that asks for AMICI's rule, which has no such part.
+    if (!atols_flat) {
+        LiveSensTolerances &live = sens.live;
+        live.share.assign(static_cast<size_t>(n_sens), 0.0);
+        bool any = false;
+        for (int iS = 0; iS < n_sens_p; ++iS) {
+            const double of = pbar_unit ? 1.0 : params[sens_param_indices[iS]].value;
+            const double share = kSensStateShare * rtol / std::abs(of);
+            if (of != 0.0 && std::isfinite(share)) {
+                live.share[static_cast<size_t>(iS)] = share;
+                any = any || share > 0.0;
+            }
+        }
+        if (any) {
+            live.cvode_mem = cvode_mem;
+            live.floors = &sens.abstolS;
+            live.atolS = NVectorArrayGuard(N_VCloneVectorArray(n_sens, y), n_sens);
+            if (!live.atolS) {
+                throw std::runtime_error("N_VCloneVectorArray failed for sensitivity tolerances");
+            }
+            live.weights.set(user_data.atol_tracking, y, rtol, atol, atol_v);
+            user_data.live_sens = &live;
+            install_run_ewt(cvode_mem);
+        }
     }
 
     // ── The floor under that floor (issue #177) ──────────────────────────

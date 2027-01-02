@@ -2,7 +2,8 @@
 
 bngsim states a sensitivity's absolute tolerance as ``atolS[iS][i] =
 atol_i/max(pbar[iS], 1)`` with ``pbar[iS] = |p_iS|``, so that ``p·dy/dp`` is held
-as ``y`` is. AMICI states a flat ``atol`` for every (row, column) and hands CVODES
+as ``y`` is, and no finer than a hundredth of ``rtol·|y_i(t)|/|p_iS|``, which
+follows the species. AMICI states a flat ``atol`` for every (row, column) and hands CVODES
 a ``NULL`` pbar (``amici/src/solver.cpp`` 652 and 243). So on a model with a
 parameter over 1, the two engines are not asking their sensitivity error tests
 the same question — and #326 is a queue of models AMICI integrates and bngsim
@@ -15,9 +16,10 @@ Two hatches, read once at setup, both unset in shipped behaviour:
 
 **Two, not one**, because ``pbar`` has a second consumer, the probe of CVODES'
 difference quotient (below): ``atolS=flat`` changes the tolerance and leaves the
-probe alone, ``pbar=unit`` changes both. Until issue #2484 the tolerance also had
-a factor ``max(|y_i(0)|, 1)`` (GH #214), and was ``atol/|p|`` for ``|p| < 1`` too;
-both were looser than the ``atol`` the caller asked for.
+probe alone, ``pbar=unit`` changes both, with 1 for ``|p|`` everywhere. Until
+issue #2484 the tolerance also had a factor ``max(|y_i(0)|, 1)`` (GH #214), and was
+``atol/|p|`` for ``|p| < 1`` too; both were looser than the ``atol`` the caller asked
+for.
 
 These change tolerances, never mathematics, so every test below checks the
 closed form on both sides of the hatch as well as the step count. The model is
@@ -71,8 +73,8 @@ def _steps(res) -> int:
 #
 # Direction is forced, not observed-and-pinned: the hatch removes a division by
 # |p|, so it loosens the column when |p| > 1, and a looser error test takes no more
-# steps. Under 1 the shipped tolerance is the bare atol already and the hatch
-# changes nothing. Testing both is what separates "the hatch does what it says"
+# steps. Under 1 the atol is the bare one already, and the run is as long with the
+# hatch as without. Testing both is what separates "the hatch does what it says"
 # from "the hatch changed something".
 
 
@@ -88,16 +90,16 @@ def test_pbar_unit_loosens_a_large_parameter(monkeypatch):
 @pytest.mark.parametrize(
     "hatch", [{"BNGSIM_SENS_PBAR": "unit"}, {"BNGSIM_SENS_ATOLS": "flat"}], ids=["pbar", "atols"]
 )
-def test_a_small_parameter_is_held_to_the_bare_atol(monkeypatch, hatch):
-    """atol/|p| would be looser than what the caller asked for (issue #2484)."""
+def test_a_small_parameter_does_not_loosen_the_atol(monkeypatch, hatch):
+    """atol/|p| would be 1e6 times looser than what the caller asked for, and the
+    hatch then tighten it (issue #2484). The part of the tolerance that follows S
+    is under ``rtol·|dS/dk|`` all along here."""
     k = 1e-6
     shipped = _run(monkeypatch, k)
     hatched = _run(monkeypatch, k, **hatch)
-    assert _steps(hatched) == _steps(shipped)
-    np.testing.assert_array_equal(
-        np.asarray(hatched.sensitivities), np.asarray(shipped.sensitivities)
-    )
+    assert _steps(hatched) == pytest.approx(_steps(shipped), rel=0.1)
     _check_closed_form(shipped, k)
+    _check_closed_form(hatched, k)
 
 
 # ── BNGSIM_SENS_ATOLS=flat ──────────────────────────────────────────────────
@@ -112,13 +114,12 @@ def test_atols_flat_loosens_a_large_parameter(monkeypatch):
     _check_closed_form(hatched, k)
 
 
-def test_a_state_s_starting_size_does_not_loosen_the_tolerance(monkeypatch):
-    """With ``k = 1`` both hatches are inert, whatever S starts at: the factor
-    ``max(|S(0)|, 1)`` made the shipped tolerance 1e6x the one asked for here
-    (issue #2484)."""
+def test_pbar_unit_is_inert_at_unit_scale_whatever_the_state_s_size(monkeypatch):
+    """At ``k = 1`` the scale is 1 already, in the atol and in the part that
+    follows S."""
     k, s0 = 1.0, 1e6
     shipped = _run(monkeypatch, k, s0=s0)
-    hatched = _run(monkeypatch, k, s0=s0, BNGSIM_SENS_ATOLS="flat")
+    hatched = _run(monkeypatch, k, s0=s0, BNGSIM_SENS_PBAR="unit")
     assert _steps(hatched) == _steps(shipped)
     np.testing.assert_array_equal(
         np.asarray(hatched.sensitivities), np.asarray(shipped.sensitivities)
