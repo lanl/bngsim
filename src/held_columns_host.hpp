@@ -155,7 +155,6 @@ class CvodeSimulator::Impl::HeldColumnsHost final : public held::ColumnsHost {
     std::vector<Result::OneSidedSwitch> one_sided_; // in the order of their times
     std::optional<bool> events_move_triggers_;      // once asked
     std::map<int, Flags> flags_;                    // of the events asked of
-    Flags find_flags(int event) const;
 };
 
 } // namespace bngsim

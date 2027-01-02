@@ -21,6 +21,7 @@ from ._bngsim_core import (
     HeldComparison,
     HeldDependent,
     HeldEventMeta,
+    HeldEventRead,
     HeldEventRoot,
     HeldHolds,
     HeldParamPartial,
@@ -110,6 +111,8 @@ class RootTables:
     any_event_moves_schedule: bool = False
     #: The same as ``root_partial`` for ``event_roots``.
     event_root_partial: Callable[[int, str], Partial] | None = None
+    #: The surfaces of the jump switches the events read (:func:`_event_reads`).
+    event_reads: tuple = ()
     #: These tables as a plain run takes them, where it leaves slots to its rows.
     plain: PlainTables | None = None
 
@@ -140,6 +143,8 @@ class RootTables:
             plan.event_roots = _with_partials(self.event_roots, columns, self.event_root_partial)
         if self.event_meta:
             plan.event_meta = list(self.event_meta)
+        if self.event_reads:
+            plan.event_reads = list(self.event_reads)
         if self.refusals:
             plan.refusals = list(self.refusals)
 
@@ -188,6 +193,7 @@ def root_tables(core, held, schedule, slots_of) -> RootTables:
         has_scheduled_events=events.any_scheduled,
         any_event_moves_schedule=any(meta.moves_schedule for meta in events.meta),
         event_root_partial=(_ByParameter(events.residuals, partials) if events.roots else None),
+        event_reads=_event_reads(held, surfaces, roots, names, partials, reads),
         plain=plain,
     )
 
@@ -1309,6 +1315,139 @@ class _Events:
         name, weight = self._names.observable_of[sp]
         held: Node = Sym(name) if _is_num(weight, 1.0) else Arith("/", Sym(name), weight)
         return to_exprtk(value) == to_exprtk(held)
+
+
+def _event_reads(
+    held, surfaces, roots: Sequence, names: _Names, partials: _Partials, reads: _SlotReads
+) -> tuple:
+    """The surfaces of the jump switches on the state that the events read, with the events that
+    read each: in the functions they call, where the run has a slot for the switch, and in their
+    own trigger, delay, priority and assignments, which the held copy keeps as the model has them.
+    Left out is one whose partials are not known, or that compares a ``floor`` or the like: how
+    near it the state is cannot be told."""
+    if not names.text.events:
+        return ()
+    found: dict[str, HeldEventRead] = {}
+    triggers: list[Node] = []
+
+    def add(like, root: int, event: int, in_trigger: bool) -> None:
+        text = like.residual_expr
+        if text not in found:
+            new = found[text] = HeldEventRead()
+            new.residual_expr, new.gt_expr, new.gx, new.root = text, like.gt_expr, like.gx, root
+        read = found[text]
+        read.events = sorted({*read.events, event})
+        if in_trigger and event not in read.triggers:
+            read.triggers = sorted({*read.triggers, event})
+            slots = {rs.slot for rs in roots[root].slots} if root >= 0 else set()
+            gates = _gates(triggers[event], read, slots, jumps, names, reads)
+            read.is_read_again = read.is_read_again or gates is None
+            read.gates = list(dict.fromkeys([*read.gates, *(gates or ())]))
+
+    def steps(node: Node) -> bool:
+        bodies = (names.body(name) for name in names.followed(node))
+        return any(
+            isinstance(n, Func) and n.name in _VALUED
+            for tree in (node, *(b for b in bodies if b is not None))
+            for n in walk_once(tree)
+        )
+
+    jumps = {
+        rs.slot: r
+        for r, root in enumerate(roots)
+        if root.surface_kind == HeldSurfaceKind.Zero and root.reads_state and root.grad_complete
+        for rs in root.slots
+        if rs.is_jump and not steps(surfaces[r].node)
+    }
+    by_label: dict[str, list[int]] = {}
+    for ei, ev in enumerate(names.text.events):
+        own = [ev.trigger, ev.delay, ev.priority, *(text for _, text in ev.assignments)]
+        slots = [
+            reads.in_residual(parse(text, symbols=names.symbols)) if text else set()
+            for text in own
+        ]
+        triggers.append(parse(ev.trigger, symbols=names.symbols))
+        for r in sorted({jumps[k] for k in set().union(*slots) if k in jumps}):
+            add(roots[r], r, ei, any(jumps.get(k) == r for k in slots[0]))
+        label = ev.id or f"event {ei}"
+        for owner in (label, *(f"{label}[{j}]" for j in range(len(ev.assignments)))):
+            by_label.setdefault(owner, []).append(ei)
+    of_text = {roots[r].residual_expr: r for r in jumps.values()}
+    for s in held.table:
+        if not (s.where.startswith("event ") and s.kind == "jump" and s.surfaces == "zero"):
+            continue
+        node, _ = _canonical_zero(held.held_residuals.get(s.id, s.residual))
+        gradient = partials.gradient(node) if s.reads == "state" and not steps(node) else None
+        if gradient is None or not gradient.by_species:
+            continue
+        like = HeldEventRead()
+        like.residual_expr, like.gt_expr = to_exprtk(node), _text_or_zero(gradient.by_time)
+        like.gx = [HeldPartial(i, to_exprtk(e)) for i, e in sorted(gradient.by_species.items())]
+        for ei in by_label.get(s.owner, ()):
+            add(like, of_text.get(like.residual_expr, -1), ei, s.where == "event trigger")
+    return tuple(found.values())
+
+
+def _gates(
+    trigger: Node, surface: HeldEventRead, slots: set[int], jumps, names: _Names, reads: _SlotReads
+) -> list[str] | None:
+    """While the state rests on ``surface``, whether ``trigger`` holds on a side of it changes only
+    where one of these changes sign: the residuals of its other comparisons, and the slots it reads
+    for one. ``None`` where that is not known. ``slots`` are the surface's own."""
+    out: list[str] = []
+    todo, seen = [trigger], set()
+    while todo:
+        node = todo.pop()
+        if isinstance(node, Compare):
+            gate = _gate(node, surface, slots, names, reads)
+            if gate is None:
+                return None
+            out.extend(gate)
+        elif isinstance(node, Sym) or (isinstance(node, Call) and not node.args):
+            body = names.body(node.name)
+            if node.name in reads.index:
+                k = reads.index[node.name]
+                if k not in slots and k not in jumps:
+                    return None
+                out.extend([] if k in slots else [node.name])
+            elif body is not None:
+                if node.name not in seen:
+                    todo.append(body)
+                seen.add(node.name)
+            elif names.external(node.name):
+                return None
+        elif isinstance(node, (Num, Neg, Arith, Logic, Func, If)):
+            todo.extend(node.children)
+        else:
+            return None
+    return out
+
+
+def _gate(
+    node: Compare, surface: HeldEventRead, slots: set[int], names: _Names, reads: _SlotReads
+) -> list[str] | None:
+    """What ``_gates`` has of the comparison ``node``."""
+    text = to_exprtk(_canonical_zero(_sub(node.left, node.right))[0])
+    if text == surface.residual_expr:
+        return []
+    read = names.followed(node)
+    if any(name.startswith(_RATE_OF_PREFIX) for name in read):
+        return None
+    inside = [node.left, node.right, *(b for b in map(names.body, read) if b is not None)]
+    if not reads.in_residual(node) & slots and not any(
+        isinstance(n, Compare) for tree in inside for n in walk_once(tree)
+    ):
+        return [text]
+    # It reads a switch that the two sides may have otherwise.
+    if surface.gt_expr != "0" or len(surface.gx) != 1 or names.reads_time(node):
+        return None
+    of = surface.gx[0].species
+    alone = reads.in_residual(node) <= slots and all(
+        names.species.get(name) == of or [i for i, _ in names.observables.get(name, ())] == [of]
+        for name in read
+        if names.external(name)
+    )
+    return [] if alone else None
 
 
 def _held_comparison(node: Compare, of: HeldEventRoot) -> HeldComparison:

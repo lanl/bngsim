@@ -70,6 +70,9 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // one of them, narrowed down between there and the time before to two doubles side by side.
     // Before the run begins, and not with single steps.
     void watch(std::function<bool(double, const double *)> starts);
+    // From now on `look` gets the end of each step that the run goes on from, where it screens for
+    // crossings and there was none.
+    void show_steps(std::function<void(double, const double *)> look) { look_ = std::move(look); }
     void restart(double t, const double *x, const double *s) override;
     bool flows_ahead(std::vector<double> &f) override;
     bool goes_on_over(const std::vector<double> &before) override;
@@ -335,6 +338,7 @@ class CvodeSimulator::Impl::CvodesIntegrator final : public Integrator {
     // to take them there.
     std::vector<double> g_ahead_;
     bool single_steps_ = false;
+    std::function<void(double, const double *)> look_;
 
     // The watch, how far the run has been asked, and the row and the next stop that advance()
     // was given.

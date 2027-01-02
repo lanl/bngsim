@@ -13,6 +13,7 @@
 
 #include "bngsim/held.hpp"
 #include "crossing_record.hpp"
+#include "held_flags.hpp"
 #include "integrator.hpp"
 
 #include <cmath>
@@ -264,15 +265,8 @@ class ColumnsHost {
     // Whether what an event writes can move the trigger of one.
     virtual bool events_move_triggers() = 0;
 
-    // The flags of an event that writes nothing else (`species` is -1 for any other): it waits for
-    // `species` to cross a level that does not move, and each species it writes gets a constant,
-    // from events of that kind alone, the events `writers` lists for it. Nothing reads them but
-    // reactions whose rates read no species but that one and its flags, and not the time. With
-    // `species` on the level, such a rate is the same for the rest of the run.
-    struct Flags {
-        int species = -1;
-        std::vector<std::vector<int>> writers;
-    };
+    // The flags that an event sets, which writes nothing else (find_flags).
+    using Flags = held::Flags;
     virtual const Flags &flags_of(int event) = 0;
 
     // Evaluates `event_idx`'s priority at `(t, x)` on the currently held

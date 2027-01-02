@@ -138,6 +138,7 @@ std::vector<int> Firing::read_triggers() {
                       ? read_at_its_stop(ei, *stop)
                       : read(ei, triggers_.holds(ei), hit_of_[static_cast<std::size_t>(ei)] != 0);
         const bool rises = now && !triggers_.holds(ei);
+        refuse_a_turn_by_rounding(ei, triggers_.holds(ei), now);
         if (rises && stop != nullptr && stop->touch)
             triggers_.take_touch(ei, t_);
         if (rises && !run_.repeats.asleep(ei)) {
@@ -149,9 +150,21 @@ std::vector<int> Firing::read_triggers() {
             run_.unsettled[static_cast<std::size_t>(ei)] = 1;
         triggers_.set(ei, now, t_);
     }
+    run_.resting.have_read(t_, x_);
     if (any_lapsed)
         run_.pending.drop_lapsed(m_, triggers_);
     return risers;
+}
+
+void Firing::refuse_a_turn_by_rounding(int ei, bool was, bool now) {
+    if (!run_.resting.any() || triggers_.scheduled(ei) || run_.repeats.asleep(ei))
+        return;
+    const bool waits = !m_.event(ei).persistent &&
+                       (run_.pending.has(ei) ||
+                        std::any_of(queue_.begin(), queue_.end(), [&](const Execution &one) {
+                            return !one.done && one.event_idx == ei;
+                        }));
+    run_.resting.refuse_a_turn(ei, was, now, waits, t_, x_);
 }
 
 void Firing::refuse_an_equality_no_double_meets(int ei) const {
@@ -243,7 +256,22 @@ Execution Firing::execution(int ei, std::optional<std::size_t> armed_by, bool is
     if (run_.jumps.any_follow() && m_.resizes(ei) && ev.use_values_from_trigger_time)
         for (const auto &assigned : ev.assignments)
             one.bases.push_back(x_[assigned.first]);
+    if (run_.resting.any()) {
+        run_.resting.refuse_delay(ei, t_, x_);
+        if (ev.use_values_from_trigger_time)
+            refuse_values_by_rounding(one);
+    }
     return one;
+}
+
+void Firing::refuse_values_by_rounding(const Execution &one) {
+    const Event &ev = m_.event(one.event_idx);
+    std::vector<std::size_t> which;
+    for (std::size_t a = 0; a < ev.assignments.size(); ++a)
+        if (!is_resize_rescale(ev, a) &&
+            !(a < ev.assignment_ode_only.size() && ev.assignment_ode_only[a]))
+            which.push_back(a);
+    run_.resting.refuse_values(one.event_idx, which, t_, x_);
 }
 
 void Firing::queue_the_risers(const std::vector<int> &risers) {
@@ -457,11 +485,15 @@ std::vector<std::size_t> Firing::next_in_order(bool a_jump_is_left) {
     std::vector<char> waits;
     if (a_jump_is_left && run_.jumps.any_follow())
         waits = run_.jumps.waiting(m_, queue_);
+    std::vector<std::size_t> candidates;
+    for (std::size_t k = 0; k < queue_.size(); ++k)
+        if (!(queue_[k].done || (a_jump_is_left && !m_.resizes(queue_[k].event_idx)) ||
+              (!waits.empty() && waits[k] != 0)))
+            candidates.push_back(k);
+    if (run_.resting.any() && candidates.size() > 1)
+        refuse_an_order_by_rounding(candidates);
     std::vector<std::size_t> equals;
-    for (std::size_t k = 0; k < queue_.size(); ++k) {
-        if (queue_[k].done || (a_jump_is_left && !m_.resizes(queue_[k].event_idx)) ||
-            (!waits.empty() && waits[k] != 0))
-            continue;
+    for (const std::size_t k : candidates) {
         const double p = priority_of(queue_[k]);
         if (equals.empty() || p > priority_) {
             priority_ = p;
@@ -471,6 +503,28 @@ std::vector<std::size_t> Firing::next_in_order(bool a_jump_is_left) {
         }
     }
     return equals;
+}
+
+void Firing::refuse_an_order_by_rounding(const std::vector<std::size_t> &candidates) {
+    const auto first = [&] {
+        std::vector<std::size_t> equals;
+        double highest = 0.0;
+        for (const std::size_t k : candidates) {
+            const Event &ev = m_.event(queue_[k].event_idx);
+            const double p = ev.priority_expr_idx >= 0 ? m_.eval.evaluate(ev.priority_expr_idx)
+                                                       : static_cast<double>(ev.priority);
+            if (equals.empty() || p > highest) {
+                highest = p;
+                equals.clear();
+            }
+            if (p == highest)
+                equals.push_back(k);
+        }
+        return equals;
+    };
+    for (const std::size_t k : candidates)
+        if (m_.event(queue_[k].event_idx).priority_expr_idx >= 0)
+            run_.resting.refuse_order(first, queue_[k].event_idx, t_, x_);
 }
 
 // One of the `equals`, at random. The executions that have waited out a delay count as one, the
@@ -501,6 +555,8 @@ bool Firing::lapsed(const Execution &one) {
     const int ei = one.event_idx;
     if (!one.from_delay || m_.event(ei).persistent)
         return false;
+    if (run_.resting.any() && !triggers_.scheduled(ei))
+        run_.resting.refuse_lapse(ei, t_, x_);
     const bool holds =
         triggers_.scheduled(ei)
             ? triggers_.read_scheduled(ei, t_, x_, holds_[static_cast<std::size_t>(ei)])
@@ -554,6 +610,8 @@ std::vector<double> Firing::values_of(const Execution &one) {
 void Firing::execute(const Execution &one) {
     const int ei = one.event_idx;
     writer_hair_past_ = one.hair_past;
+    if (run_.resting.any() && one.values.empty())
+        refuse_values_by_rounding(one);
     std::vector<double> x_before;
     std::vector<double> b_before;
     const std::vector<double> turned = where_it_turned(one);
@@ -574,6 +632,7 @@ void Firing::execute(const Execution &one) {
     triggers_.note_those_held(t_);
     triggers_.note_those_off_their_value(ei, t_, holds_);
     note_writes(one, values);
+    run_.resting.will_write(t_, x_);
     write_values(m_, ei, values, t_, x_, at_.on_after_fire);
     wrote_ = true;
     at_.fired.push_back(ei);
@@ -654,6 +713,7 @@ void Firing::record(const Execution &one, const std::vector<double> &values, std
 void Firing::read_again_after(const Execution &one) {
     const int fired = one.event_idx;
     residuals_.forget_flows();
+    run_.resting.wrote(written_, t_, x_);
     for (int ei = 0; ei < m_.n_events; ++ei) {
         const auto ui = static_cast<std::size_t>(ei);
         if (triggers_.read_later_than(ei, t_))
@@ -664,6 +724,8 @@ void Firing::read_again_after(const Execution &one) {
         const bool was = holds_[ui];
         const bool now = reads_after(ei, one);
         const bool rescaled_by_it = m_.resizes(ei) && run_.jumps.follows(fired, ei);
+        if (!rescaled_by_it)
+            refuse_a_turn_by_rounding(ei, was, now);
         if (now && !was && !run_.repeats.asleep(ei) && !rescaled_by_it)
             arm(ei, m_.resizes(fired) && !m_.resizes(ei));
         else if (!now && was)
@@ -678,6 +740,7 @@ void Firing::read_again_after(const Execution &one) {
         if (written || now != was)
             run_.unsettled[ui] = 1;
     }
+    run_.resting.have_read(t_, x_);
 }
 
 // Trigger `ei` after `one`.

@@ -910,7 +910,8 @@ set at `x1 > x1_bar` multiplies `(x1 - x1_bar)`, and x1 comes to rest at
 x1_bar. What the flag is then follows the plain run, whose value for it is up
 to the solver as well. Where an event gives a dose, resets a timer or counts,
 the result depends on when the state crossed, or on whether it did, and the
-column is refused.
+column is refused. Most such runs do not get that far, with columns or without: the
+[run itself is refused](#an-event-that-reads-such-a-surface).
 
 **A guard on what dies out (D8).** `HeldRoot::fades` marks a surface that is a sum of
 species, `N > 0`, where every rate that reads it goes to 0 with N. `Host::lift_surfaces`
@@ -1557,6 +1558,77 @@ rtol 1e-6 and -1.99 at 1e-12, and from X(0) = 0 between -2.00 and -1.87. The pre
 returns 0. Where the threshold is written as the resting state (`X - a/b`), a column moves
 both together and has one value, and that is the one returned (#2059).
 
+### An event that reads such a surface
+
+Where a rate jumps on the surface that the state rests on, the run is refused
+(`RestOnSurface`). An event can read a switch that no rate does: in a function that is
+otherwise only an output, or in its own text, as `at (time > 30): W = W + 100*seen` does
+with `seen := piecewise(1, A < 2, 0)` and `A' = 2 - A`. Which side of 2 the run has A on
+is rounding, and so was W. `RestingReads` (`src/held_resting_reads.cpp`) refuses it by
+name (G9).
+
+The plan lists the surfaces of the jumps that events read, and which events read each
+(`HeldPlan::event_reads`). Where an event is about to act, it is read twice more, with the
+state a few roundings to each side of the surface and each switch as its condition has it
+there. The run is refused where the two differ: in whether the trigger turns, in what is
+assigned or in the delay by more than the tolerance, in which event goes first, or in
+whether a trigger still holds as its delay ends. An event that reads several such surfaces
+is read with their sides combined, for with A and B both below 2, one side of one of them
+changes nothing in `A < 2 || B < 2`. An event that would change nothing is let be, such as
+the clamp `at (V < 0): V = 0` on a V that has died out, and so is one that only sets a flag
+that no rate heeds where the state rests (`find_flags`, which [the columns](#the-columns)
+ask too).
+
+The state is at rest on a surface where
+
+- it is within the band of G9's test of rest, 4√N tolerances, and has come there from off it
+  (`Surface::arrived`). Where the start or an event put it onto the surface, the model has it
+  there, and a V that starts at 0 and only grows is above 0 however small it is;
+- no slide holds it there;
+- its flow does not take it past the surface (`at_rest`). That is read again with the state a
+  band further on, where it has to go the same way still, and one that goes back to the side it
+  came from was never past the surface but by rounding. Of a state that stands still, a flow
+  that dies away towards the surface has left it at rest, and one that stops there, as
+  `A' = if(A < cap, 1, 0)` does, has taken it onto its cap. In `A' = 1e10*(B - A)` A is where
+  B has it and its own flow is mostly the solver's error, so there it is the flow about a step
+  later that counts (`is_carried_over`).
+
+A trigger can turn on one side alone where the run does not stop: in `at (B > 50 && A < 2)`,
+with A above 2 in the run, the trigger is false however B moves, and there is no root to find.
+So the triggers are also looked at at the end of each step of CVODES that the run goes on from,
+and at each row (`RestingReads::look`). What they read there is compared with what they read
+when last asked, on the same side, with the slots the run had then (`slots_last_`): at a
+crossing it has them on the far side by the time the events hear of it.
+
+A model can have a clamp on every species, `at (V < 0): V = 0`, and most of them die out, so
+the sides are not read at each step. While the state rests on a surface, what a trigger is on a
+side of it changes only with the trigger's other comparisons, its *gates*
+(`HeldEventRead::gates`, which `_gates` in `_held_roots.py` finds). The sides are read as the
+state comes near, and again only where the residual of a gate has changed sign. Where the plan
+cannot tell the gates, they are read each time (`is_read_again`). And where a residual is a sum
+of species with constant factors, how near the state is can be told without the model
+(`measure`).
+
+A trigger that the run has fall where one side of the surface would not have it is noted
+(`fell_`), and if it rises again as the state leaves, the run is refused there. A run that goes
+on from the last one of its `Simulator` takes over what that one knew.
+
+Between two instants, what the model holds is not all of one state: the root functions bring only
+what they read themselves up to date. So these reads put the model back as they found it
+(`AsFound`), and a run that is not refused is the same to the bit as one that never asked.
+
+Some runs still take the side that rounding left, with nothing said:
+
+- what feeds the state has died out, as in `A' = B`, `B' = -B`, where an event sets A back to 0
+  late in the run. A's flow is then the solver's error in B, which has a sign of its own;
+- an event sets the state onto the threshold, and from there it follows another that is at rest;
+- a push far smaller than the tolerance takes the state off the surface, and rounding says
+  which way it went;
+- the comparison has a `floor`, `ceil` or `round` in it, or its partials are not known.
+
+And some are refused that have one answer: `at (time > 50 && X > 0)` with an X that has died
+out is above 0 for ever in the model, and in the run is as often below.
+
 ## A state at rest on the corner of `hypot`
 
 `hypot(u, v)` has a corner where u and v are both 0, and no switch there: the engine has
@@ -1838,6 +1910,8 @@ The plan is worked out in Python, and the run is C++:
 | `src/held_columns.hpp`, `held_columns.cpp` | what a run with sensitivity columns adds: reading them, their frames, and the watch on a start they cannot leave |
 | `src/held_roots.hpp`, `held_roots.cpp` | the compiled root functions, and the checks made on a surface |
 | `src/held_events.hpp` | the event runtime: triggers, delays, priorities and firing |
+| `src/held_resting_reads.hpp`, `held_resting_reads.cpp` | the switches that events read with the state at rest on them, and the refusal where rounding would decide |
+| `src/held_flags.hpp`, `held_flags.cpp` | which events only set flags that no rate heeds where the state rests |
 | `src/held_host.hpp`, `held_host.cpp` | the model behind `held::run`'s questions, and how a row is recorded |
 | `src/held_columns_host.hpp`, `held_columns_host.cpp` | the questions only a run with sensitivity columns is asked |
 | `src/held_hypot_corner.hpp`, `held_hypot_corner.cpp` | which columns take a state that rests on the corner of `hypot` off it; the steady-state solver asks too |
@@ -1885,6 +1959,8 @@ tests under `ctest`.
 the time to closed forms (#2057).
 `python/tests/test_held_events_fire_once_a_crossing.py` holds the events to one fire a
 crossing, however slow it is and wherever a run is cut.
+`python/tests/test_held_event_reads_at_rest.py` holds the refusal of an event that reads a
+switch with the state at rest on it, and the runs that must go on beside it.
 `python/tests/test_held_steady_state.py` holds the steady states, and the refusals, to
 rests worked out by hand (#2058).
 `parity_checks/held_engine/corpus.py` runs every model of the corpora on both

@@ -272,6 +272,34 @@ not refused: the two runs together cross it, and the column has its value. A
 carried run that starts elsewhere than the run before it ended is refused as
 a first run is.
 
+### An event that reads a threshold the state rests on
+
+A state can settle on a value that a condition compares it with. With
+`A' = k*(2 - A)`, A never passes 2, but a run is soon within its tolerance of it,
+and from then on rounding decides whether `A < 2` holds. An event that reads the
+condition then, in its trigger, an assignment, its delay or its priority, would
+do what rounding says. BNGsim refuses such a run with a `SimulationError` that
+names the event, the condition and what would differ. Move the threshold off the
+value the state settles on, or have the event read something else. A condition
+that no event and no rate law reads refuses nothing.
+
+A state that decays to 0 is one of these: `at (time > 50 && X > 0)` is refused
+once X is within its tolerance of 0, although in the model X never gets there.
+Compare X with a value that matters, such as `X > 1e-3`.
+
+A few cases are not refused, and the result can then depend on rounding. All of
+them need the state to be on the threshold to within the tolerance:
+
+- What drives the state has died out. With `A' = B` and B long decayed, an A that
+  an event sets back to 0 moves by the solver's error in B alone.
+- An event sets the state onto the threshold, and from there it follows another
+  state that has settled.
+- Something pushes the state off the threshold by far less than the tolerance.
+- The condition has a step in it, such as `floor(A) < 2`.
+
+Where a result turns on such a case, it changes with the tolerance: run again at
+a tighter one to check.
+
 ### An event beside a rate-law switch
 
 An event may share a threshold with a rate law, such as `at (A < thr)` beside

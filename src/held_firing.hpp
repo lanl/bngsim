@@ -8,6 +8,7 @@
 #include "held_execution.hpp"
 #include "held_pending_events.hpp"
 #include "held_repeat_guard.hpp"
+#include "held_resting_reads.hpp"
 #include "held_size_jumps.hpp"
 #include "held_strict_twins.hpp"
 #include "held_triggers.hpp"
@@ -33,7 +34,7 @@ struct EventRun {
           triggers(model, plan, solver, t_start, columns), roots(plan, model.n_events),
           sides(model), unsettled(static_cast<std::size_t>(model.n_events), 1), jumps(model),
           repeats(model, solver, tol, t_start, t_end), with_columns(columns), draws(seed),
-          draw_binding(model.model, draws) {
+          draw_binding(model.model, draws), resting(model, solver, plan, tolerances, draws, t_end) {
         for (int ei = 0; ei < model.n_events; ++ei)
             for (const int sp : triggers.reads_of_its_own(ei))
                 repeats.watch(sp);
@@ -62,6 +63,7 @@ struct EventRun {
     // after it, so it is bound to a stream that exists and let go before the stream is.
     std::mt19937_64 draws;
     EventRngBinding draw_binding;
+    RestingReads resting;
 };
 
 // What the run asks of its events at an instant (Host::fire_events).
@@ -92,6 +94,9 @@ class Firing {
     bool read_at_its_stop(int ei, const HeldEventStop &stop);
     [[noreturn]] void refuse_an_equality_no_double_meets(int ei) const;
     bool read(int ei, bool held, bool hit);
+    // Refuses the run where event `ei`, whose trigger held `was` and reads `now`, turns so by the
+    // side of a surface that rounding has the state on (RestingReads).
+    void refuse_a_turn_by_rounding(int ei, bool was, bool now);
 
     // ── The queue ───────────────────────────────────────────────────────────
     std::optional<std::size_t> last_record() const;
@@ -122,6 +127,9 @@ class Firing {
     bool turns_itself_off_at(std::vector<double> x, const Execution &one);
     double priority_of(const Execution &one);
     std::vector<std::size_t> next_in_order(bool a_jump_is_left);
+    // The same where that side sets which of the `candidates` goes first, or what `one` assigns.
+    void refuse_an_order_by_rounding(const std::vector<std::size_t> &candidates);
+    void refuse_values_by_rounding(const Execution &one);
     std::size_t draw(std::vector<std::size_t> equals);
     bool lapsed(const Execution &one);
     void postpone(const Execution &one);

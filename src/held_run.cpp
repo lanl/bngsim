@@ -79,6 +79,8 @@ CvodeSimulator::Impl::HeldRunParts::HeldRunParts(
                                                        last_instant_a_column_moves(plan));
     integ_.emplace(impl, solver, budget, t_start, t_out.back(), roots, &branches_,
                    std::move(cvodes_columns));
+    if (events != nullptr && events->looks())
+        integ_->show_steps([this](double t, const double *x) { host_->look(t, x); });
     put_roots_in_cvodes();
 }
 

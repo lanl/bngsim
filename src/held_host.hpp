@@ -174,7 +174,16 @@ class CvodeSimulator::Impl::HeldHost final : public held::Host {
                     const std::vector<RootHit> &hits) override;
     // Has a state at rest on a surface go on, on the branch it is on: a solve for a steady state
     // looks for one (issue #2058).
-    void take_rest() { takes_rest_ = true; }
+    void take_rest() {
+        takes_rest_ = true;
+        if (events_ != nullptr)
+            events_->take_rest();
+    }
+    // CVODES has taken a step to (t, x), with no crossing on it.
+    void look(double t, const double *x) {
+        restore_nominal();
+        events_->look(t, x);
+    }
     bool same_surface(double t, const double *x, int r, int other, int &way) override;
     bool stays_at_0(int i) const override {
         return nonneg_clamp_mask_of(model_)[static_cast<std::size_t>(i)] != 0;

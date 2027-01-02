@@ -987,6 +987,8 @@ AdvanceResult CvodeSimulator::Impl::CvodesIntegrator::step_to_rooted() {
             t_now_ = time_of(step.end);
             u_now_ = step.end;
             return AdvanceResult{AdvanceOutcome::Step, {}, 0.0};
+        } else if (look_) {
+            look_(time_of(step.end), x_internal_.data());
         }
     }
 }

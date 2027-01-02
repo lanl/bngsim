@@ -885,6 +885,7 @@ set(BNGSIM_SOURCES
     src/held_engine.cpp
     src/held_start.cpp
     src/held_first_flows.cpp
+    src/held_flags.cpp
     src/held_batch.cpp
     src/held_clock.cpp
     src/held_clock_search.cpp
@@ -923,6 +924,7 @@ set(BNGSIM_SOURCES
     src/held_strict_twins.cpp
     src/held_crossing_sides.cpp
     src/held_repeat_guard.cpp
+    src/held_resting_reads.cpp
     src/held_pending_events.cpp
     src/held_triggers.cpp
     src/held_event_start.cpp
