@@ -451,6 +451,29 @@ def test_capability_flags_are_normalized_out_of_the_stub() -> None:
     )
 
 
+def test_a_build_flag_is_normalized_whatever_it_is_called() -> None:
+    """A flag that is not named ``HAS_*`` describes one build just the same.
+
+    The pattern asked for the prefix, and ``COUNTS_ROUNDOFF_STEPS`` (issue #1929)
+    does not have it. The flag was committed as ``...`` and every rebuild wrote
+    ``True`` over that, or ``False`` in a build without CVODES' private headers.
+    An indented value belongs to a class, where it is a default, and stays.
+    """
+    mod = _rebuild_editable()
+    generated = (
+        "class SolverOptions:\n"
+        "    some_default: bool = True\n"
+        "COUNTS_ROUNDOFF_STEPS: bool = True\n"
+        "uses_newthing: bool = False\n"
+    )
+    assert mod._normalize_stub_build_stamps(generated) == (
+        "class SolverOptions:\n"
+        "    some_default: bool = True\n"
+        "COUNTS_ROUNDOFF_STEPS: bool = ...\n"
+        "uses_newthing: bool = ...\n"
+    )
+
+
 def test_the_committed_stub_carries_no_capability_values() -> None:
     stub = REPO_ROOT / "python" / "bngsim" / "_bngsim_core.pyi"
     if not stub.is_file():
@@ -458,7 +481,7 @@ def test_the_committed_stub_carries_no_capability_values() -> None:
     valued = [
         line
         for line in stub.read_text().splitlines()
-        if re.match(r"^HAS_[A-Z0-9_]*: bool = (?:True|False)$", line)
+        if re.match(r"^\w+: bool = (?:True|False)$", line)
     ]
     assert not valued, (
         f"the committed stub records one build's capability flags ({valued}). They "

@@ -1030,16 +1030,17 @@ _STUB_STAMP_RE = re.compile(
     rf"^((?:{'|'.join(_STUB_PER_BUILD_STAMPS)}): str = )'[^']*'", re.MULTILINE
 )
 
-#: The module's ``HAS_*`` capability flags are per-build facts by the same
-#: argument, and the ones GH #459 watched flip: they record which features that
-#: particular configure compiled in, so a developer who builds with
-#: ``-DBNGSIM_ENABLE_MIR=ON`` regenerates the stub with ``HAS_MIR: bool = True``
+#: The module's capability flags (``HAS_KLU``, ``HAS_MIR``, ...) are per-build
+#: facts by the same argument, and the ones GH #459 watched flip: they record
+#: which features that particular configure compiled in, so a developer who builds
+#: with ``-DBNGSIM_ENABLE_MIR=ON`` regenerates the stub with ``HAS_MIR: bool = True``
 #: and is left holding a tracked file no other build agrees with. Keep the
 #: declaration — mypy checks the *type*, and nothing reads a stub's value — and
-#: drop the value, which is the ``= ...`` every hand-written stub uses. Matched
-#: by prefix rather than listed, so a flag added to the bindings is covered the
-#: day it appears.
-_STUB_CAPABILITY_RE = re.compile(r"^(HAS_[A-Z0-9_]*: bool = )(?:True|False)$", re.MULTILINE)
+#: drop the value, which is the ``= ...`` every hand-written stub uses. Every
+#: true/false value of the module itself is such a flag, so they are matched by
+#: that and not by name: the pattern used to ask for ``HAS_``, and missed
+#: ``COUNTS_ROUNDOFF_STEPS``. A class's own values are indented, and stay.
+_STUB_CAPABILITY_RE = re.compile(r"^(\w+: bool = )(?:True|False)$", re.MULTILINE)
 
 
 def _normalize_stub_build_stamps(stub_text: str) -> str:
@@ -1087,7 +1088,7 @@ def _regenerate_stub(
 
     The generated values that describe the build rather than the API — the
     ``__build_commit__``/``__pybind11_version__``/``__version__`` stamps and the
-    ``HAS_*`` capability flags — are normalized away before the stub lands; see
+    capability flags — are normalized away before the stub lands; see
     :func:`_normalize_stub_build_stamps`. So is the module's own prefix on a name it
     declares; see :func:`_strip_stub_self_prefix`.
     """
