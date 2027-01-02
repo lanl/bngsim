@@ -66,7 +66,7 @@ beyond SciPy and NumPy.
 
 > **Status: alpha (0.x).** BNGsim is checked every night against BioNetGen,
 > libRoadRunner, AMICI and the SBML test suite, but it is early software, and
-> bugs that give a wrong answer without an error are still open. They carry the
+> bugs that give a wrong answer without an error may exist. Such issues, if known, carry the
 > [`correctness concern`](https://github.com/lanl/bngsim/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22correctness%20concern%22)
 > label. Before you rely on a result for a new model, check it against a second
 > engine or a tighter tolerance, and please report what you find.
