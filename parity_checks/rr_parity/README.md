@@ -105,13 +105,16 @@ An entry holds every RoadRunner result the screen used for that model:
 - whether RoadRunner's gillespie reaches a NaN or infinite rate, or the error
   it raised, when bngsim refused such a propensity.
 
-The replay re-runs bngsim and walks the same ladders, so it reaches the same
-verdicts unless bngsim's own behaviour changed. In that case it may need a
-gillespie result the record does not hold, a rung the recorded run never
-reached, and the row is `archive_unreplayable`. Which rungs a ladder walks
-depends on how fast bngsim finishes them, so a faster or slower machine can
-turn a recorded `partial` or `extended` row into `archive_unreplayable` too;
-read that as a reason to re-record, not as a regression. A fail whose
+The replay re-runs bngsim over the horizons the record holds, whatever they are,
+so it reaches the same verdicts on a fast machine and a slow one unless bngsim's
+own behaviour changed (issue #1603). It gives no replicate a wall cap; only the
+per-model `--timeout` bounds it, and a model that runs past that is `too_slow`.
+So a replay of a `partial` row does not try the full horizon, and a bngsim error
+past the recorded one shows on a live run only. Two rows can still need a
+gillespie result the record does not hold, and are `archive_unreplayable`: a
+model whose NaN or infinite propensity bngsim refused when it was recorded, and
+now runs; and an `extended` one whose ensembles no longer agree over the longest
+horizon recorded. A fail whose
 RoadRunner ODE the record does not hold stays a red `fail` ("unattributed"),
 and a NaN refusal whose RoadRunner rates it does not hold stays a red `error`,
 so a regression is never hidden. The z-gate knobs
@@ -186,9 +189,10 @@ trajectories or z-scores; it adds a small per-model wall overhead that can nudge
 borderline model across the timeout cap (non-scoring churn, never a regression).
 
 **Timeout adjudication — every model gets the best verdict it can.** A raw
-"too slow" conflates three very different things, so the worker bounds each
-replicate (`REP_WALL_CAP`, the per-replicate wall budget ≈ 40 s / (N×2 engines))
-and resolves each model to the strongest verdict possible:
+"too slow" conflates three very different things, so on a live run the worker bounds
+each replicate (`REP_WALL_CAP`, the per-replicate wall budget ≈ 40 s / (N×2 engines))
+and resolves each model to the strongest verdict possible. (A replay takes the
+horizon the recorded run settled on.)
 
 - **Full verdict** — every replicate finishes the full horizon within the cap →
   the normal PASS / DIFF (with ODE attribution) — green / yellow / red.
