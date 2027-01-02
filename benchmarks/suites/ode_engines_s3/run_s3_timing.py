@@ -18,8 +18,10 @@ Metric (agreed with Bill 2026-07-15):
 ``build_sec`` means the one-time cost each engine pays before it can integrate:
   * run_network — 0 (every call is a fresh CVODE process; the read+setup lands in
                   ``integrate_cold_sec`` and again in each warm call).
-  * BNGsim      — ``from_net`` C++ load (the lazy analytic-Jacobian derivation and
-                  RHS codegen fold into the first ``sim.run`` = ``integrate_cold_sec``).
+  * BNGsim      — ``from_net`` C++ load + ``Simulator(...)``, which derives the
+                  analytic Jacobian and compiles the RHS. Reports made before
+                  issue #1812 was fixed hold the load alone; their
+                  ``build_breakdown`` has no ``simulator_sec``.
   * RoadRunner  — ``RoadRunner(sbml)`` construction (libSBML parse + LLVM JIT).
   * AMICI       — the C++ codegen + compile + extension load (the ~15-30 s floor);
                   the SAME compiled model serves BOTH the KLU and dense rows, so
@@ -189,11 +191,11 @@ def eng_bngsim(net_path, hz):
     if not np.isfinite(v).all():
         return _err("bngsim produced a non-finite trajectory")
     n = int(v.shape[1])
-    # from_net C++ load is the build; the lazy Jacobian derivation + RHS codegen
-    # happen INSIDE the first sim.run, so they are already inside integrate_cold_sec
-    # (reported in build_breakdown for transparency, NOT added to build_sec).
-    build = float(tm.get("load_sec") or 0.0)
-    bd = {k: tm.get(k) for k in ("load_sec", "jac_derive_sec", "codegen_sec")}
+    # The build is the from_net C++ load plus Simulator(), where the Jacobian is
+    # derived and the RHS compiled. jac_derive_sec and codegen_sec are parts of
+    # simulator_sec, reported in build_breakdown and NOT added again (issue #1812).
+    build = tm["load_sec"] + tm["simulator_sec"]
+    bd = {k: tm[k] for k in ("load_sec", "simulator_sec", "jac_derive_sec", "codegen_sec")}
     cfg = tm.get("config", {})
     return _norm(build, bd, cfg.get("cached"), tm, cfg, n)
 
@@ -466,7 +468,8 @@ def run_in_child(fn, timeout):
 def ensure_sbml(net_path, bngl_path, san, gate, hz):
     """Export the .net to an OMEX archive (SBML + SED-ML) and extract model.xml.
     Cached: returns the extracted SBML path + export seconds. Runs in the caller's
-    process (bngsim); wrap the call in run_in_child at the call site for a timeout."""
+    process (bngsim); wrap the call in run_in_child at the call site for a timeout.
+    The gate solves the model with bngsim, in a codegen cache of its own."""
     from bngsim.convert import net_to_omex, read_omex
 
     OMEX_DIR.mkdir(parents=True, exist_ok=True)
@@ -482,7 +485,8 @@ def ensure_sbml(net_path, bngl_path, san, gate, hz):
             "cached": True,
         }
     t0 = time.perf_counter()
-    rep = net_to_omex(str(net_path), str(omex_path), bngl=str(bngl_path), gate=gate)
+    with bc.private_codegen_cache():
+        rep = net_to_omex(str(net_path), str(omex_path), bngl=str(bngl_path), gate=gate)
     export_sec = time.perf_counter() - t0
     ex = SBML_DIR / san
     arch = read_omex(str(omex_path), extract_dir=str(ex))
@@ -825,6 +829,7 @@ def _write(results, args, want_engines):
             "engines_present": engines_present,
             "metric": {
                 "cold": "build_sec + integrate_cold_sec (= cold_total_sec)",
+                "bngsim_build": "load_sec + simulator_sec (load_sec alone before issue #1812)",
                 "warm": "integrate_warm_median_sec (= warm_sec)",
                 "warm_reps": {"max": rc.WARM_REPS, "budget_sec": rc.WARM_BUDGET_SEC},
             },

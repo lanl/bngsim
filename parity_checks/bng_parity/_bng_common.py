@@ -50,12 +50,13 @@ from __future__ import annotations
 
 import contextlib
 import keyword
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -619,6 +620,32 @@ def read_dat(path: str | Path) -> tuple[np.ndarray, np.ndarray, list[str]]:
 # --------------------------------------------------------------------------- #
 # BNGsim adapter — in-process .net ODE with phase timing + cold/warm split.
 # --------------------------------------------------------------------------- #
+@contextlib.contextmanager
+def private_codegen_cache() -> Iterator[Path]:
+    """Point bngsim's codegen cache at an empty directory, removed at the end.
+
+    For a step that solves a model with bngsim before bngsim is timed on it, such
+    as the S3/S4 converters' validation gates. In the shared cache such a step
+    leaves the compiled model for the timed row to load, and the row reports a
+    cold cost without the compile (issue #1812). Use it in a process that does not
+    go on to time bngsim: a process also keeps the code it has loaded.
+    """
+    from bngsim import _codegen
+
+    var = "BNGSIM_CODEGEN_CACHE_DIR"
+    was_dir, was_env = _codegen.CACHE_DIR, os.environ.get(var)
+    with tempfile.TemporaryDirectory(prefix="bngsim-gate-cache-") as tmp:
+        _codegen.CACHE_DIR, os.environ[var] = Path(tmp), tmp
+        try:
+            yield Path(tmp)
+        finally:
+            _codegen.CACHE_DIR = was_dir
+            if was_env is None:
+                del os.environ[var]
+            else:
+                os.environ[var] = was_env
+
+
 def bn_ode_net(
     net_path: str | Path,
     t_start: float,
@@ -656,8 +683,12 @@ def bn_ode_net(
     phases — ``load_sec`` (the ``from_net`` wall: C++ .net parse + interpret, the
     one phase a .net has no finer split for), ``jac_derive_sec``
     (``last_jacobian_sec``, analytical Functional Jacobian), ``codegen_sec``
-    (``last_codegen_sec``, RHS backend build) — plus the cold→warm integration
-    split (:func:`_integrate_stats`) and the resolved engine config. The one-time
+    (``last_codegen_sec``, RHS backend build) — plus ``simulator_sec``, the
+    cold→warm integration split (:func:`_integrate_stats`) and the resolved engine
+    config. ``simulator_sec`` is the wall of ``Simulator(...)``, where the Jacobian
+    is derived and the RHS compiled, so it contains what was spent there on
+    ``jac_derive_sec`` and ``codegen_sec``: add it or them to ``load_sec``, not
+    both (issue #1812). The one-time
     SymPy import is per-process warmup (measure_warmup), not charged here.
     """
     import bngsim
@@ -666,17 +697,20 @@ def bn_ode_net(
     model = bngsim.Model.from_net(str(net_path))
     load_sec = time.perf_counter() - t0
 
+    t0 = time.perf_counter()
     sim = bngsim.Simulator(
         model,
         method="ode",
         **({} if codegen is None else {"codegen": codegen}),
         **simulator_kwargs(switches),
     )
+    simulator_sec = time.perf_counter() - t0
 
-    # Cold solve (one-time CVODE setup + lazy Jacobian derivation + codegen +
-    # solve) feeds the parity verdict; then up to _warm_rep_count(cold) warm
-    # solves reuse the built model (reset() restores IC). warm-min = marginal
-    # per-integration cost; cold = first-solve cost of a fresh Simulator.
+    # Cold solve (one-time CVODE setup + solve; the Jacobian and the RHS were built
+    # in Simulator(), timed above) feeds the parity verdict; then up to
+    # _warm_rep_count(cold) warm solves reuse the built model (reset() restores IC).
+    # warm-min = marginal per-integration cost; cold = first-solve cost of a fresh
+    # Simulator.
     # BNG2.pl's run_network holds `-a atol` exactly for every species; bngsim reads
     # a float as a per-species ceiling (issue #1420), so parity holds it exactly too.
     atol = bngsim.ExactAtol(atol)
@@ -710,6 +744,7 @@ def bn_ode_net(
         "load_sec": round(load_sec, 6),
         "jac_derive_sec": round(float(sim.last_jacobian_sec), 6),
         "codegen_sec": round(float(sim.last_codegen_sec), 6),
+        "simulator_sec": round(simulator_sec, 6),
         **integ,
         "config": config,
         # The verdict run's solver work, for the nightly efficiency check (GH #702).

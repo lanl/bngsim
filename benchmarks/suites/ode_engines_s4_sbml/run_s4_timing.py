@@ -46,9 +46,11 @@ Ingestion per engine:
 the same meaning as in S3:
   * run_network — 0 (every call is a fresh CVODE process; read+setup lands in
                   ``integrate_cold_sec`` and again in each warm call).
-  * BNGsim      — ``from_sbml`` load (libSBML parse + network build; the lazy
-                  analytic-Jacobian derivation and RHS codegen fold into the first
-                  ``sim.run`` = ``integrate_cold_sec``).
+  * BNGsim      — ``from_sbml`` load (libSBML parse + network build) +
+                  ``Simulator(...)``, which derives the analytic Jacobian and
+                  compiles the RHS. Reports made before issue #1812 was fixed hold
+                  the load alone; their ``build_breakdown`` has no
+                  ``simulator_sec``.
   * RoadRunner  — ``RoadRunner(sbml)`` construction (libSBML parse + LLVM JIT).
   * AMICI       — C++ codegen + compile + extension load; the SAME compiled model
                   serves BOTH the KLU and dense rows (paid once — see the report note).
@@ -200,16 +202,19 @@ def _final_state_mre(a, b):
 # --------------------------------------------------------------------------- #
 def eng_bngsim(sbml_path, hz):
     """One BNGsim ODE run over the native SBML via ``Model.from_sbml``. Mirrors
-    ``bc.bn_ode_net`` exactly, only swapping the model constructor: ``from_sbml``
-    load is the build; the lazy Jacobian derivation + RHS codegen happen INSIDE the
-    first ``sim.run`` (already inside ``integrate_cold_sec``)."""
+    ``bc.bn_ode_net`` exactly, only swapping the model constructor. The build is the
+    ``from_sbml`` load plus ``Simulator()``, where the Jacobian is derived and the
+    RHS compiled; ``jac_derive_sec`` and ``codegen_sec`` are parts of the latter and
+    are NOT added again (issue #1812)."""
     import bngsim
 
     t0 = time.perf_counter()
     model = bngsim.Model.from_sbml(str(sbml_path))
     load_sec = time.perf_counter() - t0
 
+    t0 = time.perf_counter()
     sim = bngsim.Simulator(model, method="ode")
+    simulator_sec = time.perf_counter() - t0
 
     t1 = time.perf_counter()
     r = sim.run(
@@ -248,13 +253,14 @@ def eng_bngsim(sbml_path, hz):
     }
     bd = {
         "load_sec": round(load_sec, 6),
+        "simulator_sec": round(simulator_sec, 6),
         "jac_derive_sec": round(float(sim.last_jacobian_sec), 6),
         "codegen_sec": round(float(sim.last_codegen_sec), 6),
     }
     # final-time species vector (SBML/network order) for the run_network parity guard
     fs = [float(x) for x in np.asarray(v)[-1]]
     return _norm(
-        float(load_sec),
+        load_sec + simulator_sec,
         bd,
         config.get("cached"),
         integ,
@@ -679,15 +685,17 @@ def ensure_net(sbml_path, sedml_path, san, gate, hz):
         }
     t0 = time.perf_counter()
     try:
-        rep = sbml_to_net(
-            str(sbml_path),
-            str(net_out),
-            validate=gate,
-            strict=True,
-            sedml=str(sedml_path) if sedml_path else None,
-            t_span=(hz["t_start"], hz["t_end"]),
-            n_points=hz["n_points"],
-        )
+        # The full gate solves the SBML with bngsim, in a codegen cache of its own.
+        with bc.private_codegen_cache():
+            rep = sbml_to_net(
+                str(sbml_path),
+                str(net_out),
+                validate=gate,
+                strict=True,
+                sedml=str(sedml_path) if sedml_path else None,
+                t_span=(hz["t_start"], hz["t_end"]),
+                n_points=hz["n_points"],
+            )
     except ConversionError as e:
         with contextlib.suppress(Exception):
             net_out.unlink(missing_ok=True)
@@ -1178,6 +1186,7 @@ def _write(results, args, want_engines):
             "engines_present": engines_present,
             "metric": {
                 "cold": "build_sec + integrate_cold_sec (= cold_total_sec)",
+                "bngsim_build": "load_sec + simulator_sec (load_sec alone before issue #1812)",
                 "warm": "integrate_warm_median_sec (= warm_sec)",
                 "warm_reps": {"max": rc.WARM_REPS, "budget_sec": rc.WARM_BUDGET_SEC},
             },

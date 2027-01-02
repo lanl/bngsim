@@ -15,10 +15,11 @@ default run:
   and RoadRunner's own run does not.
 * BIOMD0000000373, 376 and 682, long-horizon oscillators, and MODEL2310250001,
   whose isotopologue split has no unique solution once a pool's total crosses 0,
-  move to NO_GROUND_TRUTH (non-scoring). For each, neither engine agrees with
-  itself at any tolerance it accepts (to rtol 1e-15, or 1e-13 for the split), so
-  no answer over the job's horizon can be checked, and a PASS there checked
-  nothing. Since #1339 bngsim refuses MODEL2310250001's run where the glucose
+  move to NO_GROUND_TRUTH (non-scoring). For 373, 682 and the split, neither
+  engine agrees with itself at any tolerance it accepts (to rtol 1e-15, or 1e-13
+  for the split), so no answer over the job's horizon can be checked, and a PASS
+  there checked nothing. 376's answer is known, but each engine reaches it only at
+  rtol 1e-15, and both refuse 1e-16 (#2249). Since #1339 bngsim refuses MODEL2310250001's run where the glucose
   total crosses 0, and its entry names that refusal (``refused_as``).
 
 Two more were added for #1632. BIOMD0000000627's KNOWN_ARTIFACT quoted RoadRunner
@@ -89,23 +90,25 @@ PULSES = {
     },
 }
 
-# The four NO_GROUND_TRUTH entries. Each oscillator engine is run at the two
-# tightest tolerances it accepts on all three: bngsim at rtol 1e-14 and 1e-15,
+# The four NO_GROUND_TRUTH entries. On 373 and 682 each engine is run at the two
+# tightest tolerances it accepts on both: bngsim at rtol 1e-14 and 1e-15,
 # RoadRunner at 1e-13 and 1e-14 (it fails 682 at 1e-15, and both refuse 1e-16).
-# ``self_em``: the least err/movement each engine's two runs differ by. 376's is
-# small (its runs come within a few percent), but still a DIFF under the suite's
-# verdict, and that is the claim. ``agree_rows``: the engines agree at the suite's
+# 376 converges at 1e-15 (the next test but one), so both engines are run at 1e-13
+# and 1e-14 there. ``self_em``: the least err/movement each engine's two runs differ
+# by; 376's measure 0.13 (bngsim) and 0.16 (RoadRunner). ``agree_rows``: the engines agree at the suite's
 # tolerance over this many leading rows of the job's grid, where the trajectory is
 # still pinned (about two thirds of the most that pass, for margin).
 OSCILLATORS = {
     "BIOMD0000000373:ode": {"self_em": 0.5, "agree_rows": 12},
-    "BIOMD0000000376:ode": {"self_em": 0.01, "agree_rows": 8},
+    "BIOMD0000000376:ode": {"self_em": 0.05, "agree_rows": 8},
     "BIOMD0000000682:ode": {"self_em": 0.5, "agree_rows": 300},
 }
 OSC_TIGHT = {
     "bngsim": ((1e-14, 1e-20), (1e-15, 1e-20)),
     "roadrunner": ((1e-13, 1e-20), (1e-14, 1e-20)),
 }
+# The one oscillator whose solution is known (#2249).
+LATE = "BIOMD0000000376:ode"
 SPLIT = "MODEL2310250001:ode"
 # The gluconate isotopologues and the 6PG pair they feed: no unique solution once
 # GNT_e_tot crosses 0. GAP and PYR, downstream of 6PG, move by up to 10% of their
@@ -318,9 +321,11 @@ def test_roadrunner_on_its_own_steps_over_the_pulses(key):
 @pytest.mark.parametrize("key", sorted(OSCILLATORS))
 def test_neither_engine_agrees_with_itself_at_the_tightest_tolerances(key, engine):
     """At the two tightest tolerances it accepts, an engine's two runs DIFF: the
-    phase out to t_end is not pinned by any tolerance a double can hold."""
+    phase out to t_end is not pinned by any tolerance a double can hold. On 376, at
+    the two before its last, where it does converge (the next test but one)."""
     run = _bngsim if engine == "bngsim" else _roadrunner
-    status, em = _compare(*(run(key, *tol) for tol in OSC_TIGHT[engine]))
+    tight = OSC_TIGHT["roadrunner" if key == LATE else engine]
+    status, em = _compare(*(run(key, *tol) for tol in tight))
     assert status == "diff" and em >= OSCILLATORS[key]["self_em"], em
 
 
@@ -331,6 +336,49 @@ def test_the_oscillators_agree_where_the_trajectory_is_pinned(key):
     bn, rr = _suite(key, _bngsim), _suite(key, _roadrunner)
     assert _compare(bn, rr)[0] == "diff"
     assert _compare(bn, rr, rows=OSCILLATORS[key]["agree_rows"])[0] == "pass"
+
+
+@cache
+def _dop853(key: str, rtol: float):
+    """scipy's DOP853, an explicit Runge-Kutta method, on bngsim's right-hand side,
+    restarted at each output row so that no value is interpolated."""
+    integrate = pytest.importorskip("scipy.integrate")
+    _, t0, p = _model(key)
+    import bngsim
+
+    model = bngsim.Model.from_sbml(str(_RR / _jobs()[key].model))
+    grid = np.linspace(t0, p["t_end"], p["n_points"])
+    rows = [np.asarray(model.get_state(), dtype=float)]
+    for a, b in zip(grid, grid[1:], strict=False):
+        r = integrate.solve_ivp(
+            lambda t, y: np.asarray(model.rhs(y, t)),
+            (a, b),
+            rows[-1],
+            method="DOP853",
+            rtol=rtol,
+            atol=1e-20,
+            t_eval=[b],
+        )
+        assert r.success, r.message
+        rows.append(r.y[:, -1])
+    return grid, np.array(rows), list(model.species_names)
+
+
+def test_376s_solution_is_reached_only_at_the_last_tolerance():
+    """DOP853 at two tolerances gives one answer. Each engine passes against it at
+    rtol 1e-15, which is the last it accepts, and at the suite's tolerance is a
+    DIFF, so there the row compares two wrong runs. RoadRunner evaluates its own
+    right-hand side, so the answer is not bngsim's alone."""
+    status, em = _compare(_dop853(LATE, 1e-13), _dop853(LATE, 2.5e-14))
+    assert status == "pass" and em <= 3e-3, em  # measured 7.6e-4
+    answer = _dop853(LATE, 2.5e-14)
+    for run in (_bngsim, _roadrunner):  # measured 0.0011 and 0.0019
+        status, em = _compare(run(LATE, 1e-15, 1e-20), answer)
+        assert status == "pass", (run.__name__, em)
+        status, em = _compare(_suite(LATE, run), answer)
+        assert status == "diff" and em >= 0.3, (run.__name__, em)
+        with pytest.raises(Exception, match="CV_TOO_MUCH_ACC"):
+            run(LATE, 1e-16, 1e-20)
 
 
 def test_the_isotopic_rate_law_is_singular_where_a_total_crosses_zero():
