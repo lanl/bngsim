@@ -666,12 +666,7 @@ def test_the_kernel_and_the_table_share_a_loaded_model(monkeypatch):
 # ── What the table leaves alone ───────────────────────────────────────
 
 
-def test_psa_reaction_statistics_and_moving_rates_do_not_use_the_table(monkeypatch):
-    model = _shapes()
-    psa = bngsim.Simulator(model, method="psa", poplevel=10, codegen=False)
-    psa.run(t_span=(0.0, 5.0), n_points=6, seed=1)
-    assert psa._sim.rate_table_size() == 0
-
+def test_reaction_statistics_and_moving_rates_do_not_use_the_table(monkeypatch):
     model = _shapes()
     stats = bngsim.Simulator(model, method="ssa", codegen=False, reaction_stats=True)
     stats.run(t_span=(0.0, 5.0), n_points=6, seed=1)

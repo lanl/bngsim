@@ -10,6 +10,8 @@ config block existed — so they get explicit oracles here.
 
 from __future__ import annotations
 
+import json
+
 import generate_amici_matrix as gam
 import generate_matrix as gm
 import pytest
@@ -201,6 +203,19 @@ class TestSsaMatrix:
         assert gm._ssa_row_class("DIFF", "partial_horizon") == ("status-triaged", "PARTIAL")
         assert gm._ssa_row_class("DIFF", "extended_horizon") == ("status-triaged", "EXTENDED")
         assert gm._ssa_verdict_badges("DIFF", "extended_horizon")[0] == "EXTENDED"
+        # Still yellow where the ensembles disagree there (the fault is undetermined),
+        # but the badge says so.
+        for subclass, badge in (
+            ("partial_horizon_diverged", "PARTIAL DIFF (fault?)"),
+            ("extended_horizon_diverged", "EXTENDED DIFF (fault?)"),
+        ):
+            assert gm._ssa_row_class("DIFF", subclass) == ("status-triaged", badge)
+            assert gm._ssa_verdict_badges("DIFF", subclass) == (
+                badge,
+                "verdict-reffail",
+                badge,
+                "verdict-reffail",
+            )
         # GH #190: RR time-event deficit — yellow "RR LIMIT", bngsim PASS / RR limited.
         assert gm._ssa_row_class("DIFF", "rr_time_event") == ("status-triaged", "RR LIMIT")
         assert gm._ssa_verdict_badges("DIFF", "rr_time_event") == (
@@ -294,6 +309,37 @@ class TestSsaMatrix:
         assert "status-failed" in html  # the bngsim_suspect DIFF colored red
         assert "Row Color Legend" in html  # the shared footer legend
         assert "How each model is checked" in html  # plain-English config
+
+    @pytest.mark.parametrize("kind", ["partial", "extended"])
+    def test_a_horizon_row_says_whether_the_ensembles_agreed(self, tmp_path, kind):
+        def render(subclass, value):
+            row = {
+                "model_id": "m",
+                "outcome": "DIFF",
+                "metric": "mean_zscore",
+                "value": value,
+                "tol": 9.13,
+                "subclass": subclass,
+                "wall_sec": 1.0,
+                "comment": "",
+            }
+            report = {"_meta": {"method": "ssa", "config": {}}, "results": [row]}
+            rpath, out = tmp_path / "r.json", tmp_path / "r.html"
+            rpath.write_text(json.dumps(report))
+            gm.generate_ssa_html(rpath, out)
+            return out.read_text()
+
+        agreed = render(f"{kind}_horizon", 2.5)
+        diverged = render(f"{kind}_horizon_diverged", 41.0)
+        badge = f'verdict-reffail">{kind.upper()} DIFF (fault?)</'  # the cell, not the legend
+        assert badge in diverged and badge not in agreed
+        # The z-score is set against the gate it was judged by.
+        assert "<strong>2.50</strong> (within the 9.13" in agreed
+        assert "<strong>41.00</strong> (exceeds the 9.13" in diverged
+        footnote = f"<strong>{kind.capitalize()}-horizon adjudication.</strong>"
+        assert footnote in agreed and footnote in diverged
+        assert "ensembles <strong>diverged</strong>" in diverged
+        assert "ensembles <strong>diverged</strong>" not in agreed
 
 
 # --------------------------------------------------------------------------- #

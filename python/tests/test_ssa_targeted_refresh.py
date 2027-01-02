@@ -389,3 +389,176 @@ def test_a_clone_asks_what_reads_the_clock_of_its_parents_walk():
     assert _reading_clock(parent._core) == {"inner", "outer"}
     assert _reading_clock(other._core) == {"inner", "outer"}
     assert other._core.read_walk_count == 0
+
+
+# A run whose rates or rate rules move between firings steps over panels, and
+# looks several times inside each at what those rates, or the triggers, read.
+# Each model has a function that only its rows or a static rate read.
+PANELS = {
+    # Two reads of the clock, one through a chain with a species in it, and a
+    # static rate that reads a function.
+    "clock_rates": """
+species S = 5, P = 0, Q = 0;
+swing := 1 + 0.5*sin(3*time);
+up := 4*swing*(1 + Q/20);
+sat := 3*P/(5 + P);
+shown := S*P + time;
+J1: => S; up;
+J2: S => P; 0.3*S;
+J3: P => Q; sat;
+J4: Q => ; 0.2*Q;
+""",
+    "rate_rule": """
+species S = 5, P = 0;
+X = 1;
+X' = 0.4*pull;
+pull := 6 - X + 0.1*P;
+up := 2*X/(1 + X)*3;
+shown := X*S;
+J1: => S; up;
+J2: S => P; 0.3*S;
+J3: P => ; 0.2*P;
+""",
+    # Triggers on the clock, on a target that moves between firings and on a
+    # function no rate reads, and an event that writes what the rates read.
+    "events": """
+species S = 5, P = 0, n1 = 0, n2 = 0;
+X = 1;
+X' = 0.4*(6 - X);
+up := 3*X*(1 + 0.2*sin(time));
+watched := X*P + time/10;
+shown := X + S;
+J1: => S; up;
+J2: S => P; 0.3*S;
+J3: P => ; 0.2*P;
+E1: at watched > 20: X = 1, n1 = n1 + 1;
+E2: at 0.5 after (sin(time) > 0.5): S = S + 3, n2 = n2 + 1;
+""",
+    "clock_events": """
+species S = 5, P = 0, n1 = 0;
+up := 4*(1 + 0.5*sin(3*time));
+gate := cos(2*time)*(1 + P);
+J1: => S; up;
+J2: S => P; 0.3*S;
+J3: P => ; 0.2*P;
+E1: at gate > 3: P = 0, n1 = n1 + 1;
+""",
+}
+
+
+@pytest.mark.parametrize("method", ["ssa", "psa"])
+@pytest.mark.parametrize("name", sorted(PANELS))
+def test_a_panels_looks_give_the_full_refresh_run(name, method, monkeypatch):
+    """Rows, functions included, and the parameters the run leaves behind."""
+
+    def run(full):
+        _set_full(monkeypatch, full)
+        model = bngsim.Model.from_antimony_string(PANELS[name])
+        kw = {"poplevel": 5} if method == "psa" else {}
+        sim = bngsim.Simulator(model, method=method, codegen=False, **kw)
+        rows, steps, passes = [], 0, model._core.function_pass_count
+        for seed in range(1, 5):
+            model.reset()
+            res = sim.run(t_span=(0.0, 20.0), n_points=41, seed=seed)
+            rows += [np.asarray(res.species), np.asarray(res.expressions)]
+            rows.append(np.array([model.get_param(p) for p in model.param_names]))
+            steps += int(res.solver_stats["n_steps"])
+        return rows, steps, model._core.function_pass_count - passes
+
+    got, steps, passes = run(False)
+    want, want_steps, want_passes = run(True)
+    assert steps == want_steps > 200
+    for a, b in zip(got, want, strict=True):
+        np.testing.assert_array_equal(a, b)
+    if "events" in name:
+        fired = np.asarray(got[0])[-1]
+        assert fired[-1] > 0, fired  # the last species counts an event's firings
+    # Every look was narrowed: what is left is per firing, event and row.
+    assert want_passes > 4 * 4000, want_passes
+    assert passes < want_passes - 4 * 4000, (passes, want_passes)
+
+
+def test_a_short_run_does_not_evaluate_every_function_at_every_panel(monkeypatch):
+    """A run takes at least 1000 panels however short it is, and each looked at
+    every function in the model: BIOMD0000000235 (734 functions) made 8007
+    passes over them, 72 ms, in a run of nothing."""
+    text = "species S = 5; up := 4*(1 + sin(time)); J1: => S; up; J2: S => ; 0.3*S;"
+    text += "".join(f"g{i} := S*{i} + time;" for i in range(20)) + "E1: at time > 50: S = 0;"
+
+    def passes(full):
+        _set_full(monkeypatch, full)
+        model = bngsim.Model.from_antimony_string(text)
+        sim = bngsim.Simulator(model, method="ssa", codegen=False)
+        before = model._core.function_pass_count
+        sim.run(t_span=(0.0, 1e-9), n_points=2, seed=1)
+        return model._core.function_pass_count - before
+
+    assert passes(False) < 20
+    assert passes(True) >= 8000
+
+
+@pytest.mark.parametrize("name", ["clock_rates", "rate_rule"])
+def test_a_grid_that_ends_early_leaves_the_model_read_at_the_runs_end(name, monkeypatch):
+    """The last look is then a panel's, not a row's, and reads only what the
+    rates do. `shown`, which no rate reads, is left at the state the run ended
+    in all the same, as `up`, which one does, is."""
+    _set_full(monkeypatch, False)
+    core = bngsim._bngsim_core
+    times = core.TimeSpec()
+    times.t_start, times.t_end, times.sample_times = 0.0, 3.0, [0.0, 0.5, 1.0]
+    model = bngsim.Model.from_antimony_string(PANELS[name])
+    core.SsaSimulator(model._core).run(times, 3)
+    at = {s: model.get_concentration(s) for s in model.species_names}
+    if name == "clock_rates":
+        shown = at["S"] * at["P"] + 3.0
+        up = 4 * (1 + 0.5 * np.sin(9.0)) * (1 + at["Q"] / 20)
+    else:
+        shown = at["X"] * at["S"]
+        up = 2 * at["X"] / (1 + at["X"]) * 3
+    assert at["S"] > 0
+    assert model.get_param("shown") == pytest.approx(shown, rel=1e-12)
+    assert model.get_param("up") == pytest.approx(up, rel=1e-12)
+
+
+TABLE_RATE = """begin parameters
+  1 k 0.3
+  2 _up 0
+end parameters
+begin functions
+  1 tab() tfun([0,1,2,3,4,5],[2,9,1,8,3,6],time)
+  2 up() tab()*(1+0.1*B)
+end functions
+begin species
+  1 A() 5
+  2 B() 1
+end species
+begin reactions
+  1 0 1 up
+  2 1 2 k
+  3 2 0 k
+end reactions
+begin groups
+  1 A 1
+  2 B 2
+end groups
+"""
+
+
+def test_a_panel_of_a_rate_whose_reads_are_not_known_refreshes_everything(tmp_path, monkeypatch):
+    """What a rate reads is not decided in a model with a table function."""
+    path = tmp_path / "table.net"
+    path.write_text(TABLE_RATE)
+
+    def run(full):
+        _set_full(monkeypatch, full)
+        model = bngsim.Model.from_net(path)
+        before = model._core.function_pass_count
+        sim = bngsim.Simulator(model, method="ssa", codegen=False)
+        res = sim.run(t_span=(0.0, 5.0), n_points=11, seed=2)
+        return np.asarray(res.species), model._core.function_pass_count - before
+
+    got, passes = run(False)
+    want, want_passes = run(True)
+    np.testing.assert_array_equal(got, want)
+    assert got[-1].sum() > 10, got[-1]
+    assert passes == want_passes > 4000

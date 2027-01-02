@@ -23,6 +23,11 @@ REPORT the verdict:
       is how a regression hides.
     * **new crash** -- a case that was already failing now crashes (EXCEPTION /
       load_fail / sim_fail / error) where it did not before.
+    * **new disagreement** -- a case that was already failing is now one where the
+      engines disagree and nothing attributes that away from bngsim
+      (``DISAGREEMENTS``), and was not one before. The SSA screen's rows judged
+      over a shorter or longer horizon than the one asked for never read as good,
+      so this is the rule that sees one of them stop agreeing.
     * **efficiency** -- on a case good in both runs, a bngsim work counter
       (steps, RHS evaluations, Jacobian evaluations) grew by more than
       ``--work-ratio`` and ``--work-min-delta``; or a counter's total over all
@@ -37,8 +42,8 @@ REPORT the verdict:
     * **incomplete** -- the run compared fewer than ``--min-fraction`` of the
       baseline's cases, so a green result would mean "compared too little".
 
-    Improvements, new cases and changes between two failing states are reported
-    but never alert.
+    Improvements, new cases and any other change between two failing states are
+    reported but never alert.
 
 ``summarize``
     several diff JSONs -> one Markdown body (the tracking-issue comment).
@@ -393,6 +398,24 @@ def load_verdicts(path: Path) -> dict:
 # read, archive_unreadable, is the archive's damage and is not one of them.)
 _ARCHIVE_GAP = re.compile(r"\(archive\): (archive_stale|archive_unreplayable):")
 ARCHIVE_PREFIX = "archive:"
+# ssa_screen's verdicts over a horizon other than the one asked for. A live run picks
+# the horizon by wall time and a replay takes the recorded one (issue #1603).
+HORIZON_SUBCLASSES = {
+    "partial_horizon",
+    "partial_horizon_diverged",
+    "extended_horizon",
+    "extended_horizon_diverged",
+}
+#: The subclasses (``ssa_attribution``'s) of a row whose engines disagree, where
+#: nothing attributes that away from bngsim: bngsim's SSA leaves its own ODE, the two
+#: engines' ODEs differ, or no check says which engine is at fault.
+DISAGREEMENTS = {
+    "bngsim_suspect",
+    "ode_level",
+    "attribution_incomplete",
+    "partial_horizon_diverged",
+    "extended_horizon_diverged",
+}
 
 #: The subclass of a row whose per-model cap fell inside a live run of the
 #: reference engine (``ssa_screen``'s ``reference_too_slow``). Its
@@ -604,15 +627,17 @@ def diff(
     tonight is such an archive gap, and that the committed baseline records as
     the same verdict, is in the state the baseline was reviewed in. It is
     reported, not alerted, and listed under ``changed`` with its reason, since
-    the row was still not compared tonight. As in the committed-baseline diff,
-    the baseline's note is not compared: a row it holds as another refusal, or
-    as the other kind of gap, was not compared there either, and a new archive
-    that rewrites the note would otherwise alert after every live night. Nor
-    can the rule see why the replay needed what the archive lacks: ssa_screen
-    walks the ladder rungs bngsim's own ensemble leads it to, so a gap can stand
-    for bngsim slowing down between the two nights, as a timeout flip can. A
-    gap between two replays, or two live nights, still alerts, and so does one
-    whose verdict the committed baseline does not record.
+    the row was still not compared tonight. So is a row tonight's replay judged
+    over the recorded partial or extended horizon (``HORIZON_SUBCLASSES``), as the
+    baseline does: on a live run the runner's speed picks the horizon, so a model
+    the live night passed over the full one is a fast runner, not a fix that
+    regressed (issue #1603). A row the baseline holds as agreeing over that horizon
+    still alerts when it disagrees there, since that is another verdict. As in
+    the committed-baseline diff, the baseline's note is not compared: a row it
+    holds as another refusal, or as the other kind of gap, was not compared there
+    either, and a new archive that rewrites the note would otherwise alert after
+    every live night. Either kind of row still alerts between two replays, or two
+    live nights, and where the committed baseline does not record its verdict.
     """
     flaky = flaky or {}
     rebaselined = rebaselined or {}
@@ -632,6 +657,7 @@ def diff(
     b, f = base["cases"], fresh["cases"]
 
     regressed, new_crash, improved, changed, new, dropped = [], [], [], [], [], []
+    new_disagreement: list[dict] = []
     excused: list[dict] = []
     for cid in sorted(set(b) | set(f)):
         br, fr = b.get(cid), f.get(cid)
@@ -655,11 +681,12 @@ def diff(
             soft = "re-baselined since that night"
         elif (
             after_live
-            and _archive_gap(fr) is not None
+            and (_archive_gap(fr) is not None or fr.get("subclass") in HORIZON_SUBCLASSES)
             and cid in committed
             and _verdict(committed[cid]) == _verdict(fr)
         ):
-            soft = "archive gap after a live night, as the committed baseline records"
+            what = "archive gap" if _archive_gap(fr) is not None else "the recorded horizon"
+            soft = f"{what} after a live night, as the committed baseline records"
         elif reference_ran_out_the_cap(br, fr):
             soft = (
                 f"the reference engine ran past the per-model cap; its call began "
@@ -677,6 +704,8 @@ def diff(
             improved.append(item)
         elif bo not in good and fo in crash and bo != fo:
             new_crash.append(item)
+        elif fr.get("subclass") in DISAGREEMENTS and br.get("subclass") not in DISAGREEMENTS:
+            new_disagreement.append(item)
         elif (bo, br.get("subclass")) != (fo, fr.get("subclass")):
             changed.append(item)
 
@@ -781,6 +810,7 @@ def diff(
     alerts = {
         "regressed": len(regressed),
         "new_crash": len(new_crash),
+        "new_disagreement": len(new_disagreement),
         "efficiency_cases": sum(1 for x in work_items if not x.get("flaky")),
         "efficiency_totals": sum(1 for t in totals.values() if t["alert"]),
         "wall": int(wall["alert"]),
@@ -800,6 +830,7 @@ def diff(
         "n_alerts": sum(alerts.values()),
         "regressed": regressed,
         "new_crash": new_crash,
+        "new_disagreement": new_disagreement,
         "efficiency": work_items,
         "rebaselined_work": rebaselined_work,
         "work_totals": totals,
@@ -997,6 +1028,13 @@ def render_md(result: dict, label: str = "", limit: int = 40) -> str:
     if result["new_crash"]:
         lines += [f"**New crashes: {len(result['new_crash'])}**", ""]
         lines += _table(result["new_crash"], ["case", "before", "after", "note"], limit) + [""]
+    if result.get("new_disagreement"):
+        rows = result["new_disagreement"]
+        lines += [
+            f"**New disagreements (not good before, and the engines disagree now): {len(rows)}**",
+            "",
+        ]
+        lines += _table(rows, ["case", "before", "after", "note"], limit) + [""]
     if result["backend_miss"]:
         lines += [f"**Did not run the expected backend: {len(result['backend_miss'])}**", ""]
         lines += _table(result["backend_miss"], ["case", "after", "note"], limit) + [""]
