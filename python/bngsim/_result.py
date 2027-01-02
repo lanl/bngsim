@@ -2288,8 +2288,17 @@ class Result:
         with nothing refused takes the untouched ``einsum`` path). An entry the
         loss *does* weight keeps its NaN and poisons the gradient — correctly:
         that number is not known, and must not come back looking like one.
+
+        ``refused=None`` says no row is known to be refused. ``sens`` is then
+        searched for NaN rows only where the gradient comes out not finite,
+        since the search costs more than the contraction (issue #1460).
         """
-        if refused is not None and refused.any():
+        if refused is None:
+            grad = np.einsum("tsi,ts->i", sens, dL_dY)
+            if np.isfinite(grad).all():
+                return grad
+            refused = np.isnan(sens).any(axis=(0, 2))
+        if refused.any():
             drop = refused[None, :] & (dL_dY == 0.0)
             if drop.any():
                 sens = np.where(drop[:, :, None], 0.0, sens)
@@ -2306,7 +2315,8 @@ class Result:
         ``target`` names it, so the shape of the data never decides it: data
         with as many observables as there are species was scored against the
         species, with their sensitivities, and sse_gradient returned a
-        gradient of the wrong sign with no warning (issue #1363).
+        gradient of the wrong sign with no warning (issue #1363). ``"observable"``,
+        as the output selectors spell it, is ``"observables"`` (issue #1460).
         """
         if not self.has_sensitivities:
             raise UsageError(
@@ -2314,14 +2324,15 @@ class Result:
                 code="sens.not_computed",
                 remedies=[pass_argument("sensitivity_params")],
             )
-        if target == "species":
+        kind = "observable" if target == "observables" else target
+        if kind == "species":
             if observable_indices is not None:
                 raise UsageError(
                     "observable_indices selects observables; pass target='observables'",
                     code="usage.conflicting_arguments",
                 )
-            Y = self._species
-            sens = self._sensitivities  # (nt, ns, np)
+            Y = self._array_for_kind(kind)
+            sens = self._sensitivity_block_for(kind, "parameter")  # (nt, ns, np)
             # The rows of the block are the columns of the values (GH #202). An
             # .h5 written before that carries rows species_names dropped, and
             # species_indices would pick rows from a block they do not address.
@@ -2337,7 +2348,7 @@ class Result:
                 if refused is not None:
                     refused = refused[species_indices]
             return Y, sens, refused
-        if target == "observables":
+        if kind == "observable":
             if species_indices is not None:
                 raise UsageError(
                     "species_indices selects species; pass target='species'",
@@ -2351,8 +2362,8 @@ class Result:
                     code="sens.not_computed",
                     remedies=[pass_argument("sensitivity_params")],
                 )
-            Y = self._observables
-            sens = self._observable_sensitivities  # (nt, n_obs, np)
+            Y = self._array_for_kind(kind)
+            sens = self._sensitivity_block_for(kind, "parameter")  # (nt, n_obs, np)
             if Y.shape[1] != sens.shape[1]:
                 raise UsageError(
                     f"{Y.shape[1]} observables but {sens.shape[1]} observable sensitivity rows"
@@ -2364,10 +2375,9 @@ class Result:
             # included: an observable reads the integrated state, not the value
             # an assignment rule writes over a species, and its row is the chain
             # rule through that state's rows, which the core refuses when they
-            # are not finite (GH #384). A row made NaN by hand is carried as
-            # _contract_dL_dY carries a refused species row.
-            unknown = np.isnan(sens).any(axis=(0, 2))
-            return Y, sens, unknown if unknown.any() else None
+            # are not finite (GH #384). _contract_dL_dY finds a row made NaN by
+            # hand, and carries it as a refused species row.
+            return Y, sens, None
         raise UsageError(f"target must be 'species' or 'observables', got {target!r}")
 
     def _check_data_shape(
@@ -2404,7 +2414,8 @@ class Result:
         target : {"species", "observables"}
             What the data is compared with: :attr:`species`, through
             :attr:`sensitivities`, or :attr:`observables`, through
-            :attr:`sensitivities_observables` (issue #1363). Named, not read
+            :attr:`sensitivities_observables` (issue #1363); ``"observable"`` is
+            read as ``"observables"``. Named, not read
             from the data's shape, which is the same for both when a model
             has as many observables as species.
         species_indices : list[int], optional

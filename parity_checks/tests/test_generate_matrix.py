@@ -823,7 +823,7 @@ def test_the_ode_page_draws_a_both_raised_row_beside_an_entry_as_that(tmp_path):
     gm.generate_html(report, out)
     html = out.read_text()
     assert html.count(">NO TRUTH<") == 2  # the applied row's two badges, and no more
-    assert html.count("neither agrees with itself as the tolerance tightens") == 1
+    assert html.count("answer settles over this horizon") == 1
     assert html.count("Both engines rejected this model") == 2  # the both-raised row
 
 
@@ -868,7 +868,7 @@ def test_the_ode_page_draws_a_refused_no_truth_row_as_a_refusal(tmp_path):
     assert html.count(">NO TRUTH<") == 2
     assert "Refused the run where the model stops having a unique solution" in html
     assert "stepped across a pole" in html
-    assert "neither agrees with itself as the tolerance tightens" not in html
+    assert "answer settles over this horizon" not in html
     assert "Both engines rejected this model" not in html
     assert "Ran on past where the model stops having a unique solution" in html
 

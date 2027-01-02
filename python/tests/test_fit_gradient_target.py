@@ -120,6 +120,48 @@ def test_a_subset_of_observables(net):
     np.testing.assert_allclose(grad, fd, rtol=1e-6)
 
 
+@pytest.mark.parametrize("kind", ["sse", "chi2", "nll"])
+def test_observable_is_read_as_observables(net, kind):
+    """``observable``, as the output selectors spell it, names the same target
+    (issue #1460)."""
+    r = _run(net)
+    data = 1.1 * np.asarray(r.observables)[:, [2, 0]]
+    fit = {
+        "sse": r.sse_gradient,
+        "chi2": lambda d, **kw: r.chi2_gradient(d, 0.5, **kw),
+        "nll": lambda d, **kw: r.neg_log_likelihood_gradient(d, 0.5, **kw),
+    }[kind]
+    loss, grad = fit(data, target="observable", observable_indices=[2, 0])
+    want_loss, want_grad = fit(data, target="observables", observable_indices=[2, 0])
+    assert loss == want_loss
+    np.testing.assert_array_equal(grad, want_grad)
+    with pytest.raises(ValueError, match=r"species_indices selects species"):
+        fit(data, target="observable", species_indices=[0])
+
+
+def test_a_known_gradient_does_not_search_the_block_for_nans(net, monkeypatch):
+    """The search takes longer than the contraction, and no run writes such a row
+    (issue #1460). It is still made where the gradient is not finite:
+    test_an_unknown_observable_row_the_loss_does_not_weight_is_left_out."""
+    r = _run(net)
+    data = 1.1 * np.asarray(r.observables)
+    searched = []
+    isnan = np.isnan
+
+    def spy(x, *args, **kwargs):
+        if np.ndim(x) == 3:
+            searched.append(np.shape(x))
+        return isnan(x, *args, **kwargs)
+
+    monkeypatch.setattr(np, "isnan", spy)
+    assert np.isfinite(r.sse_gradient(data, target="observables")[1]).all()
+    assert searched == []
+    r._observable_sensitivities = r._observable_sensitivities.copy()
+    r._observable_sensitivities[:, 0, :] = np.nan
+    assert not np.isfinite(r.sse_gradient(data, target="observables")[1]).any()
+    assert searched == [(6, 3, 2)]
+
+
 def test_the_default_target_is_the_species_as_before(net):
     """Control: without target, data is species data, through the species
     sensitivities, to the bit."""
@@ -152,6 +194,8 @@ def test_the_arguments_are_checked(net):
     data = np.asarray(r.observables)
     with pytest.raises(ValueError, match=r"target must be 'species' or 'observables'"):
         r.sse_gradient(data, target="obs")
+    with pytest.raises(ValueError, match=r"target must be 'species' or 'observables'"):
+        r.sse_gradient(data, target=["observables"])
     with pytest.raises(ValueError, match=r"species_indices selects species"):
         r.sse_gradient(data[:, [0]], target="observables", species_indices=[0])
     with pytest.raises(ValueError, match=r"observable_indices selects observables"):
