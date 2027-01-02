@@ -381,6 +381,11 @@ pathological model cannot hang the load:
   BNGSIM_SENS_DERIV_BUDGET_S=inf python fit.py
   ```
 
+  The length of the terms is bounded too. A model uses the difference quotient if
+  the parameter derivatives of one of its rate laws are longer than 1 million
+  characters of C together, which takes gigabytes of memory to compile. The warning
+  says so. This limit is the same at any budget, `inf` included.
+
 - **Expression output sensitivities** (`Result.output_sensitivities("expression:…")`)
   are derived under the same variable, with a deadline of their own and a budget that
   grows with the number of expressions and derivatives to take. When it runs
