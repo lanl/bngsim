@@ -6915,16 +6915,24 @@ def _compile_rhs_uncached(
         # RuntimeError), as a timeout is.
         raise CodegenBuildError(str(err)) from None
     except subprocess.TimeoutExpired as err:
+        if sharded is not None:
+            why = (
+                "The RHS, the "
+                "analytical Jacobian, and the output evaluator (including their "
+                "observable/function computation) are all sharded into parallel "
+                "translation units, so the wall is roughly the slowest "
+                "unit plus the link — a timeout at this size usually means too few "
+                "compile jobs (a low core count or a small allocation), not a single "
+                "serial bottleneck. Give it more cores or raise BNGSIM_CODEGEN_JOBS, "
+                "raise"
+            )
+        else:
+            # Issue #2552: one file, which no number of jobs makes faster.
+            why = "It was compiled as one file, which more cores do not speed up. Raise"
         raise CodegenBuildError(
             f"Codegen compilation timed out after {timeout:g} s "
-            f"({len(c_source) / 1e6:.1f} MB C source at {opt_flag}). The RHS, the "
-            "analytical Jacobian, and the output evaluator (including their "
-            "observable/function computation) are all sharded into parallel "
-            "translation units, so the wall is roughly the slowest "
-            "unit plus the link — a timeout at this size usually means too few "
-            "compile jobs (a low core count or a small allocation), not a single "
-            "serial bottleneck. Give it more cores or raise BNGSIM_CODEGEN_JOBS, "
-            "raise the budget with BNGSIM_CODEGEN_TIMEOUT (seconds; 0 disables the "
+            f"({len(c_source) / 1e6:.1f} MB C source at {opt_flag}). {why} "
+            "the budget with BNGSIM_CODEGEN_TIMEOUT (seconds; 0 disables the "
             "limit), or skip codegen for this run with Simulator(..., codegen=False) "
             "(integrates on the interpreted RHS, no compile step)."
         ) from err
@@ -10112,6 +10120,20 @@ def _clamp_not_known_ordered(expr) -> str | None:
     return None
 
 
+# The most characters of C one rate law's ``∂/∂p`` may hold, all its parameters
+# together (issue #2552). Past it the model runs on CVODES' difference quotient.
+# The budget does not bound this: unbounded, it gave BIOMD0000000385 14.5 million
+# characters for one law, in two functions, and a compile that ran out its 600 s.
+# A law's derivatives are not split between compile units, so the limit is on a
+# law and not on a model, whose many short ones are. GCC 15 took one to two minutes
+# and 4 to 8 GB over half this much of that law, and had not finished twice this in
+# 170 s, at 10 GB. The longest law of a BioModels model that derives within the
+# default budget is BIOMD0000000373's, at 510,706.
+# A count of characters, so a model gets one answer on every machine, and the
+# budget does not move it.
+_DFDP_TEXT_LIMIT = 1_000_000
+
+
 def _functional_rate_law_partials(
     rate_expr: str, scope: _FunctionalDfdpScope
 ) -> tuple[list[tuple[int, str]] | None, str | None]:
@@ -10300,6 +10322,12 @@ def _functional_rate_law_partials(
         return _piecewise_over_cells(pieces, sp)
 
     terms: list[tuple[int, str]] = []
+    length = 0
+    too_long = (
+        f"its ∂f/∂p is longer than {_DFDP_TEXT_LIMIT:,} characters of C, which would take "
+        "too much time and memory to compile"
+    )
+
     for a in sorted(a for a in free if a in scope.param_of_alias):
         pname = scope.param_of_alias[a]
         _check_derivation_deadline(scope.deadline)
@@ -10312,6 +10340,8 @@ def _functional_rate_law_partials(
             return None, (
                 f"the derivative w.r.t. {pname} {unemitted_derivative_reason(deriv, law)}"
             )
+        if length + len(c_expr) > _DFDP_TEXT_LIMIT:
+            return None, too_long  # before its joined form is looked for
         # Issue #2337: where it can be NaN at a zero state, it is read in its
         # joined form there: ∂/∂Km of k/(1 + Km/Aobs) is k/(0·inf) at A = 0,
         # and ∂/∂k of sqrt(k*Aobs) 0/0, where both are 0.
@@ -10320,6 +10350,9 @@ def _functional_rate_law_partials(
             if joined is not None:
                 c_expr = f"bngsim_nan_to({c_expr}, {joined})"
         terms.append((scope.param_idx_by_name[pname], c_expr))
+        length += len(c_expr)
+        if length > _DFDP_TEXT_LIMIT:
+            return None, too_long
 
         # #15/#41: a derived (ConstantExpression) parameter is re-derived from its
         # primaries whenever one of them moves, so ∂f/∂primary carries
@@ -10347,6 +10380,9 @@ def _functional_rate_law_partials(
             k = scope.param_idx_by_name.get(primary_name, -1)
             if k >= 0:
                 terms.append((k, f"({c_expr}) * ({dpd_c})"))
+                length += len(terms[-1][1])
+                if length > _DFDP_TEXT_LIMIT:
+                    return None, too_long
 
     # ── (#170 stage 3) the amount-conversion channel of ∂(rate law)/∂V ──────
     #
@@ -10378,6 +10414,9 @@ def _functional_rate_law_partials(
             )
         for k, w_c in sorted(scope.obs_volume_weights[a].items()):
             terms.append((k, f"({c_expr}) * ({w_c})"))
+            length += len(terms[-1][1])
+            if length > _DFDP_TEXT_LIMIT:
+                return None, too_long
     return terms, None
 
 
@@ -12088,6 +12127,7 @@ def _functional_dfdp_terms(
     from bngsim._jacobian import (
         TimeTables,
         _DerivationBudgetExceeded,
+        _short,
         has_condition_construct,
         rateof_rate_laws,
     )
@@ -12264,7 +12304,9 @@ def _functional_dfdp_terms(
         terms, why = hit
         if terms is None:
             wrapped = (
-                f"the Functional rate law for {label} ({rate_expr!r}) could not be "
+                # Shortened: a saved decline keeps its first 4,000 characters, which
+                # a long law filled before the reason was reached (issue #2552).
+                f"the Functional rate law for {label} ({_short(rate_expr)}) could not be "
                 f"differentiated — {why or 'unknown reason'}"
             )
             # Adding the reaction's name must not lose *which kind* of reason this
